@@ -30,7 +30,7 @@ mod redis;
 mod sqs;
 mod worker;
 
-#[cfg(any(feature = "database", feature = "redis"))]
+#[cfg(feature = "redis")]
 use crate::container::ContainerInternals as _;
 use std::collections::HashMap;
 use std::fmt;
@@ -45,6 +45,8 @@ use crate::container::{self, Container, Inject, LazyDriver, Services};
 pub use self::attempt::Attempt;
 pub use self::batch::{Batch, BatchId, IntoBatchJob, IntoBatchJobs, PendingBatch, cancel_batch, find_batch};
 #[doc(hidden)]
+pub use self::batch::{BatchIdInternals, BatchInternals};
+#[doc(hidden)]
 pub use self::callback::__CallbackRegistration;
 pub use self::callback::{Callback, Catch, ChainCatch, Finally, Then};
 #[doc(hidden)]
@@ -54,12 +56,17 @@ pub use self::chain::{ChainDispatched, IntoJobs, PendingChain};
 pub use self::chain::{EncodedJob, Link};
 #[doc(hidden)]
 pub use self::delivery::Placement;
+#[doc(hidden)]
+pub use self::dispatch::dispatch_borrowed;
 pub use self::dispatch::{PendingBulk, PendingDispatch};
 pub use self::driver::{
-    ConnectionDefinition, Driver, Drivers, Failed, HEARTBEAT, LEASE, QueueSizes, Reservation, ReservedJob,
+    ConnectionDefinition, Driver, Drivers, DriversInternals, Failed, HEARTBEAT, LEASE, QueueSizes, Reservation,
+    ReservedJob,
 };
 #[doc(hidden)]
 pub use self::driver::{ErasedDriver, ErasedJob, Factories};
+#[doc(hidden)]
+pub use self::fake::JobListInternals;
 pub use self::fake::{CallbackList, JobList, JobTypes, Pushed, PushedBatch, QueueFake, fake};
 #[doc(hidden)]
 pub use self::job::__Registration;
@@ -78,11 +85,9 @@ pub use self::queueable::{restore_error, store as store_queueable};
 pub mod __queueable {
     #[cfg(feature = "database")]
     pub(crate) use super::queueable::Group;
-    #[doc(hidden)]
-    pub use super::queueable::serde_queueable;
     pub use super::queueable::{
         __assemble, __default, __default_with, __restore, __undecodable, Collect, DefaultKind, DefaultWith, Field,
-        Fields, Map, ModelField, ModelKind, ModelRows, Pending, SerdeField, SerdeKind, Value,
+        Fields, Map, ModelField, ModelKind, ModelRows, Pending, SerdeField, SerdeKind, Value, serde_queueable,
     };
 }
 
@@ -100,6 +105,8 @@ pub mod __queueable {
 /// - A `middleware` method that takes `&self` and returns the [`Middleware`] that wraps `handle`
 ///   on each attempt. It may return one middleware, a tuple of middleware, an `Option`, or a
 ///   [`MiddlewareGroup`].
+/// - A `unique_id` method that takes `&self` and returns the job's [unique ID](Job::unique_id)
+///   as any type that implements `Display`. Requires `unique` or `unique_for`.
 /// - A `debounce_id` method that takes `&self` and returns the job's [debounce
 ///   ID](Job::debounce_id) as any type that implements `Display`. The job also needs the
 ///   `debounce_for` option.
@@ -116,9 +123,10 @@ pub mod __queueable {
 /// | `backoff = 30.seconds()` or `backoff = [10.seconds(), 1.minutes()]` | How long to wait before each retry |
 /// | `timeout = 2.minutes()` | How long one attempt may run |
 /// | `retry_for = 1.hours()` | How long after dispatch the job may be retried. Replaces the `tries` limit |
+/// | `unique` or `unique_for = 1.hours()` | Ignore duplicates until the job finishes or fails for good, at most this long with `unique_for` |
 /// | `debounce_for = 30.seconds()` | How long each dispatch waits. Only the latest dispatch with the same debounce ID runs |
 /// | `max_wait = 2.minutes()` | How long later dispatches may keep replacing earlier ones before one runs. Requires `debounce_for` |
-/// | `delete_when_missing_models` | Delete the job, rather than fail it, when one of its models' rows is gone |
+/// | `fail_when_missing_models` | Fail the job for good, rather than delete it, when one of its models' rows is gone |
 ///
 /// Each duration is a span such as `30.seconds()`, or any other value that converts into
 /// `jiff::ZonedDateTimeArithmetic`. The attribute imports [`ToSpan`](crate::time::ToSpan) so that
@@ -236,6 +244,9 @@ pub use laravel_rust_queue_macros::job_middleware as middleware;
 /// The worker never retries a callback. It reports the callback's error or panic, and the job
 /// keeps the outcome it ended with. If the worker stops before it calls a callback, the callback
 /// never runs, so dispatch a job from the callback for work that must happen.
+///
+/// When the row of one of the callback's models is gone, the worker skips the callback.
+/// `#[callback(fail_when_missing_models)]` reports a [`MissingModels`] error instead.
 ///
 /// ```no_run
 /// use laravel::container::Inject;
@@ -424,18 +435,28 @@ impl QueueManager {
         Ok(if self.testing { &self.config.default } else { connection })
     }
 
-    async fn push(&self, connection: &str, queue: &str, payload: &Payload, delay: Duration) -> Result<()> {
+    /// Returns `false` only when another dispatch holds the job's unique lock.
+    async fn push(&self, connection: &str, queue: &str, payload: &mut Payload, delay: Duration) -> Result<bool> {
         let connection = self.target(connection)?;
         match self.connection(connection)? {
-            ConnectionConfig::Discard => Ok(()),
-            ConnectionConfig::Sync => payload.run_once(connection, queue).await,
-            _ => {
-                self.driver(connection)
-                    .await?
-                    .push(queue, payload.encode()?, delay)
-                    .await
+            ConnectionConfig::Discard => return Ok(true),
+            ConnectionConfig::Sync => {
+                // A concurrent dispatch mustn't replace a debounced job running inline...
+                payload.debounce_id = None;
+                return payload.run_once(connection, queue).await;
             }
+            _ => {}
         }
+
+        let driver = self.driver(connection).await?;
+        if let Some(unique) = &mut payload.unique {
+            let lock = unique.lock(&payload.job)?;
+            unique.owner = Some(lock.owner().to_owned());
+            return crate::cache::hand_off(&lock, async { driver.push(queue, payload.encode()?, delay).await }).await;
+        }
+
+        driver.push(queue, payload.encode()?, delay).await?;
+        Ok(true)
     }
 
     pub(crate) async fn bulk(&self, connection: &str, queue: &str, payloads: &[Payload]) -> Result<()> {
@@ -524,17 +545,10 @@ impl QueueManager {
     }
 
     #[cfg(feature = "database")]
-    fn database(&self) -> Result<Arc<crate::db::DatabaseManager>> {
-        self.services
-            .built::<crate::db::DatabaseManager>()
-            .ok_or_else(|| crate::error::fail("the database queue needs the database manager"))
-    }
-
-    #[cfg(feature = "database")]
     pub(crate) fn failed(&self) -> Result<Option<database::Failed>> {
         match &self.config.failed {
             FailedJobs::Database(config) => {
-                let database = self.database()?;
+                let database = database::manager(&self.services)?;
                 Ok(Some(database::Failed::new(&database, config)?))
             }
             FailedJobs::Discard => Ok(None),
@@ -563,12 +577,10 @@ impl QueueManager {
 async fn built_in(services: Container, definition: ConnectionDefinition) -> Result<Arc<dyn ErasedDriver>> {
     match definition.config() {
         #[cfg(feature = "database")]
-        ConnectionConfig::Database(config) => {
-            let database = services
-                .built::<crate::db::DatabaseManager>()
-                .ok_or_else(|| crate::error::fail("the database queue needs the database manager"))?;
-            Ok(Arc::new(database::Jobs::new(database, config)))
-        }
+        ConnectionConfig::Database(config) => Ok(Arc::new(driver::BuiltIn(database::Jobs::new(
+            database::manager(&services)?,
+            config,
+        )))),
         #[cfg(not(feature = "database"))]
         ConnectionConfig::Database(_) => Err(crate::error::fail(
             "the database queue needs a database driver feature: `database-sqlite`, `database-postgres` or `database-mysql`",
@@ -578,14 +590,16 @@ async fn built_in(services: Container, definition: ConnectionDefinition) -> Resu
             let redis = services
                 .built::<crate::redis::RedisManager>()
                 .ok_or_else(|| crate::error::fail("the Redis queue needs the Redis manager"))?;
-            Ok(Arc::new(redis::RedisDriver::new(redis, config)))
+            Ok(Arc::new(driver::BuiltIn(redis::RedisDriver::new(redis, config))))
         }
         #[cfg(not(feature = "redis"))]
         ConnectionConfig::Redis(_) => Err(crate::error::fail("the `redis` queue driver needs the `redis` feature")),
         #[cfg(feature = "sqs")]
-        ConnectionConfig::Sqs(config) => Ok(Arc::new(sqs::SqsDriver(Arc::new(sqs::Sqs::connect(config).await)))),
+        ConnectionConfig::Sqs(config) => Ok(Arc::new(driver::BuiltIn(sqs::SqsDriver(Arc::new(
+            sqs::Sqs::connect(config).await,
+        ))))),
         #[cfg(feature = "sqs")]
-        ConnectionConfig::Cloud(config) => Ok(Arc::new(cloud::CloudDriver::connect(config).await?)),
+        ConnectionConfig::Cloud(config) => Ok(Arc::new(driver::BuiltIn(cloud::CloudDriver::connect(config).await?))),
         #[cfg(not(feature = "sqs"))]
         ConnectionConfig::Sqs(_) | ConnectionConfig::Cloud(_) => Err(crate::error::fail(format!(
             "the `{}` queue driver needs the `sqs` feature",
@@ -626,37 +640,43 @@ pub fn validate(config: &QueueConfig) -> Result<(), String> {
     }
 
     #[cfg(feature = "database")]
-    for (name, connection) in &config.connections {
-        if let ConnectionConfig::Database(database) = connection
-            && !database::is_valid_table(&database.table)
-        {
-            return Err(format!(
-                "queue connection `{name}` uses the table `{}`, which must be letters, digits and underscores, \
-                 optionally schema-qualified",
-                database.table
-            ));
-        }
-    }
-    #[cfg(feature = "database")]
-    for table in [&config.batches.table, &config.batches.jobs_table] {
-        if !database::is_valid_table(table) {
-            return Err(format!(
-                "batches use the table `{table}`, which must be letters, digits and underscores, optionally schema-qualified"
-            ));
-        }
-    }
-    #[cfg(feature = "database")]
-    if let FailedJobs::Database(failed) = &config.failed
-        && !database::is_valid_table(&failed.table)
     {
-        return Err(format!(
-            "failed jobs use the table `{}`, which must be letters, digits and underscores, optionally schema-qualified",
-            failed.table
-        ));
+        let mut tables = Vec::new();
+        for (name, connection) in &config.connections {
+            if let ConnectionConfig::Database(database) = connection {
+                tables.push((format!("queue connection `{name}` uses"), &database.table));
+            }
+        }
+        tables.push(("batches use".to_owned(), &config.batches.table));
+        tables.push(("batches use".to_owned(), &config.batches.jobs_table));
+        if let FailedJobs::Database(failed) = &config.failed {
+            tables.push(("failed jobs use".to_owned(), &failed.table));
+        }
+        for (user, table) in tables {
+            if !crate::db::identifier::is_identifier_path(table) {
+                return Err(format!(
+                    "{user} the table `{table}`, which must be letters, digits and underscores, optionally schema-qualified"
+                ));
+            }
+        }
     }
 
     job::check_names()?;
     callback::check_names()
+}
+
+/// Run `work` once the current database transaction commits, or now outside a transaction, so a
+/// worker or a queue fake never sees a job for data that rolled back.
+#[doc(hidden)]
+pub async fn after_commit<F, Fut>(work: F) -> Result<()>
+where
+    F: FnOnce() -> Fut + Send + 'static,
+    Fut: Future<Output = Result<()>> + Send + 'static,
+{
+    #[cfg(feature = "database")]
+    return crate::db::after_commit(work).await;
+    #[cfg(not(feature = "database"))]
+    work().await
 }
 
 /// Resolve the application's queue manager from its context.
@@ -676,14 +696,16 @@ pub fn manager() -> Inject<QueueManager> {
 /// the job's connection, queue, and delay. The `dispatch` method that [`#[job]`](macro@job) adds
 /// to each job calls this function.
 ///
-/// Awaiting returns the job's [`JobId`]. Inside a database transaction, the job waits for the
-/// transaction to commit, and Laravel discards the job if the transaction rolls back.
+/// Awaiting returns `Some(JobId)` when the job is pushed, or `None` when another dispatch already
+/// holds the job's unique lock. Inside a database transaction, Laravel waits for the transaction
+/// to commit before taking the lock or pushing the job, returning `Some(JobId)` immediately and
+/// discarding the job on rollback.
 ///
 /// # Errors
 ///
-/// Awaiting fails when the connection isn't defined, the job can't be encoded, or the connection
-/// can't accept the job. A job on the `sync` connection runs as soon as it's pushed, so awaiting
-/// also returns the job's own error.
+/// Awaiting fails when the connection isn't defined, the job can't be encoded, the cache can't
+/// check a unique lock, or the connection can't accept the job. A job on the `sync` connection
+/// runs as soon as it's pushed, so awaiting also returns the job's own error.
 ///
 /// # Panics
 ///
@@ -700,10 +722,10 @@ pub fn dispatch<J: Job>(job: J) -> PendingDispatch<J> {
 /// dispatched once the job before it succeeds. `jobs` is a job, a tuple of jobs of any types, an
 /// iterable of jobs of one type, or a batch, and [`then`](PendingChain::then) adds more steps.
 ///
-/// Awaiting returns a [`ChainDispatched`] that identifies the first step. The rest of the chain
-/// travels in each job's payload, so the worker that runs a job dispatches the next one. A job
-/// may add steps to its chain while it runs, with [`Attempt::prepend_to_chain`] and
-/// [`Attempt::append_to_chain`].
+/// Awaiting returns `Some(ChainDispatched)` for the first step, or `None` when the first job is
+/// unique and another dispatch already holds its lock. The rest of the chain travels in each job's
+/// payload, so the worker that runs a job dispatches the next one. A job may add steps to its
+/// chain while it runs, with [`Attempt::prepend_to_chain`] and [`Attempt::append_to_chain`].
 ///
 /// # Errors
 ///
@@ -731,10 +753,11 @@ pub fn chain<Kind>(jobs: impl IntoJobs<Kind>) -> PendingChain {
 /// connection's driver allows. `jobs` is a job, a tuple of jobs of any types, or an iterable of
 /// jobs of one type. This function consumes and encodes an iterable immediately.
 ///
-/// Awaiting returns the jobs' [`JobId`]s in order. Unlike a [`batch`], the jobs aren't tracked
-/// together, so they don't need the batches tables. A debounced job is pushed on its own. Inside
-/// a database transaction, the jobs wait for the transaction to commit, and Laravel discards them
-/// if the transaction rolls back.
+/// Awaiting returns each job's [`JobId`] in order, with `None` for any unique job skipped because
+/// another dispatch already holds its lock. Unlike a [`batch`], the jobs aren't tracked together,
+/// so they don't need the batches tables. Unique and debounced jobs are pushed individually.
+/// Inside a database transaction, the jobs wait for the transaction to commit, and Laravel
+/// discards them if the transaction rolls back.
 ///
 /// # Errors
 ///

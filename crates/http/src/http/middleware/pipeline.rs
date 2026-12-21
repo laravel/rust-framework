@@ -1,19 +1,27 @@
 //! The middleware pipeline: the `Middleware` trait, middleware groups, and the application's middleware
 //! config.
 
-use std::any::{TypeId, type_name};
+use std::any::{Any, TypeId, type_name};
 use std::convert::Infallible;
 use std::fmt;
 use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context, Poll};
 
 use axum::response::IntoResponse;
 use axum::routing::{MethodRouter, Route};
 use futures_util::future::BoxFuture;
-use tower::{Layer as TowerLayer, Service};
+use tower::layer::util::Stack;
+use tower::util::Oneshot;
+use tower::{Layer as TowerLayer, Service, ServiceExt};
 
+use super::cors::CorsSync;
 use super::limits::Limits;
-use super::{InvalidProxy, TrustHosts, TrustProxies};
+use super::{
+    ConvertEmptyStringsToNull, HandleCors, InvalidProxy, SecurityHeaders, SpoofMethods, TrimStrings, TrustHosts,
+    TrustProxies,
+};
 use crate::error::Result;
 use crate::http::{Request, Response};
 
@@ -21,7 +29,7 @@ use crate::http::{Request, Response};
 ///
 /// `handle` receives the request and the rest of the stack as [`Next`]. It may pass the request
 /// on, change the request before passing it on, change the response afterward, or return its own
-/// response without calling `next`. When `handle` returns an error, the exception handler renders
+/// response without calling `next`. When `handle` returns an error, the error handler renders
 /// the error as the response.
 ///
 /// ```
@@ -39,7 +47,7 @@ use crate::http::{Request, Response};
 /// ```
 ///
 /// You attach middleware by value, so its parameters are fields that the compiler checks, as in
-/// `.middleware(`[`Throttle::new(Limit::per_minute(60))`](super::Throttle::new)`)`. If your
+/// `.middleware(`[`Throttle::per_minute(60)`](super::Throttle::per_minute)`)`. If your
 /// middleware is a single function, [`#[middleware]`](macro@crate::http::middleware) writes this
 /// impl for you. To use a tower layer as middleware, wrap it with [`layer`].
 pub trait Middleware: Send + Sync + 'static {
@@ -47,7 +55,7 @@ pub trait Middleware: Send + Sync + 'static {
     ///
     /// # Errors
     ///
-    /// Returning an error skips the rest of the stack, and the exception handler renders the
+    /// Returning an error skips the rest of the stack, and the error handler renders the
     /// error as the response.
     fn handle(&self, request: Request, next: Next) -> impl Future<Output = Result<Response>> + Send;
 }
@@ -94,15 +102,44 @@ impl __MiddlewareResult for Result<Response> {
 }
 
 /// The rest of the middleware stack and the route's handler, passed to [`Middleware::handle`].
-pub struct Next(axum::middleware::Next);
+pub struct Next {
+    /// The middleware in a run that shares one layer.
+    chain: Arc<[Arc<dyn Chained>]>,
+    /// The first middleware of `chain` that hasn't run.
+    index: usize,
+    /// The next layer of the route or router, after `chain`.
+    layer: Route,
+}
 
 impl Next {
     /// Pass the request to the rest of the stack and return the stack's response.
     ///
-    /// The exception handler has already rendered any error from later in the stack, so the
+    /// The error handler has already rendered any error from later in the stack, so the
     /// response may be an error page.
     pub async fn run(self, request: Request) -> Response {
-        Response::from_http(self.0.run(request.into_http()).await)
+        Response::from_http(self.call(request).await)
+    }
+
+    fn call(self, request: Request) -> BoxFuture<'static, axum::response::Response> {
+        use crate::context::Internals as _;
+        crate::context::Context::with_current(|context| {
+            if let Some(state) = context.request() {
+                state.set_referer(request.header(http::header::REFERER));
+            }
+        });
+
+        let Self { chain, index, layer } = self;
+        match chain.get(index).map(Arc::clone) {
+            Some(middleware) => middleware.call(
+                request,
+                Self {
+                    chain,
+                    index: index + 1,
+                    layer,
+                },
+            ),
+            None => Box::pin(call_next(layer, request.into_http())),
+        }
     }
 }
 
@@ -112,8 +149,450 @@ impl fmt::Debug for Next {
     }
 }
 
+/// A [`Middleware`] with its type erased, which renders its error as the response.
+trait Chained: Send + Sync {
+    fn call(&self, request: Request, next: Next) -> BoxFuture<'static, axum::response::Response>;
+
+    /// Fast synchronous step used by [`ChainService`] for built-in global middleware to avoid
+    /// per-middleware `BoxFuture` allocations and `Request::from_http` round-trips.
+    fn try_sync(&self, request: axum::extract::Request, _can_skip_empty: bool) -> SyncStep {
+        SyncStep::Async(request)
+    }
+
+    /// Whether this middleware is a built-in sync-capable step (used to determine if any custom
+    /// middleware follows `TrimStrings` / `ConvertEmptyStringsToNull`).
+    fn is_builtin_sync(&self) -> bool {
+        false
+    }
+}
+
+enum SyncStep {
+    Continue {
+        request: axum::extract::Request,
+        after: Option<AfterHook>,
+    },
+    Respond(axum::response::Response),
+    Async(axum::extract::Request),
+}
+
+enum AfterHook {
+    SecurityHeaders,
+    Cors {
+        cors: Arc<HandleCors>,
+        allow_origin: Option<http::HeaderValue>,
+    },
+}
+
+impl AfterHook {
+    fn apply(self, headers: &mut http::HeaderMap) {
+        match self {
+            Self::SecurityHeaders => SecurityHeaders::apply(headers),
+            Self::Cors { cors, allow_origin } => cors.apply_after(allow_origin, headers),
+        }
+    }
+}
+
+/// Inline stack storage for response hooks (the default global stack needs at most 2:
+/// `SecurityHeaders` and `HandleCors`).
+#[derive(Default)]
+struct AfterHooks {
+    inline: [Option<AfterHook>; 2],
+    inline_len: usize,
+    extra: Vec<AfterHook>,
+}
+
+impl AfterHooks {
+    fn push(&mut self, hook: AfterHook) {
+        if self.inline_len < self.inline.len() {
+            self.inline[self.inline_len] = Some(hook);
+            self.inline_len += 1;
+        } else {
+            self.extra.push(hook);
+        }
+    }
+
+    fn apply_reverse(&mut self, headers: &mut http::HeaderMap) {
+        for hook in self.extra.drain(..).rev() {
+            hook.apply(headers);
+        }
+        while self.inline_len > 0 {
+            self.inline_len -= 1;
+            if let Some(hook) = self.inline[self.inline_len].take() {
+                hook.apply(headers);
+            }
+        }
+    }
+}
+
+struct Erased<M>(Arc<M>);
+
+impl<M: Middleware> Chained for Erased<M> {
+    fn call(&self, request: Request, next: Next) -> BoxFuture<'static, axum::response::Response> {
+        let middleware = Arc::clone(&self.0);
+        Box::pin(async move {
+            match middleware.handle(request, next).await {
+                Ok(response) => response.into_http(),
+                Err(error) => error.into_response(),
+            }
+        })
+    }
+}
+
+enum BuiltinSync {
+    SecurityHeaders(Arc<SecurityHeaders>),
+    TrustHosts(Arc<TrustHosts>),
+    HandleCors(Arc<HandleCors>),
+    SpoofMethods(Arc<SpoofMethods>),
+    TrimStrings(Arc<TrimStrings>),
+    ConvertEmptyStringsToNull(Arc<ConvertEmptyStringsToNull>),
+}
+
+impl Chained for BuiltinSync {
+    fn call(&self, request: Request, next: Next) -> BoxFuture<'static, axum::response::Response> {
+        match self {
+            Self::SecurityHeaders(m) => Erased(Arc::clone(m)).call(request, next),
+            Self::TrustHosts(m) => Erased(Arc::clone(m)).call(request, next),
+            Self::HandleCors(m) => Erased(Arc::clone(m)).call(request, next),
+            Self::SpoofMethods(m) => Erased(Arc::clone(m)).call(request, next),
+            Self::TrimStrings(m) => Erased(Arc::clone(m)).call(request, next),
+            Self::ConvertEmptyStringsToNull(m) => Erased(Arc::clone(m)).call(request, next),
+        }
+    }
+
+    fn try_sync(&self, mut request: axum::extract::Request, can_skip_empty: bool) -> SyncStep {
+        match self {
+            Self::SecurityHeaders(_) => SyncStep::Continue {
+                request,
+                after: Some(AfterHook::SecurityHeaders),
+            },
+            Self::TrustHosts(hosts) => {
+                let (parts, body) = request.into_parts();
+                if let Err(error) = hosts.check_http(&parts) {
+                    return SyncStep::Respond(error.into_response());
+                }
+                SyncStep::Continue {
+                    request: axum::extract::Request::from_parts(parts, body),
+                    after: None,
+                }
+            }
+            Self::HandleCors(cors) => {
+                let (parts, body) = request.into_parts();
+                let sync = cors.check_http(&parts);
+                let request = axum::extract::Request::from_parts(parts, body);
+                match sync {
+                    CorsSync::Skip => SyncStep::Continue { request, after: None },
+                    CorsSync::Apply(allow_origin) => SyncStep::Continue {
+                        request,
+                        after: Some(AfterHook::Cors {
+                            cors: Arc::clone(cors),
+                            allow_origin,
+                        }),
+                    },
+                    CorsSync::Preflight => SyncStep::Async(request),
+                }
+            }
+            Self::SpoofMethods(_) => {
+                if request.method() != http::Method::POST {
+                    SyncStep::Continue { request, after: None }
+                } else {
+                    SyncStep::Async(request)
+                }
+            }
+            Self::TrimStrings(trim) => {
+                trim.apply_to_http(&mut request, can_skip_empty);
+                SyncStep::Continue { request, after: None }
+            }
+            Self::ConvertEmptyStringsToNull(convert) => {
+                convert.apply_to_http(&mut request, can_skip_empty);
+                SyncStep::Continue { request, after: None }
+            }
+        }
+    }
+
+    fn is_builtin_sync(&self) -> bool {
+        true
+    }
+}
+
+fn try_downcast_builtin<M: Middleware>(middleware: M) -> std::result::Result<BuiltinSync, M> {
+    let mut slot = Some(middleware);
+    let any: &mut dyn Any = &mut slot;
+
+    macro_rules! downcast {
+        ($($builtin:ident),+) => {$(
+            if let Some(builtin) = any.downcast_mut::<Option<$builtin>>().and_then(Option::take) {
+                return Ok(BuiltinSync::$builtin(Arc::new(builtin)));
+            }
+        )+};
+    }
+    downcast!(
+        SecurityHeaders,
+        TrustHosts,
+        HandleCors,
+        SpoofMethods,
+        TrimStrings,
+        ConvertEmptyStringsToNull
+    );
+
+    Err(slot.expect("only a matching downcast takes the middleware"))
+}
+
+/// How an entry wraps a whole router.
+#[derive(Clone)]
+enum ApplyToRouter {
+    Layer(Arc<dyn Fn(axum::Router) -> axum::Router + Send + Sync>),
+    /// A middleware, which runs in one layer with the middleware next to it.
+    Middleware(Arc<dyn Chained>),
+}
+
+/// The layer that runs a run of middleware in order, then the layer it wraps.
+#[derive(Clone)]
+pub struct ChainLayer {
+    chain: Arc<[Arc<dyn Chained>]>,
+    /// True only when this chain is the sole global middleware layer directly inside the outer
+    /// `ResponseBoundary` (no custom Tower layers or global limits outside it).
+    sole_global: bool,
+}
+
+impl fmt::Debug for ChainLayer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ChainLayer").finish_non_exhaustive()
+    }
+}
+
+impl TowerLayer<Route> for ChainLayer {
+    type Service = ChainService;
+
+    fn layer(&self, layer: Route) -> ChainService {
+        let all_builtin = self.chain.iter().all(|step| step.is_builtin_sync());
+        ChainService {
+            chain: Arc::clone(&self.chain),
+            all_builtin,
+            sole_global: self.sole_global,
+            layer: Arc::new(layer),
+        }
+    }
+}
+
+/// Runs its middleware, handing the last one the layer it wraps as [`Next`]. The layer sits behind an `Arc`
+/// for the reason [`shared`] gives.
+#[derive(Clone)]
+pub struct ChainService {
+    chain: Arc<[Arc<dyn Chained>]>,
+    all_builtin: bool,
+    sole_global: bool,
+    layer: Arc<Route>,
+}
+
+impl fmt::Debug for ChainService {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ChainService").finish_non_exhaustive()
+    }
+}
+
+pub struct ChainFuture(ChainFutureInner);
+
+#[expect(
+    clippy::large_enum_variant,
+    reason = "Direct is the hot path and avoids boxing RouteFuture"
+)]
+enum ChainFutureInner {
+    Immediate(Option<axum::response::Response>),
+    Direct {
+        fut: axum::routing::future::RouteFuture<Infallible>,
+        after: AfterHooks,
+    },
+    Async {
+        fut: BoxFuture<'static, axum::response::Response>,
+        after: AfterHooks,
+    },
+}
+
+impl fmt::Debug for ChainFuture {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ChainFuture").finish_non_exhaustive()
+    }
+}
+
+impl Future for ChainFuture {
+    type Output = std::result::Result<axum::response::Response, Infallible>;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        // SAFETY: we never move `fut` out of `self`; each inner future is structurally pinned.
+        match unsafe { &mut self.get_unchecked_mut().0 } {
+            ChainFutureInner::Immediate(response) => Poll::Ready(Ok(response.take().expect("polled after completion"))),
+            ChainFutureInner::Direct { fut, after } => match unsafe { Pin::new_unchecked(fut) }.poll(cx) {
+                Poll::Pending => Poll::Pending,
+                Poll::Ready(Ok(mut response)) => {
+                    after.apply_reverse(response.headers_mut());
+                    Poll::Ready(Ok(response))
+                }
+                Poll::Ready(Err(never)) => match never {},
+            },
+            ChainFutureInner::Async { fut, after } => match fut.as_mut().poll(cx) {
+                Poll::Pending => Poll::Pending,
+                Poll::Ready(mut response) => {
+                    after.apply_reverse(response.headers_mut());
+                    Poll::Ready(Ok(response))
+                }
+            },
+        }
+    }
+}
+
+impl Service<axum::extract::Request> for ChainService {
+    type Response = axum::response::Response;
+    type Error = Infallible;
+    type Future = ChainFuture;
+
+    fn poll_ready(&mut self, _: &mut Context<'_>) -> Poll<Result<(), Infallible>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn call(&mut self, mut request: axum::extract::Request) -> Self::Future {
+        let mut after = AfterHooks::default();
+
+        for (index, step) in self.chain.iter().enumerate() {
+            match step.try_sync(request, self.all_builtin) {
+                SyncStep::Continue {
+                    request: next_req,
+                    after: hook,
+                } => {
+                    request = next_req;
+                    if let Some(hook) = hook {
+                        after.push(hook);
+                    }
+                }
+                SyncStep::Respond(mut response) => {
+                    after.apply_reverse(response.headers_mut());
+                    return ChainFuture(ChainFutureInner::Immediate(Some(response)));
+                }
+                SyncStep::Async(req) => {
+                    let next = Next {
+                        chain: Arc::clone(&self.chain),
+                        index,
+                        layer: Route::clone(&self.layer),
+                    };
+                    return ChainFuture(ChainFutureInner::Async {
+                        fut: next.call(Request::from_http(req)),
+                        after,
+                    });
+                }
+            }
+        }
+
+        if self.sole_global
+            && self.all_builtin
+            && http_body::Body::is_end_stream(request.body())
+            && request.uri().query().is_none()
+        {
+            use crate::context::Internals as _;
+            crate::context::Context::with_current(|ctx| {
+                if let Some(req) = ctx.request() {
+                    req.mark_boundary_snapshot_clean();
+                }
+            });
+        }
+
+        let mut layer = Route::clone(&self.layer);
+        ChainFuture(ChainFutureInner::Direct {
+            fut: layer.call(request),
+            after,
+        })
+    }
+}
+
+/// Wrap `router` in one layer that runs `chain` in order.
+fn chained(router: axum::Router, chain: Vec<Arc<dyn Chained>>) -> axum::Router {
+    router.layer(ChainLayer {
+        chain: chain.into(),
+        sole_global: false,
+    })
+}
+
+/// Framework code that runs around the service it wraps, as `axum::middleware::from_fn` does, but
+/// handed that service itself instead of a boxed [`axum::middleware::Next`].
+pub trait Around: Clone + Send + Sync + 'static {
+    /// Handle the request, usually by passing it to `next` with [`call_next`].
+    fn around<S>(
+        self,
+        request: axum::extract::Request,
+        next: S,
+    ) -> impl Future<Output = axum::response::Response> + Send + 'static
+    where
+        S: Service<axum::extract::Request, Response = axum::response::Response, Error = Infallible> + Send + 'static,
+        S::Future: Send;
+}
+
+/// Call `service` with `request`.
+pub async fn call_next<S>(service: S, request: axum::extract::Request) -> axum::response::Response
+where
+    S: Service<axum::extract::Request, Response = axum::response::Response, Error = Infallible>,
+{
+    service.oneshot(request).await.unwrap_or_else(|never| match never {})
+}
+
+/// The layer that runs an [`Around`].
+#[derive(Debug, Clone)]
+pub struct AroundLayer<A>(pub A);
+
+impl<A: Clone, S> TowerLayer<S> for AroundLayer<A> {
+    type Service = AroundService<A, S>;
+
+    fn layer(&self, inner: S) -> Self::Service {
+        AroundService {
+            around: self.0.clone(),
+            inner: Arc::new(inner),
+        }
+    }
+}
+
+/// The service an [`AroundLayer`] makes. The service it wraps sits behind an `Arc` for the reason
+/// [`shared`] gives.
+#[derive(Debug)]
+pub struct AroundService<A, S> {
+    around: A,
+    inner: Arc<S>,
+}
+
+impl<A: Clone, S> Clone for AroundService<A, S> {
+    fn clone(&self) -> Self {
+        Self {
+            around: self.around.clone(),
+            inner: Arc::clone(&self.inner),
+        }
+    }
+}
+
+impl<A, S> Service<axum::extract::Request> for AroundService<A, S>
+where
+    A: Around,
+    S: Service<axum::extract::Request, Response = axum::response::Response, Error = Infallible>
+        + Clone
+        + Send
+        + Sync
+        + 'static,
+    S::Future: Send,
+{
+    type Response = axum::response::Response;
+    type Error = Infallible;
+    type Future = futures_util::future::Map<
+        BoxFuture<'static, axum::response::Response>,
+        fn(axum::response::Response) -> Result<axum::response::Response, Infallible>,
+    >;
+
+    fn poll_ready(&mut self, _: &mut Context<'_>) -> Poll<Result<(), Infallible>> {
+        // The clone that handles the call waits until it's ready...
+        Poll::Ready(Ok(()))
+    }
+
+    fn call(&mut self, request: axum::extract::Request) -> Self::Future {
+        let next = S::clone(&self.inner);
+        futures_util::FutureExt::map(Box::pin(self.around.clone().around(request, next)), Ok as fn(_) -> _)
+    }
+}
+
 type ApplyToRoute = dyn Fn(MethodRouter) -> MethodRouter + Send + Sync;
-type ApplyToRouter = dyn Fn(axum::Router) -> axum::Router + Send + Sync;
 
 #[derive(Clone)]
 struct Entry {
@@ -121,7 +600,7 @@ struct Entry {
     name: &'static str,
     limits: Limits,
     route: Arc<ApplyToRoute>,
-    router: Arc<ApplyToRouter>,
+    router: ApplyToRouter,
 }
 
 /// An ordered list of middleware. The first middleware runs first and wraps the rest.
@@ -250,8 +729,24 @@ impl MiddlewareGroup {
     pub fn apply_to_router(&self, router: axum::Router) -> axum::Router {
         let mut router = axum::Router::new().fallback_service(router);
 
+        // No boundary sits between these middleware, so a run of them shares one layer instead of...
+        // paying for a layer each...
+        let mut run = Vec::new();
         for entry in self.entries.iter().rev() {
-            router = (entry.router)(router);
+            match &entry.router {
+                ApplyToRouter::Middleware(middleware) => run.push(Arc::clone(middleware)),
+                ApplyToRouter::Layer(layer) => {
+                    if !run.is_empty() {
+                        run.reverse();
+                        router = chained(router, std::mem::take(&mut run));
+                    }
+                    router = layer(router);
+                }
+            }
+        }
+        if !run.is_empty() {
+            run.reverse();
+            router = chained(router, run);
         }
 
         // Publish the limits before any of the group's middleware can read the body, wherever it is...
@@ -260,12 +755,53 @@ impl MiddlewareGroup {
             return router;
         }
 
-        router.layer(axum::middleware::from_fn(
-            move |mut request: axum::extract::Request, next: axum::middleware::Next| async move {
-                limits.publish(request.extensions_mut());
-                next.run(request).await
-            },
-        ))
+        router.layer(AroundLayer(Publish(limits)))
+    }
+}
+
+/// Framework-only helpers on [`MiddlewareGroup`], kept off its public API.
+pub trait MiddlewareGroupInternals {
+    /// Returns a single `ChainLayer` when the group has no Tower layers or body/timeout limits,
+    /// so the kernel can fuse global middleware into its own `ServiceBuilder` without an extra
+    /// `axum::Router::layer` boxing hop.
+    fn fast_chain(&self) -> Option<ChainLayer>;
+}
+
+impl MiddlewareGroupInternals for MiddlewareGroup {
+    fn fast_chain(&self) -> Option<ChainLayer> {
+        if !self.limits().is_empty() {
+            return None;
+        }
+        let mut chain = Vec::with_capacity(self.entries.len());
+        for entry in &self.entries {
+            match &entry.router {
+                ApplyToRouter::Middleware(middleware) => chain.push(Arc::clone(middleware)),
+                ApplyToRouter::Layer(_) => return None,
+            }
+        }
+        Some(ChainLayer {
+            chain: chain.into(),
+            sole_global: true,
+        })
+    }
+}
+
+/// Publishes a group's limits for the code after it.
+#[derive(Clone)]
+struct Publish(Limits);
+
+impl Around for Publish {
+    fn around<S>(
+        self,
+        mut request: axum::extract::Request,
+        next: S,
+    ) -> impl Future<Output = axum::response::Response> + Send + 'static
+    where
+        S: Service<axum::extract::Request, Response = axum::response::Response, Error = Infallible> + Send + 'static,
+        S::Future: Send,
+    {
+        self.0.publish(request.extensions_mut());
+        call_next(next, request)
     }
 }
 
@@ -304,36 +840,82 @@ impl MiddlewareGroup {
                 name: type_name::<M>(),
                 limits,
                 route: Arc::new(|route| route),
-                router: Arc::new(|router| router),
+                router: ApplyToRouter::Layer(Arc::new(|router| router)),
             }],
         }
     }
 
     pub(crate) fn of<M: Middleware>(middleware: M, ids: [TypeId; 2], name: &'static str) -> Self {
-        let middleware = Arc::new(middleware);
-
-        let handle = move |request: axum::extract::Request, next: axum::middleware::Next| {
-            let middleware = Arc::clone(&middleware);
-
-            async move {
-                match middleware.handle(Request::from_http(request), Next(next)).await {
-                    Ok(response) => response.into_http(),
-                    Err(error) => error.into_response(),
-                }
-            }
+        let middleware: Arc<dyn Chained> = match try_downcast_builtin(middleware) {
+            Ok(builtin) => Arc::new(builtin),
+            Err(middleware) => Arc::new(Erased(Arc::new(middleware))),
         };
 
-        let for_route = handle.clone();
+        let for_route: Arc<[Arc<dyn Chained>]> = Arc::new([Arc::clone(&middleware)]);
 
         Self {
             entries: vec![Entry {
                 ids,
                 name,
                 limits: Limits::default(),
-                route: Arc::new(move |route| route.route_layer(axum::middleware::from_fn(for_route.clone()))),
-                router: Arc::new(move |router| router.layer(axum::middleware::from_fn(handle.clone()))),
+                route: Arc::new(move |route| {
+                    route.route_layer(ChainLayer {
+                        chain: Arc::clone(&for_route),
+                        sole_global: false,
+                    })
+                }),
+                router: ApplyToRouter::Middleware(middleware),
             }],
         }
+    }
+}
+
+/// Wrap `layer` so the service it wraps sits behind an `Arc`.
+///
+/// Axum clones a route's service on every call, and `from_fn` clones its inner service again, so
+/// each call deep-clones every boxed layer below it: a request through `n` nested layers allocates
+/// about `n²` boxes. Behind an `Arc`, a clone stops at the next layer down.
+pub fn shared<L>(layer: L) -> Stack<SharedLayer, L> {
+    Stack::new(SharedLayer, layer)
+}
+
+/// The layer [`shared`] puts under another layer.
+#[derive(Debug, Clone, Copy)]
+pub struct SharedLayer;
+
+impl<S> TowerLayer<S> for SharedLayer {
+    type Service = Shared<S>;
+
+    fn layer(&self, inner: S) -> Shared<S> {
+        Shared(Arc::new(inner))
+    }
+}
+
+/// A service behind an `Arc`, which clones the service only when it's called.
+#[derive(Debug)]
+pub struct Shared<S>(Arc<S>);
+
+impl<S> Clone for Shared<S> {
+    fn clone(&self) -> Self {
+        Self(Arc::clone(&self.0))
+    }
+}
+
+impl<S, R> Service<R> for Shared<S>
+where
+    S: Service<R> + Clone,
+{
+    type Response = S::Response;
+    type Error = S::Error;
+    type Future = Oneshot<S, R>;
+
+    fn poll_ready(&mut self, _: &mut Context<'_>) -> Poll<Result<(), S::Error>> {
+        // The clone that handles the call waits until it's ready...
+        Poll::Ready(Ok(()))
+    }
+
+    fn call(&mut self, request: R) -> Self::Future {
+        S::clone(&self.0).oneshot(request)
     }
 }
 
@@ -376,7 +958,7 @@ where
                 name: type_name::<L>(),
                 limits: Limits::default(),
                 route: Arc::new(move |route| route.route_layer(for_route.clone())),
-                router: Arc::new(move |router| router.layer(for_router.clone())),
+                router: ApplyToRouter::Layer(Arc::new(move |router| router.layer(for_router.clone()))),
             }],
         }
     }
@@ -444,12 +1026,13 @@ pub struct MiddlewareConfig {
 
 impl MiddlewareConfig {
     /// Trust the `X-Forwarded-*` and `Forwarded` headers from the given proxies. Each proxy is an
-    /// IP address, a network such as `10.0.0.0/8`, or `*` for any address.
+    /// IP address, a network such as `10.0.0.0/8`, or `*` for the proxy that calls the
+    /// application, whatever its address.
     ///
     /// The kernel removes those headers from requests that come from any other address. It reads
     /// the client's address from the nearest `X-Forwarded-For` entry that isn't a trusted proxy.
     /// An application that never calls `trust_proxies` trusts no proxies, except on Laravel
-    /// Cloud, where it trusts every proxy.
+    /// Cloud, where it trusts the proxy that calls it, as `*` does.
     ///
     /// # Panics
     ///
@@ -582,20 +1165,20 @@ mod tests {
     }
 
     #[test]
-    fn replaces_middleware_in_place() {
+    fn replaces_middleware_and_layers_in_place() {
         let mut group = group();
-        group.replace(TrimStrings::except(["secret"]));
+        group
+            .replace(layer(Identity::new()))
+            .replace(TrimStrings::except(["secret"]));
 
-        assert_eq!(group.names().next(), Some(type_name::<TrimStrings>()));
-    }
-
-    #[test]
-    fn replaces_layers() {
-        let mut group = group();
-        group.replace(layer(Identity::new()));
-
-        assert_eq!(group.names().len(), 3);
-        assert!(group.contains::<Identity>());
+        assert_eq!(
+            group.names().collect::<Vec<_>>(),
+            [
+                type_name::<TrimStrings>(),
+                type_name::<Identity>(),
+                type_name::<ConvertEmptyStringsToNull>()
+            ]
+        );
     }
 
     #[test]

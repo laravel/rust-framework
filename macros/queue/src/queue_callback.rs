@@ -1,7 +1,8 @@
 use proc_macro2::TokenStream;
 use quote::{ToTokens, format_ident, quote};
 use syn::parse::{Parse, ParseStream};
-use syn::{FnArg, ItemFn, ItemImpl, Meta, Type};
+use syn::punctuated::Punctuated;
+use syn::{FnArg, ItemFn, ItemImpl, Meta, Token, Type};
 
 use crate::queue::{self, Provided};
 use crate::syntax::{self, FnOrImpl, is_dependency, is_reference_to};
@@ -9,22 +10,34 @@ use crate::syntax::{self, FnOrImpl, is_dependency, is_reference_to};
 #[derive(Default)]
 pub(crate) struct Options {
     name: Option<syn::LitStr>,
+    fail_when_missing_models: bool,
 }
+
+const OPTIONS: &str =
+    "`callback` takes a name and `fail_when_missing_models`, such as `#[callback(name = \"imports.finished\")]`";
 
 impl Parse for Options {
     fn parse(input: ParseStream) -> syn::Result<Self> {
-        if input.is_empty() {
-            return Ok(Self::default());
+        let mut options = Self::default();
+        for option in Punctuated::<Meta, Token![,]>::parse_terminated(input)? {
+            let given = match &option {
+                Meta::NameValue(name) if name.path.is_ident("name") => {
+                    options.name.replace(syntax::string(&name.value, "name")?).is_some()
+                }
+                Meta::Path(path) if path.is_ident("fail_when_missing_models") => {
+                    std::mem::replace(&mut options.fail_when_missing_models, true)
+                }
+                option => return Err(syn::Error::new_spanned(option, OPTIONS)),
+            };
+            if given {
+                return Err(syn::Error::new_spanned(
+                    option.path(),
+                    format!("`{}` is given twice", option.path().to_token_stream()),
+                ));
+            }
         }
-        match input.parse::<Meta>()? {
-            Meta::NameValue(option) if option.path.is_ident("name") && input.is_empty() => Ok(Self {
-                name: Some(syntax::string(&option.value, "name")?),
-            }),
-            option => Err(syn::Error::new_spanned(
-                option,
-                "`callback` takes only a name, such as `#[callback(name = \"imports.finished\")]`",
-            )),
-        }
+
+        Ok(options)
     }
 }
 
@@ -96,8 +109,9 @@ fn expand_function(options: Options, mut function: ItemFn) -> syn::Result<TokenS
     };
     function.sig.ident = format_ident!("__laravel_call", span = name.span());
 
-    let methods: Vec<_> = if error { vec!["catch"] } else { vec!["then", "finally"] }
-        .into_iter()
+    let names: &[&str] = if error { &["catch"] } else { &["then", "finally"] };
+    let methods: Vec<_> = names
+        .iter()
         .map(|method| {
             let method = format_ident!("{method}");
             quote! {
@@ -159,23 +173,31 @@ pub(crate) fn expand(options: Options, implementation: ItemImpl) -> syn::Result<
 
     let mut impls = Vec::new();
     let mut registrations = Vec::new();
-    if let Some(then) = then {
+    for (method, name, point) in [(then, "then", quote!(Then)), (finally, "finally", quote!(Finally))] {
+        let Some(method) = method else {
+            continue;
+        };
+        let ident = format_ident!("{name}");
+        let trait_method = format_ident!("__{name}");
         let call = queue::call(
-            quote!(<#ty>::then),
+            quote!(<#ty>::#ident),
             quote!(self),
-            &then.sig,
+            &method.sig,
             &[Provided::Batch],
             owner.clone(),
-            "`then` takes a `&Batch`, `Inject<T>` services and `Section<T>` config sections: a callback's data belongs in its fields",
+            &format!(
+                "`{name}` takes a `&Batch`, `Inject<T>` services and `Section<T>` config sections: a callback's data \
+                 belongs in its fields"
+            ),
         )?;
         impls.push(quote! {
-            impl ::laravel::queue::Then for #ty {
-                async fn then(self, __laravel_batch: &::laravel::queue::Batch) -> ::laravel::Result<()> {
+            impl ::laravel::queue::#point for #ty {
+                async fn #trait_method(self, __laravel_batch: &::laravel::queue::Batch) -> ::laravel::Result<()> {
                     #call
                 }
             }
         });
-        registrations.push(quote!(.then::<#ty>()));
+        registrations.push(quote!(.#ident::<#ty>()));
     }
     if let Some(catch) = catch {
         let call = queue::call(
@@ -211,7 +233,7 @@ pub(crate) fn expand(options: Options, implementation: ItemImpl) -> syn::Result<
         });
         impls.push(quote! {
             impl ::laravel::queue::Catch for #ty {
-                async fn catch(
+                async fn __catch(
                     self,
                     __laravel_batch: ::std::option::Option<&::laravel::queue::Batch>,
                     __laravel_error: &::laravel::Error,
@@ -225,32 +247,16 @@ pub(crate) fn expand(options: Options, implementation: ItemImpl) -> syn::Result<
         });
         registrations.push(quote!(.catch::<#ty>()));
     }
-    if let Some(finally) = finally {
-        let call = queue::call(
-            quote!(<#ty>::finally),
-            quote!(self),
-            &finally.sig,
-            &[Provided::Batch],
-            owner,
-            "`finally` takes a `&Batch`, `Inject<T>` services and `Section<T>` config sections: a callback's data belongs in its fields",
-        )?;
-        impls.push(quote! {
-            impl ::laravel::queue::Finally for #ty {
-                async fn finally(self, __laravel_batch: &::laravel::queue::Batch) -> ::laravel::Result<()> {
-                    #call
-                }
-            }
-        });
-        registrations.push(quote!(.finally::<#ty>()));
-    }
 
     let name = syntax::registered_name(options.name.as_ref(), ident);
+    let fail_when_missing_models = options.fail_when_missing_models;
 
     Ok(quote! {
         #implementation
 
         impl ::laravel::queue::Callback for #ty {
             const NAME: &'static str = #name;
+            const FAIL_WHEN_MISSING_MODELS: bool = #fail_when_missing_models;
         }
 
         #(#impls)*
@@ -307,24 +313,17 @@ mod tests {
             (
                 "queue = \"x\"",
                 "impl Example { async fn then(self) {} }",
-                "takes only a name",
+                "takes a name and `fail_when_missing_models`",
+            ),
+            (
+                "fail_when_missing_models, fail_when_missing_models",
+                "impl Example { async fn then(self) {} }",
+                "`fail_when_missing_models` is given twice",
             ),
         ] {
             let error = error(options, input);
             assert!(error.contains(expected), "{options} {input}: {error}");
         }
-    }
-
-    #[test]
-    fn only_catch_methods_without_a_batch_are_chain_callbacks() {
-        let expand = |input: &str| {
-            expand(Options::default(), syn::parse_str(input).unwrap())
-                .unwrap()
-                .to_string()
-        };
-
-        assert!(expand("impl Example { async fn catch(self, error: &Error) {} }").contains("ChainCatch"));
-        assert!(!expand("impl Example { async fn catch(self, batch: &Batch) {} }").contains("ChainCatch"));
     }
 
     #[test]

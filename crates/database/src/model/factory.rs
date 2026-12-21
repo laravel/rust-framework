@@ -14,31 +14,43 @@ use futures_util::future::BoxFuture;
 use tokio::sync::OnceCell;
 
 use super::create::{CreateBuilder, CreateMany, IntoParent, Parent};
-use super::faker::{Faker, UniqueValues};
+use super::faker::{Faker, FakerState};
 use super::join_row::{JoinItem, JoinRow, JoinValues};
-use super::many_to_many::runs;
 use super::morph::{Morph, MorphField, MorphParent, MorphQuery, Variant};
 use super::query::table_of;
 use super::relation::{Relation, RelationQuery};
+use super::write::runs;
 use super::{__BelongsTo, __Has, __HasMany, ManyToMany, Model};
 use crate::Result;
 use crate::context::{Context, Internals};
 use crate::db::{Builder, Values};
+use crate::hash::PasswordHash;
 
 /// The message that tells the reader how to fix a factory's `insert` of rows that would create
 /// related models.
 const PARENTS_THAT_EXIST: &str =
     "give the factory parents that exist with `for_` or `recycle`, and create children with `create`";
-use crate::hash::PasswordHash;
 
 /// The state that factories keep for one application.
 ///
-/// It holds the values that `unique()` has returned and the hashes of the passwords that
-/// definitions set.
+/// It holds the faker's random generator and unique-value history, and the hashes of the
+/// passwords that definitions set.
 #[derive(Debug, Default)]
 pub struct Factories {
-    pub(crate) unique: Arc<UniqueValues>,
+    pub(crate) faker: Arc<FakerState>,
     passwords: Mutex<HashMap<String, Arc<OnceCell<PasswordHash>>>>,
+}
+
+impl Factories {
+    /// Seeds the faker from `name` (FNV-1a 64-bit) unless an explicit seed was already set.
+    pub fn seed_faker_default(&self, name: &str) {
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        for byte in name.as_bytes() {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(0x0100_0000_01b3);
+        }
+        self.faker.seed_default(hash);
+    }
 }
 
 /// A step that a factory applies to each row's create, in the order the code added it.
@@ -190,9 +202,8 @@ impl<M: Model> Factory<M> {
         let scope = Scope::current();
         match scope.pick::<M>() {
             Some(model) => Parent::Model(model),
-            // The factory builds its create once the row needs the parent, so a later value for
-            // the column leaves it unbuilt, and a model that the create recycles after its
-            // overrides replaces it...
+            // The factory builds its create once the row needs the parent, so a later value for...
+            // the column leaves it unbuilt, and a model recycled after overrides replaces it...
             None => Parent::Later(Box::pin(async move {
                 match scope.pick::<M>() {
                     Some(model) => Ok(model),
@@ -470,14 +481,26 @@ impl Scope {
     ///
     /// When the scope has a recycled model, the cell starts with it.
     fn shared<N: Model>(&self, id: u64) -> Arc<OnceCell<N>> {
-        let mut shared = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
-        let cell = shared
-            .entry(id)
-            .or_insert_with(|| Box::new(Arc::new(OnceCell::new_with(self.pick::<N>()))));
-        Arc::clone(
-            cell.downcast_ref::<Arc<OnceCell<N>>>()
-                .expect("each `for_` call holds one model type"),
-        )
+        if let Some(cell) = self.shared.lock().unwrap_or_else(PoisonError::into_inner).get(&id) {
+            return Arc::clone(
+                cell.downcast_ref::<Arc<OnceCell<N>>>()
+                    .expect("each `for_` call holds one model type"),
+            );
+        }
+
+        let mut initial = Some(Arc::new(OnceCell::new_with(self.pick::<N>())));
+        let cell = {
+            let mut shared = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
+            let cell = shared
+                .entry(id)
+                .or_insert_with(|| Box::new(initial.take().expect("initial cell")));
+            Arc::clone(
+                cell.downcast_ref::<Arc<OnceCell<N>>>()
+                    .expect("each `for_` call holds one model type"),
+            )
+        };
+        drop(initial);
+        cell
     }
 }
 
@@ -584,18 +607,15 @@ impl<M: Model + __BelongsTo<N>, N: Model, P: ForParent<N>> ParentQuery<M, P> for
         R: Fn(&M) -> Self + Copy + Send + Sync + 'static,
     {
         let definition = relation.__relation();
-        assert!(
-            definition.sets_parent(),
-            "`{}` isn't a `#[belongs_to]` relation, so `for_` can't set it; create its models with `has`",
-            definition.name()
-        );
+        let Some(set) = definition.parent_setter() else {
+            panic!(
+                "`{}` isn't a `#[belongs_to]` relation, so `for_` can't set it; create its models with `has`",
+                definition.name()
+            );
+        };
         let id = shared_id();
         let parent = Arc::new(parent.__for_parent());
-        factory.step(move |create, _, scope, _| {
-            definition
-                .set_parent(create, parent.get(scope, id))
-                .expect("`for_` checked that the relation sets a parent")
-        })
+        factory.step(move |create, _, scope, _| set(create, parent.get(scope, id)))
     }
 }
 
@@ -1050,7 +1070,7 @@ where
 {
     let definition = relation.__relation();
     assert!(
-        !definition.sets_parent(),
+        definition.parent_setter().is_none(),
         "`{}` is a `#[belongs_to]` relation, so `has` can't create its model; give the parent with `for_`",
         definition.name()
     );

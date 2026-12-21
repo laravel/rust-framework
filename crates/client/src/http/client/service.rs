@@ -8,10 +8,8 @@ use bytes::Bytes;
 use http::Method;
 use http::header::{self, HeaderValue};
 use jiff::ZonedDateTimeArithmetic;
-use tracing::Instrument;
 
 use super::body::Outgoing;
-use super::error::redact;
 use super::request::SentBody;
 use super::sending::Prepared;
 use super::stream::StreamedResponse;
@@ -274,40 +272,9 @@ impl Client {
         streaming: bool,
     ) -> Result<StreamedResponse, Error> {
         let pending = self.before_sending.iter().fold(pending, |pending, hook| hook(pending));
-        #[cfg_attr(
-            not(feature = "opentelemetry"),
-            expect(unused_mut, reason = "only propagating traces changes it")
-        )]
-        let mut request = self.prepare(pending, &context.config().app.base_path, streaming)?;
-        let (method, url) = (&request.head.method, &request.head.url);
-        let span = tracing::info_span!(
-            target: "laravel::http::client",
-            "http_client",
-            method = %method,
-            url = %redact(url),
-            status = tracing::field::Empty,
-            otel.name = %method,
-            otel.kind = "client",
-            otel.status_code = tracing::field::Empty,
-            http.request.method = %method,
-            http.response.status_code = tracing::field::Empty,
-            http.request.resend_count = tracing::field::Empty,
-            url.full = %redact(url),
-            server.address = url.host_str(),
-            server.port = url.port_or_known_default().map(i64::from),
-        );
-        #[cfg(feature = "opentelemetry")]
-        crate::foundation::telemetry::propagate(&span, &mut request.head.headers);
+        let request = self.prepare(pending, &context.config().app.base_path, streaming)?;
 
-        let outcome = request
-            .send(self, context.part::<crate::http::client::Fakes>())
-            .instrument(span.clone())
-            .await;
-        if outcome.as_ref().map_or(true, StreamedResponse::failed) {
-            span.record("otel.status_code", "error");
-        }
-
-        outcome
+        request.send(self, context.part::<crate::http::client::Fakes>()).await
     }
 
     fn prepare(&self, pending: PendingRequest, base_path: &Path, streaming: bool) -> Result<Prepared, Error> {
@@ -323,7 +290,7 @@ impl Client {
         let url = pending.url()?;
         let mut headers = pending.headers;
         headers.entry(header::USER_AGENT).or_insert_with(|| user_agent.clone());
-        let body = Outgoing::prepare(&pending.payload, &pending.attachments, &mut headers, base_path)?;
+        let body = Outgoing::prepare(pending.payload, pending.attachments, &mut headers, base_path)?;
 
         Ok(Prepared {
             head: Request {
@@ -337,6 +304,7 @@ impl Client {
             total_timeout: pending.total_timeout,
             streaming,
             ensure_successful: pending.ensure_successful,
+            redact_url: pending.redact_url,
             retry: pending.retry,
             retry_when: pending.retry_when,
             configure_transport: pending.configure_transport,

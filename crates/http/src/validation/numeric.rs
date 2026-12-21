@@ -3,10 +3,10 @@ use std::cmp::Ordering;
 use std::fmt;
 
 use num_bigint::BigUint;
-use serde_json::Value;
 
 use super::Field;
 use super::messages::{Message, display_value};
+use crate::http::input::{InputNumber, InputValue};
 
 /// A bound or divisor for the numeric rules, converted from a Rust integer or float.
 ///
@@ -54,28 +54,47 @@ pub(super) struct Decimal {
 }
 
 impl Decimal {
-    fn from_value(value: Option<&Value>) -> Option<Self> {
-        match value? {
-            Value::String(text) => Self::parse(text),
-            Value::Number(number) => Self::parse(&number.to_string()),
+    pub(super) fn from_value(value: Option<&InputValue>) -> Option<Self> {
+        use crate::http::input::InputKind;
+
+        match value?.kind() {
+            InputKind::String(text) => Self::parse(text),
+            InputKind::Number(number) => Self::parse(number.as_str()),
             _ => None,
         }
     }
 
     pub(crate) fn parse(text: &str) -> Option<Self> {
         let text = text.trim();
-        if !text.parse::<f64>().ok()?.is_finite() {
+        if text.is_empty() {
             return None;
         }
         let negative = text.starts_with('-');
         let text = text.strip_prefix(['+', '-']).unwrap_or(text);
         let (mantissa, exponent) = match text.split_once(['e', 'E']) {
-            Some((mantissa, exponent)) => (mantissa, exponent.parse::<i64>().ok()?),
+            Some((mantissa, exponent)) => (mantissa, parse_exponent(exponent)?),
             None => (text, 0),
         };
-        let fractional = mantissa.split_once('.').map_or(0, |(_, fraction)| fraction.len());
-        let digits = mantissa.replace('.', "");
-        let digits = digits.trim_start_matches('0');
+        let (integer, fraction) = match mantissa.split_once('.') {
+            Some((integer, fraction)) => {
+                if fraction.contains('.') {
+                    return None;
+                }
+                (integer, fraction)
+            }
+            None => (mantissa, ""),
+        };
+        if (integer.is_empty() && fraction.is_empty())
+            || !integer.bytes().all(|byte| byte.is_ascii_digit())
+            || !fraction.bytes().all(|byte| byte.is_ascii_digit())
+        {
+            return None;
+        }
+        let fractional = fraction.len();
+        let mut combined = String::with_capacity(integer.len() + fraction.len());
+        combined.push_str(integer);
+        combined.push_str(fraction);
+        let digits = combined.trim_start_matches('0');
         let magnitude = if digits.is_empty() {
             0
         } else {
@@ -100,20 +119,48 @@ impl Decimal {
             (true, true) => Ordering::Equal,
             (true, false) => Ordering::Less,
             (false, true) => Ordering::Greater,
-            (false, false) => self.magnitude.cmp(&other.magnitude).then_with(|| {
-                (0..self.digits.len().max(other.digits.len()))
-                    .map(|index| {
-                        self.digits
-                            .as_bytes()
-                            .get(index)
-                            .unwrap_or(&b'0')
-                            .cmp(other.digits.as_bytes().get(index).unwrap_or(&b'0'))
-                    })
-                    .find(|order| *order != Ordering::Equal)
-                    .unwrap_or(Ordering::Equal)
-            }),
+            // Digits have no trailing zeros, so text order matches numeric order at equal magnitude...
+            (false, false) => self
+                .magnitude
+                .cmp(&other.magnitude)
+                .then_with(|| self.digits.cmp(&other.digits)),
         };
         if self.negative { absolute.reverse() } else { absolute }
+    }
+
+    pub(super) fn canonical_text(&self) -> Option<String> {
+        if self.digits.is_empty() {
+            return Some("0".to_owned());
+        }
+        // Keep formatting bounded for extreme scientific exponents...
+        if self.magnitude.abs() > 1024 || self.digits.len() > 1024 {
+            return None;
+        }
+        let mut out = String::new();
+        if self.negative {
+            out.push('-');
+        }
+        if self.magnitude <= 0 {
+            out.push_str("0.");
+            let leading_zeros = usize::try_from(-self.magnitude).ok()?;
+            for _ in 0..leading_zeros {
+                out.push('0');
+            }
+            out.push_str(&self.digits);
+        } else {
+            let int_digits = usize::try_from(self.magnitude).ok()?;
+            if int_digits >= self.digits.len() {
+                out.push_str(&self.digits);
+                for _ in 0..(int_digits - self.digits.len()) {
+                    out.push('0');
+                }
+            } else {
+                out.push_str(&self.digits[..int_digits]);
+                out.push('.');
+                out.push_str(&self.digits[int_digits..]);
+            }
+        }
+        Some(out)
     }
 
     fn multiple_of(&self, divisor: &Self) -> bool {
@@ -128,32 +175,72 @@ impl Decimal {
         if exponent < 0 {
             return false;
         }
-        let (Some(numerator), Some(denominator)) = (
-            BigUint::parse_bytes(self.digits.as_bytes(), 10),
-            BigUint::parse_bytes(divisor.digits.as_bytes(), 10),
-        ) else {
+        let Some(denominator) = BigUint::parse_bytes(divisor.digits.as_bytes(), 10) else {
             return false;
         };
+        let remainder = digits_mod(&self.digits, &denominator);
+        if remainder == BigUint::default() {
+            return true;
+        }
         let factor = BigUint::from(10u8).modpow(&BigUint::from(exponent as u128), &denominator);
-        (numerator % &denominator * factor % denominator) == BigUint::default()
+        (remainder * factor % denominator) == BigUint::default()
     }
 }
 
-pub(super) fn same_number(left: &serde_json::Number, right: &serde_json::Number) -> bool {
+fn digits_mod(digits: &str, modulus: &BigUint) -> BigUint {
+    if let Ok(modulus) = u64::try_from(modulus) {
+        let modulus = u128::from(modulus);
+        let remainder = digits.as_bytes().chunks(18).fold(0_u128, |remainder, chunk| {
+            let (value, scale) = parse_digit_chunk(chunk);
+            (remainder * u128::from(scale) + u128::from(value)) % modulus
+        });
+        return BigUint::from(remainder);
+    }
+
+    digits
+        .as_bytes()
+        .chunks(18)
+        .fold(BigUint::default(), |remainder, chunk| {
+            let (value, scale) = parse_digit_chunk(chunk);
+            (remainder * scale + value) % modulus
+        })
+}
+
+fn parse_digit_chunk(chunk: &[u8]) -> (u64, u64) {
+    let mut value = 0_u64;
+    let mut scale = 1_u64;
+    for &byte in chunk {
+        value = value * 10 + u64::from(byte - b'0');
+        scale *= 10;
+    }
+    (value, scale)
+}
+
+fn parse_exponent(text: &str) -> Option<i64> {
+    let unsigned = text.strip_prefix(['+', '-']).unwrap_or(text);
+    if unsigned.is_empty() || !unsigned.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    text.parse::<i64>().ok()
+}
+
+pub(super) fn same_number(left: &InputNumber, right: &InputNumber) -> bool {
     if left.is_f64() != right.is_f64() {
         return false;
     }
-    match (Decimal::parse(&left.to_string()), Decimal::parse(&right.to_string())) {
+    match (Decimal::parse(left.as_str()), Decimal::parse(right.as_str())) {
         (Some(left), Some(right)) => left == right,
         _ => left == right,
     }
 }
 
 pub(super) fn decimal(field: &Field<'_>, min: usize, max: Option<usize>) -> Option<Message> {
-    let text = match field.value {
-        Some(Value::String(text)) => Some(Cow::Borrowed(text.as_str())),
-        Some(Value::Number(number)) => Some(Cow::Owned(number.to_string())),
-        _ => None,
+    // Check raw numeric text when submitted so trailing zeros (`12.00` on `f64`) are preserved...
+    let text = match field.value.map(InputValue::kind) {
+        Some(crate::http::input::InputKind::String(text)) => Some(Cow::Borrowed(text)),
+        Some(crate::http::input::InputKind::Number(number)) => Some(Cow::Borrowed(number.as_str())),
+        Some(_) => None,
+        None => field.decoded.numeric_or_text(),
     };
     let valid = text.is_some_and(|text| {
         if Decimal::parse(&text).is_none() {
@@ -174,7 +261,9 @@ pub(super) fn decimal(field: &Field<'_>, min: usize, max: Option<usize>) -> Opti
 }
 
 pub(super) fn multiple_of(field: &Field<'_>, divisor: &Number) -> Option<Message> {
-    let valid = Decimal::from_value(field.value)
+    let valid = field
+        .decoded
+        .as_rule_decimal()
         .zip(divisor.decimal.as_ref())
         .is_some_and(|(value, divisor)| value.multiple_of(divisor));
     (!valid).then(|| Message::rule("multiple_of").with("value", divisor.to_string()))
@@ -209,14 +298,20 @@ pub(super) fn compare(
     expected: fn(Ordering) -> bool,
 ) -> Option<Message> {
     numeric(field, |value| {
+        let other_decoded = field.other_decoded(other);
         let reference = field.get(other);
-        let number = Decimal::from_value(reference);
+        let number = if field.other_is_present(other) {
+            other_decoded.as_rule_decimal()
+        } else {
+            None
+        };
         let order = number.as_ref().map(|other| value.compare(other));
         (!order.is_some_and(expected)).then(|| {
             let label = field.other_label(other);
             let display = match (number, reference) {
-                (Some(_), Some(Value::String(text))) => text.trim().to_owned(),
-                (Some(_), Some(value @ Value::Number(_))) => display_value(value),
+                (Some(_), Some(value)) if value.is_string() => value.as_str().unwrap_or_default().trim().to_owned(),
+                (Some(_), Some(value)) if value.is_number() => display_value(value),
+                (Some(_), None) => other_decoded.display_for_message(None),
                 _ => label.clone(),
             };
             Message::rule(rule).with("value", display).with("other", label)
@@ -225,19 +320,16 @@ pub(super) fn compare(
 }
 
 fn numeric(field: &Field<'_>, check: impl FnOnce(Decimal) -> Option<Message>) -> Option<Message> {
-    Decimal::from_value(field.value).map_or_else(|| Some(Message::rule("numeric")), check)
+    match field.decoded.as_rule_decimal() {
+        Some(value) => check(value),
+        None => Some(Message::rule("numeric").implied_by_type()),
+    }
 }
 
 fn at_least(value: &Decimal, bound: &Number) -> bool {
-    bound
-        .decimal
-        .as_ref()
-        .is_some_and(|bound| value.compare(bound) != Ordering::Less)
+    bound.decimal.as_ref().is_some_and(|bound| value.compare(bound).is_ge())
 }
 
 fn at_most(value: &Decimal, bound: &Number) -> bool {
-    bound
-        .decimal
-        .as_ref()
-        .is_some_and(|bound| value.compare(bound) != Ordering::Greater)
+    bound.decimal.as_ref().is_some_and(|bound| value.compare(bound).is_le())
 }

@@ -1,5 +1,4 @@
-use super::__Registration;
-use super::store::Store;
+use super::Store;
 use crate::console::{Console, clap};
 use crate::container::{Container, Inject, Registrar};
 use crate::error::Result;
@@ -10,20 +9,14 @@ pub(crate) struct FeatureServiceProvider;
 impl ServiceProvider for FeatureServiceProvider {
     fn register(&self, app: &mut Registrar) {
         app.commands().add::<Purge>();
-        app.part(crate::feature::Fakes::default());
+        app.part(super::Fakes::default());
         #[cfg(feature = "minijinja")]
-        crate::feature::add_template_function(app.views());
+        super::add_template_function(app.views());
     }
 
     async fn boot(&self, app: &Container) -> Result<()> {
-        crate::queue::duplicate_names(
-            "features",
-            "#[flag(name = \"..\")]",
-            inventory::iter::<__Registration>
-                .into_iter()
-                .map(|feature| (feature.name, (feature.type_name)())),
-        )
-        .map_err(anyhow::Error::msg)?;
+        crate::queue::duplicate_names("features", "#[flag(name = \"..\")]", super::registered_names())
+            .map_err(crate::Error::msg)?;
         app.resolve::<Store>().await?;
 
         Ok(())
@@ -62,7 +55,7 @@ impl Purge {
                 .into_iter()
                 .partition(|feature| stored.contains(feature) || super::find(feature).is_some());
             for feature in unknown {
-                match super::any::similar(&feature) {
+                match super::similar(&feature) {
                     Some(similar) => console.warn(format!(
                         "Feature `{feature}` isn't defined or stored. Did you mean `{similar}`?"
                     )),
@@ -82,6 +75,9 @@ impl Purge {
         store
             .purge(&features.iter().map(String::as_str).collect::<Vec<_>>())
             .await?;
+        if crate::config().features.store == crate::config::features::Store::Memory {
+            console.warn("Feature store `memory` only reaches this process, so other processes keep their values.");
+        }
         match features.as_slice() {
             [feature] => console.success(format!("Feature `{feature}` purged.")),
             _ => console.success(format!("{} features purged.", features.len())),

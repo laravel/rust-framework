@@ -8,25 +8,27 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-publish.workspace = true
+homepage.workspace = true
+documentation.workspace = true
+readme.workspace = true
 
 [lib]
 name = "laravel"
 doc = false
 
 [features]
-database = ["laravel_core/database", "laravel_cache/database", "laravel_events/database"]
-database-mysql = ["database", "laravel_core/database-mysql", "laravel_cache/database-mysql", "laravel_events/database-mysql"]
-database-postgres = ["database", "laravel_core/database-postgres", "laravel_cache/database-postgres", "laravel_events/database-postgres"]
-database-sqlite = ["database", "laravel_core/database-sqlite", "laravel_cache/database-sqlite", "laravel_events/database-sqlite"]
-inertia = ["laravel_core/inertia", "laravel_events/inertia"]
+database = ["laravel_core/database", "laravel_cache/database", "laravel_events/database", "laravel_queue/database"]
+database-mysql = ["database", "laravel_core/database-mysql", "laravel_cache/database-mysql", "laravel_events/database-mysql", "laravel_queue/database-mysql"]
+database-postgres = ["database", "laravel_core/database-postgres", "laravel_cache/database-postgres", "laravel_events/database-postgres", "laravel_queue/database-postgres"]
+database-sqlite = ["database", "laravel_core/database-sqlite", "laravel_cache/database-sqlite", "laravel_events/database-sqlite", "laravel_queue/database-sqlite"]
+inertia = ["laravel_core/inertia", "laravel_events/inertia", "laravel_queue/inertia"]
 
 [dependencies]
 laravel_core.workspace = true
 laravel_console.workspace = true
 laravel_cache.workspace = true
 laravel_events.workspace = true
-anyhow.workspace = true
+laravel_queue.workspace = true
 bytes.workspace = true
 clap.workspace = true
 comfy-table.workspace = true

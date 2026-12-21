@@ -9,6 +9,7 @@ use serde::de::DeserializeOwned;
 use tracing::Instrument;
 
 use super::lock::Lock;
+use super::memo::Memos;
 use super::store::ErasedStore;
 use crate::clock::exact_duration;
 use crate::context::{Context, Internals};
@@ -29,7 +30,7 @@ const TARGET: &str = crate::foundation::telemetry::CACHE_TARGET;
 /// again for a callback that returned `None`. Lifetimes in calendar units count from
 /// `laravel::now()` in UTC. Values expire on the application's clock, so time travel in tests
 /// expires them, except in the Redis store, which expires values on Redis's clock. The database
-/// store rounds expiration times up to the next whole second.
+/// store rounds expiration times up to its connection's time precision.
 ///
 /// Each key the repository reads, writes, or removes, and each flush, logs a `debug` line on the
 /// `laravel::cache` target with the store's name, the key without the prefix, and `duration_ms`.
@@ -115,11 +116,12 @@ impl Repository {
     ///
     /// Panics outside an application context.
     pub async fn get<T: DeserializeOwned>(&self, key: &str) -> Result<Option<T>> {
-        let Some(value) = self.read(key).await? else {
+        let (value, span) = self.read(key).await?;
+        let Some(value) = value else {
             return Ok(None);
         };
 
-        Ok(Some(self.decode(key, &value)?))
+        Ok(Some(self.decode(&span, key, &value)?))
     }
 
     /// Whether a key has a value that hasn't expired.
@@ -132,7 +134,7 @@ impl Repository {
     ///
     /// Panics outside an application context.
     pub async fn has(&self, key: &str) -> Result<bool> {
-        Ok(self.read(key).await?.is_some())
+        Ok(self.read(key).await?.0.is_some())
     }
 
     /// The values of several keys, in the order of `keys`, with `None` for each key that's missing
@@ -158,11 +160,12 @@ impl Repository {
     ) -> Result<Vec<Option<T>>> {
         let keys: Vec<String> = keys.into_iter().map(|key| key.as_ref().to_owned()).collect();
 
-        self.read_many(&keys, |_| true)
-            .await?
+        let (values, span) = self.read_many(&keys, |_| true).await?;
+
+        values
             .into_iter()
             .zip(&keys)
-            .map(|(value, key)| value.map(|value| self.decode(key, &value)).transpose())
+            .map(|(value, key)| value.map(|value| self.decode(&span, key, &value)).transpose())
             .collect()
     }
 
@@ -212,12 +215,10 @@ impl Repository {
 
         let started = Instant::now();
         let prefixed = self.key(key);
-        self.store
-            .put(&prefixed, value, ttl)
-            .instrument(self.span("cache.put", Some(key)))
-            .await?;
+        let span = self.span("cache.put", Some(key));
+        self.trace(&span, self.store.put(&prefixed, value, ttl)).await?;
         self.forget_memoized(&context, [prefixed.as_str()]);
-        self.written(key, ttl, started.elapsed());
+        span.in_scope(|| self.written(key, ttl, started.elapsed()));
 
         Ok(())
     }
@@ -268,16 +269,16 @@ impl Repository {
         let prefixed_keys: Vec<String> = prefixed.iter().map(|(key, _)| key.clone()).collect();
 
         let started = Instant::now();
-        self.store
-            .put_many(prefixed, ttl)
-            .instrument(self.span("cache.put", None))
-            .await?;
+        let span = self.span("cache.put", None);
+        self.trace(&span, self.store.put_many(prefixed, ttl)).await?;
         self.forget_memoized(&context, prefixed_keys.iter().map(String::as_str));
 
         let duration = started.elapsed();
-        for key in &keys {
-            self.written(key, ttl, duration);
-        }
+        span.in_scope(|| {
+            for key in &keys {
+                self.written(key, ttl, duration);
+            }
+        });
 
         Ok(())
     }
@@ -304,14 +305,11 @@ impl Repository {
 
         let started = Instant::now();
         let prefixed = self.key(key);
-        let added = self
-            .store
-            .add(&prefixed, value, ttl)
-            .instrument(self.span("cache.put", Some(key)))
-            .await?;
+        let span = self.span("cache.put", Some(key));
+        let added = self.trace(&span, self.store.add(&prefixed, value, ttl)).await?;
         self.forget_memoized(&context, [prefixed.as_str()]);
         if added {
-            self.written(key, ttl, started.elapsed());
+            span.in_scope(|| self.written(key, ttl, started.elapsed()));
         }
 
         Ok(added)
@@ -341,11 +339,8 @@ impl Repository {
     pub async fn increment(&self, key: &str, by: i64) -> Result<Option<i64>> {
         let context = context();
         let prefixed = self.key(key);
-        let value = self
-            .store
-            .increment(&prefixed, by)
-            .instrument(self.span("cache.increment", Some(key)))
-            .await;
+        let span = self.span("cache.increment", Some(key));
+        let value = self.trace(&span, self.store.increment(&prefixed, by)).await;
         self.forget_memoized(&context, [prefixed.as_str()]);
 
         value
@@ -381,11 +376,8 @@ impl Repository {
         }
 
         let prefixed = self.key(key);
-        let value = self
-            .store
-            .increment_or_add(&prefixed, by, ttl)
-            .instrument(self.span("cache.increment", Some(key)))
-            .await;
+        let span = self.span("cache.increment", Some(key));
+        let value = self.trace(&span, self.store.increment_or_add(&prefixed, by, ttl)).await;
         self.forget_memoized(&context, [prefixed.as_str()]);
 
         value
@@ -402,10 +394,9 @@ impl Repository {
     ) -> Result<bool> {
         let context = context();
         let prefixed = self.key(key);
+        let span = self.span("cache.put", Some(key));
         let swapped = self
-            .store
-            .compare_and_swap(&prefixed, current, new, ttl)
-            .instrument(self.span("cache.put", Some(key)))
+            .trace(&span, self.store.compare_and_swap(&prefixed, current, new, ttl))
             .await;
         self.forget_memoized(&context, [prefixed.as_str()]);
 
@@ -442,20 +433,19 @@ impl Repository {
         let context = context();
         let started = Instant::now();
         let prefixed = self.key(key);
-        let removed = self
-            .store
-            .forget(&prefixed)
-            .instrument(self.span("cache.remove", Some(key)))
-            .await?;
+        let span = self.span("cache.remove", Some(key));
+        let removed = self.trace(&span, self.store.forget(&prefixed)).await?;
         self.forget_memoized(&context, [prefixed.as_str()]);
 
-        tracing::debug!(
-            target: TARGET,
-            store = %self.name,
-            key,
-            duration_ms = duration_ms(started.elapsed()),
-            "Cache key forgotten",
-        );
+        span.in_scope(|| {
+            tracing::debug!(
+                target: TARGET,
+                store = %self.name,
+                key,
+                duration_ms = duration_ms(started.elapsed()),
+                "Cache key forgotten",
+            );
+        });
 
         Ok(removed)
     }
@@ -530,7 +520,7 @@ impl Repository {
         Fut: Future<Output = Result<T>>,
     {
         let ttl = exact_duration(ttl);
-        if let Some(value) = self.read(key).await?
+        if let (Some(value), _) = self.read(key).await?
             && let Ok(value) = serde_json::from_str(&value)
         {
             return Ok(value);
@@ -590,7 +580,7 @@ impl Repository {
     {
         let (fresh, stale) = (exact_duration(fresh), exact_duration(stale));
         let keys = [key.to_owned(), flexible_created_key(key)];
-        let mut found = self.read_many(&keys, |read| read == key).await?.into_iter();
+        let mut found = self.read_many(&keys, |read| read == key).await?.0.into_iter();
         let (value, created) = (found.next().flatten(), found.next().flatten());
 
         if let (Some(value), Some(created)) = (value, created)
@@ -611,14 +601,15 @@ impl Repository {
         Ok(value)
     }
 
-    /// Remove expired values and locks from the store now. The database store also prunes in
+    /// Remove expired values and locks from the store now, and return whether the store prunes
+    /// entries itself rather than expiring them automatically. The database store also prunes in
     /// the background, at most once per its `prune_every` interval. The memory store removes
     /// expired values as it writes new ones.
     ///
     /// # Errors
     ///
     /// Fails when the store can't be written.
-    pub async fn prune(&self) -> Result<()> {
+    pub async fn prune(&self) -> Result<bool> {
         self.store.prune().await
     }
 
@@ -635,15 +626,18 @@ impl Repository {
     pub async fn flush(&self) -> Result<()> {
         let context = context();
         let started = Instant::now();
-        self.store.flush().instrument(self.span("cache.flush", None)).await?;
-        context.local::<crate::cache::Memos>().clear(self.id);
+        let span = self.span("cache.flush", None);
+        self.trace(&span, self.store.flush()).await?;
+        context.local::<Memos>().clear(self.id);
 
-        tracing::debug!(
-            target: TARGET,
-            store = %self.name,
-            duration_ms = duration_ms(started.elapsed()),
-            "Cache flushed",
-        );
+        span.in_scope(|| {
+            tracing::debug!(
+                target: TARGET,
+                store = %self.name,
+                duration_ms = duration_ms(started.elapsed()),
+                "Cache flushed",
+            );
+        });
 
         Ok(())
     }
@@ -701,8 +695,14 @@ impl Repository {
         })
     }
 
-    fn decode<T: DeserializeOwned>(&self, key: &str, value: &str) -> Result<T> {
+    /// Decode a value read in `span`, failing the span when the value can't be decoded.
+    fn decode<T: DeserializeOwned>(&self, span: &tracing::Span, key: &str, value: &str) -> Result<T> {
         serde_json::from_str(value).map_err(|error| {
+            crate::foundation::telemetry::fail(
+                span,
+                &crate::foundation::telemetry::Summary::new("decode", "cache decode failed"),
+            );
+
             Error::from(error).context(format!(
                 "the cached value of `{key}` in cache store `{}` can't be read",
                 self.name
@@ -710,76 +710,73 @@ impl Repository {
         })
     }
 
-    async fn read(&self, key: &str) -> Result<Option<String>> {
+    /// The key's value, and the span of the read, which a memoized value doesn't have.
+    async fn read(&self, key: &str) -> Result<(Option<String>, tracing::Span)> {
         let prefixed = self.key(key);
-        let memos = self.memos(context());
-        if let Some(value) = memos
-            .as_ref()
-            .and_then(|context| context.local::<crate::cache::Memos>().get(self.id, &prefixed))
-        {
-            return Ok(value);
+        let memos = self.memos();
+        if let Some(value) = memos.as_ref().and_then(|memos| memos.get(self.id, &prefixed)) {
+            return Ok((value, tracing::Span::none()));
         }
 
         let started = Instant::now();
         let span = self.span("cache.get", Some(key));
-        let value = self.store.get(&prefixed).instrument(span.clone()).await?;
+        let value = self.trace(&span, self.store.get(&prefixed)).await?;
         span.record("cache.hit", value.is_some());
-        self.retrieved(key, value.is_some(), started.elapsed());
+        span.in_scope(|| self.retrieved(key, value.is_some(), started.elapsed()));
 
-        if let Some(context) = memos {
-            context
-                .local::<crate::cache::Memos>()
-                .remember(self.id, prefixed, value.clone());
+        if let Some(memos) = memos {
+            memos.remember(self.id, prefixed, value.clone());
         }
 
-        Ok(value)
+        Ok((value, span))
     }
 
-    async fn read_many(&self, keys: &[String], logged: impl Fn(&str) -> bool) -> Result<Vec<Option<String>>> {
+    /// The keys' values, and the span of the read, which has none when every value is memoized.
+    async fn read_many(
+        &self,
+        keys: &[String],
+        logged: impl Fn(&str) -> bool,
+    ) -> Result<(Vec<Option<String>>, tracing::Span)> {
         let prefixed: Vec<String> = keys.iter().map(|key| self.key(key)).collect();
-        let memos = self.memos(context());
+        let memos = self.memos();
         let mut values: Vec<Option<Option<String>>> = prefixed
             .iter()
-            .map(|key| {
-                memos
-                    .as_ref()
-                    .and_then(|context| context.local::<crate::cache::Memos>().get(self.id, key))
-            })
+            .map(|key| memos.as_ref().and_then(|memos| memos.get(self.id, key)))
             .collect();
 
         let missing: Vec<usize> = (0..keys.len()).filter(|&index| values[index].is_none()).collect();
+        let mut read_span = tracing::Span::none();
         if !missing.is_empty() {
             let unread: Vec<String> = missing.iter().map(|&index| prefixed[index].clone()).collect();
             let started = Instant::now();
-            let read = self
-                .store
-                .many(&unread)
-                .instrument(self.span("cache.get", None))
-                .await?;
+            let span = self.span("cache.get", None);
+            let read = self.trace(&span, self.store.many(&unread)).await?;
             let duration = started.elapsed();
 
             for (&index, value) in missing.iter().zip(read) {
                 if logged(&keys[index]) {
-                    self.retrieved(&keys[index], value.is_some(), duration);
+                    span.in_scope(|| self.retrieved(&keys[index], value.is_some(), duration));
                 }
-                if let Some(context) = &memos {
-                    context
-                        .local::<crate::cache::Memos>()
-                        .remember(self.id, prefixed[index].clone(), value.clone());
+                if let Some(memos) = &memos {
+                    memos.remember(self.id, prefixed[index].clone(), value.clone());
                 }
                 values[index] = Some(value);
             }
+            read_span = span;
         }
 
-        Ok(values.into_iter().map(Option::flatten).collect())
+        Ok((values.into_iter().map(Option::flatten).collect(), read_span))
     }
 
-    fn memos(&self, context: Context) -> Option<Context> {
-        self.memoized.then_some(context)
+    fn memos(&self) -> Option<Arc<Memos>> {
+        // Find the context even without a memo, so every read panics outside an application...
+        let context = context();
+
+        self.memoized.then(|| context.local::<Memos>())
     }
 
     fn forget_memoized<'a>(&self, context: &Context, keys: impl IntoIterator<Item = &'a str>) {
-        context.local::<crate::cache::Memos>().forget(self.id, keys);
+        context.local::<Memos>().forget(self.id, keys);
     }
 
     fn span(&self, operation: &'static str, key: Option<&str>) -> tracing::Span {
@@ -787,10 +784,23 @@ impl Repository {
             target: TARGET,
             "cache",
             otel.name = operation,
+            otel.kind = "client",
+            sentry.name = operation,
+            sentry.op = operation,
+            otel.status_code = tracing::field::Empty,
             cache.store = %self.name,
             cache.key = key,
             cache.hit = tracing::field::Empty,
         )
+    }
+
+    async fn trace<T>(&self, span: &tracing::Span, work: impl Future<Output = Result<T>>) -> Result<T> {
+        let outcome = work.instrument(span.clone()).await;
+        if let Err(error) = &outcome {
+            crate::foundation::telemetry::fail(span, error);
+        }
+
+        outcome
     }
 
     fn retrieved(&self, key: &str, hit: bool, duration: Duration) {
@@ -830,12 +840,10 @@ impl Repository {
         ];
 
         let started = Instant::now();
-        self.store
-            .put_many(values, stale)
-            .instrument(self.span("cache.put", Some(key)))
-            .await?;
+        let span = self.span("cache.put", Some(key));
+        self.trace(&span, self.store.put_many(values, stale)).await?;
         self.forget_memoized(&context, [value_key.as_str(), created_key.as_str()]);
-        self.written(key, stale, started.elapsed());
+        span.in_scope(|| self.written(key, stale, started.elapsed()));
 
         Ok(())
     }
@@ -889,7 +897,7 @@ fn milliseconds_now() -> i64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();
 
-    i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX)
+    milliseconds(elapsed)
 }
 
 fn milliseconds(duration: Duration) -> i64 {

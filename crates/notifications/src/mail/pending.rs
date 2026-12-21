@@ -11,13 +11,14 @@ use serde::{Deserialize, Serialize};
 use super::fake::{Built, Delivery};
 use super::message::Envelope;
 use super::transport::Mailer;
-use super::{Email, MailManager, Mailable, Recipients, SentMessage};
+use super::{Attachment, Email, MailManager, Mailable, Recipients, SentMessage};
 use crate::Result;
 use crate::context::{Context, Internals};
 use crate::foundation::shutdown::Background;
 use crate::foundation::telemetry::MAIL_TARGET;
 use crate::queue::{Attempt, Job, JobOptions, Placement, delivery};
 use crate::time::Moment;
+use crate::time::MomentInternals as _;
 
 /// The recipients and mailer of an email that is waiting for its mailable.
 ///
@@ -25,6 +26,7 @@ use crate::time::Moment;
 /// [`Mailable`] to [`send`](Self::send), [`queue`](Self::queue), or
 /// [`send_background`](Self::send_background).
 #[must_use = "an email is sent only by `send`, `queue`, or `send_background`"]
+#[derive(Debug)]
 pub struct PendingMail {
     mailer: Option<String>,
     envelope: Envelope,
@@ -152,7 +154,7 @@ impl PendingMail {
     ///
     /// `send_background` builds and renders the mailable before it returns. The transport then
     /// runs in a background task that keeps the caller's context and tracing span, and the
-    /// application's exception handler reports any error from the transport.
+    /// application's error handler reports any error from the transport.
     ///
     /// Inside a database transaction, the send waits for the commit, and a rollback discards it.
     /// Shutdown waits for background sends until its deadline. A background send isn't retried,
@@ -162,7 +164,7 @@ impl PendingMail {
     ///
     /// Fails when the mailable can't be built or rendered, the email has no recipients, the mailer
     /// isn't defined, there's no Tokio runtime, or the application is shutting down. Errors from
-    /// the transport go to the exception handler instead.
+    /// the transport go to the error handler instead.
     ///
     /// # Panics
     ///
@@ -217,15 +219,6 @@ impl PendingMail {
             mailable: Built::new(mailable),
             email,
         })
-    }
-}
-
-impl fmt::Debug for PendingMail {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("PendingMail")
-            .field("mailer", &self.mailer)
-            .field("envelope", &self.envelope)
-            .finish()
     }
 }
 
@@ -331,6 +324,7 @@ impl Rendered {
     /// Send the email through its mailer now, or record it in the active fake.
     pub(crate) async fn send(self, context: &Context) -> Result<SentMessage> {
         if let Some(recording) = MailManager::of(context).fakes.active() {
+            Attachment::read_files(&self.email.attachments).await?;
             recording.record(self.mailable, self.mailer.name.to_string(), self.email, Delivery::Sent);
             return Ok(SentMessage::default());
         }
@@ -351,6 +345,8 @@ impl Rendered {
         let mailer = self.mailer.name.to_string();
 
         if let Some(recording) = MailManager::of(context).fakes.active() {
+            // No worker runs under the fake, so the caller learns now that the worker's send would fail...
+            Attachment::read_files(&self.email.attachments).await?;
             let delay = placement.delay.map_or(Duration::ZERO, |delay| delay.remaining());
             let record = move || async move {
                 let delivery = Delivery::Queued {
@@ -361,7 +357,7 @@ impl Rendered {
                 recording.record(self.mailable, mailer, self.email, delivery);
                 Ok(())
             };
-            return delivery::record(record).await;
+            return crate::queue::after_commit(record).await;
         }
 
         let job = Deliver {
@@ -384,13 +380,15 @@ pub(crate) fn queue_placement(context: &Context, placement: &Placement) -> Resul
     )
 }
 
-/// Build and render a mailable in a `mail.render` span...
+/// Build and render a mailable in a `mail.render` span.
 pub(super) fn render<M: Mailable>(context: &Context, mailable: &M, envelope: Envelope) -> Result<Email> {
     let id = crate::str::uuid7().to_string();
     let span = tracing::debug_span!(
         target: MAIL_TARGET,
         "mail",
         otel.name = "mail.render",
+        sentry.name = "mail.render",
+        sentry.op = "mail.render",
         otel.status_code = tracing::field::Empty,
         mail.mailable = type_name::<M>(),
         mail.message.id = %id,
@@ -400,8 +398,8 @@ pub(super) fn render<M: Mailable>(context: &Context, mailable: &M, envelope: Env
     let email = mailable
         .build()
         .and_then(|message| message.render(envelope, id, &context.config().mail.from));
-    if email.is_err() {
-        span.record("otel.status_code", "error");
+    if let Err(error) = &email {
+        crate::foundation::telemetry::fail(&span, error);
     }
 
     email
@@ -432,3 +430,12 @@ impl Job for Deliver {
 }
 
 inventory::submit! { crate::queue::__Registration::new::<Deliver>() }
+
+/// Decrypt a queued email sealed by [`Deliver`], using the current key or a previous key.
+///
+/// # Errors
+///
+/// Fails when the payload can't be decrypted or deserialized.
+pub fn decrypt(payload: &str) -> Result<Email> {
+    Email::decrypt(payload)
+}

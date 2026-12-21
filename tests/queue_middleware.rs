@@ -297,7 +297,7 @@ async fn a_middlewares_missing_service_fails_the_job_naming_it() {
     let result = app.job(Limited).await;
     let error = result.assert_failed().error().unwrap().to_string();
     assert!(
-        error.contains("injecting `integration::queue_middleware::Limited` failed"),
+        error.contains("injecting `queue::queue_middleware::Limited` failed"),
         "{error}"
     );
     assert!(take(&app).await.is_empty());

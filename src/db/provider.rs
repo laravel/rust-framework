@@ -1,6 +1,6 @@
 //! The provider that registers the database manager and refreshes a test's database.
 
-use super::{DatabaseManager, Migrations, migrations, seeders};
+use super::{DatabaseManager, Migrations, SchemaDumps, migrations, seeders};
 use crate::Result;
 use crate::container::ContainerInternals as _;
 use crate::container::Registrar;
@@ -23,7 +23,8 @@ impl ServiceProvider for DatabaseServiceProvider {
         }
         let manager = app.resolve::<DatabaseManager>().await?;
         let migrations = app.resolve::<Migrations>().await?;
+        let dumps = app.resolve::<SchemaDumps>().await?;
         let seed = app.built::<seeders::SeedOnce>().map(|seed| seed.0);
-        migrations::refresh::refresh(&manager, &migrations, seed).await
+        migrations::refresh::refresh(&manager, &migrations, &dumps, seed).await
     }
 }

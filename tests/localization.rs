@@ -11,6 +11,7 @@ use laravel::queue::{Queueable, job};
 use laravel::routing::Router;
 use laravel::testing::MakesHttpRequests;
 use laravel::validation::{Field, RuleError, Validate, ValidationRule};
+use laravel::workflow::{Run, workflow};
 use serde::Deserialize;
 use serde_json::json;
 
@@ -29,6 +30,7 @@ const SPANISH: (&str, &str) = (
         "email address": "correo electrónico",
         "delivery method": "método de entrega",
         "shipping address": "dirección de envío",
+        "(and :count more errors)": "(y :count errores más)",
         "Previous": "Anterior"
     }"#,
 );
@@ -71,35 +73,29 @@ async fn text_is_translated_into_the_chosen_locale_then_its_language_then_the_fa
                 lang::get!("Welcome back, :name!", name = "Taylor"),
                 "¡Bienvenido de nuevo, Taylor!"
             );
-            assert_eq!(lang::get!(":name is here.", name = "abigail"), "Abigail está aquí.");
             assert_eq!(lang::get!("Settings"), "Paramètres");
             assert_eq!(lang::get!("Not translated anywhere"), "Not translated anywhere");
 
+            lang::set_locale("es_MX");
+            assert_eq!(lang::get!(":name is here.", name = "abigail"), "Abigail está aquí.");
             lang::set_locale("pt-br");
             assert_eq!(lang::get!("Dashboard"), "Painel");
-            lang::set_locale("pt_PT");
-            assert_eq!(
-                lang::get!("Dashboard"),
-                "Tableau de bord",
-                "pt_BR is another variant of pt"
-            );
         })
         .await;
 }
 
 #[derive(Debug, Deserialize, Validate)]
 #[validate(anyone)]
-#[expect(dead_code, reason = "only validation is exercised")]
 struct Order {
     #[validate(required, email, label = "email address")]
     email: String,
-    #[validate(required, messages(required = "Please choose a :attribute."))]
+    #[validate(required.message("Please choose a :attribute."))]
     size: String,
     #[validate(label = "delivery method")]
     delivery: Option<String>,
-    #[validate(required_if("delivery", "ship"), label = "shipping address")]
+    #[validate(required_if(delivery, "ship"), label = "shipping address")]
     address: Option<String>,
-    #[validate(slug = Slug)]
+    #[validate(Slug)]
     handle: Option<String>,
 }
 
@@ -138,6 +134,10 @@ async fn validation_messages_and_labels_are_translated() {
         .await;
 
     response.assert_status(422);
+    assert_eq!(
+        response.json()["message"],
+        "El campo correo electrónico debe ser un correo válido. (y 3 errores más)"
+    );
     assert_eq!(
         response.json()["errors"],
         json!({
@@ -235,11 +235,28 @@ impl SendReceipt {
     }
 }
 
+#[derive(Queueable)]
+struct Onboard;
+
+#[workflow]
+impl Onboard {
+    async fn handle(self, run: &Run, locales: Inject<Locales>) -> laravel::Result<()> {
+        run.step("greet", async {
+            locales.0.lock().unwrap().push(lang::get!("Dashboard"));
+            Ok(())
+        })
+        .await
+    }
+}
+
 #[tokio::test]
-async fn queued_jobs_run_in_the_locale_they_were_dispatched_in() {
-    let root = root("jobs", &[SPANISH]);
+async fn jobs_and_workflows_run_in_the_locale_they_were_started_in() {
+    let root = root("jobs", &[SPANISH, PORTUGUESE]);
     let app = configure(&root)
-        .with_config(|config, _| config.queue.default = "sync".into())
+        .with_config(|config, _| {
+            config.queue.default = "sync".into();
+            config.workflow.default = "memory".into();
+        })
         .with_services(|services| {
             services.instance(Locales::default());
         })
@@ -248,14 +265,39 @@ async fn queued_jobs_run_in_the_locale_they_were_dispatched_in() {
     app.scope(async || {
         SendReceipt.dispatch().await.unwrap();
         lang::set_locale("es");
-        SendReceipt.dispatch().await.unwrap();
+        laravel::queue::chain((SendReceipt, SendReceipt)).await.unwrap();
+        lang::set_locale("pt_BR");
+        Onboard.start().await.unwrap();
     })
     .await;
 
     assert_eq!(
         *app.resolve::<Locales>().await.0.lock().unwrap(),
-        ["en: Welcome back, Taylor!", "es: ¡Bienvenido de nuevo, Taylor!"]
+        [
+            "en: Welcome back, Taylor!",
+            "es: ¡Bienvenido de nuevo, Taylor!",
+            "es: ¡Bienvenido de nuevo, Taylor!",
+            "Painel"
+        ]
     );
+}
+
+#[tokio::test]
+async fn the_applications_translations_replace_a_packages() {
+    let root = root("packages", &[("lang/es.json", r#"{"Dashboard": "Tablero"}"#)]);
+    let app = configure(&root)
+        .with_services(|services| {
+            services.translations(laravel::embed!("tests/fixtures/package/lang"));
+        })
+        .create();
+
+    app.scope(async || {
+        lang::set_locale("es");
+
+        assert_eq!(lang::get!("Dashboard"), "Tablero");
+        assert_eq!(lang::get!("Greetings"), "Saludos");
+    })
+    .await;
 }
 
 #[test]

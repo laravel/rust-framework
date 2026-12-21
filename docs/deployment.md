@@ -30,7 +30,7 @@ npm run build
 
 Cargo writes the binary to `target/release/`, named after your project, such as `target/release/example-app`. Release builds take longer than development builds, but they run much faster, so always deploy a release build.
 
-If you use Inertia [server-side rendering](https://inertiajs.com/docs/v3/advanced/server-side-rendering), build with `npm run build:ssr` instead, and set `INERTIA_SSR=true` in your production environment.
+If you use Inertia [server-side rendering](https://laravel.com/inertia/docs/server-side-rendering), build with `npm run build:ssr` instead, and set `INERTIA_SSR=true` in your production environment.
 
 <a name="what-goes-on-the-server"></a>
 ## What goes on the server
@@ -102,7 +102,7 @@ Most production servers sit behind a load balancer that handles HTTPS. Tell Lara
 })
 ```
 
-Not sure what to put in that list? The [trusting proxies](middleware.md#trusting-proxies) section of the middleware guide helps you find your load balancer's addresses, and explains when it's safe to trust every proxy instead.
+Not sure what to put in that list? The [trusting proxies](middleware.md#trusting-proxies) section of the middleware guide helps you find your load balancer's addresses, and explains when trusting whichever proxy calls your application with `"*"` is enough instead.
 
 <a name="health-checks"></a>
 ### Health checks
@@ -112,7 +112,7 @@ Load balancers and uptime monitors often need a way to tell whether your applica
 <a name="limiting-connections"></a>
 ### Limiting connections
 
-By default, Laravel accepts up to 8,192 concurrent TCP connections (including idle keep-alive connections and open [event streams](responses.md#event-streams)) so a sudden traffic spike or flood of slow clients can't exhaust your server's memory. Once the server reaches that limit, new connections wait until an open one closes.
+By default, Laravel accepts up to 8,192 concurrent TCP connections (including idle keep-alive connections and open [event streams](responses.md#event-streams)) so a sudden traffic spike can't exhaust your server's memory. Once the server reaches that limit, new connections wait until an open one closes.
 
 The default works well for most applications, though you may adjust it with the `SERVER_MAX_CONNECTIONS` environment variable:
 
@@ -121,6 +121,20 @@ SERVER_MAX_CONNECTIONS=2048
 ```
 
 Lower the limit on memory-constrained servers, such as a 512 MB container, or raise it if your application holds thousands of long-lived connections open at once. You may also set `SERVER_MAX_CONNECTIONS=0` to disable the limit.
+
+Laravel also closes connections that remain idle without sending a request for 75 seconds, without affecting active requests, [event streams](responses.md#event-streams), or upgraded connections. You may adjust this timeout in seconds with `SERVER_IDLE_TIMEOUT`, or set it to `0` to disable it:
+
+```ini
+SERVER_IDLE_TIMEOUT=75
+```
+
+If a reverse proxy or load balancer sits in front of your server, keep `SERVER_IDLE_TIMEOUT` above the proxy's upstream idle timeout so the proxy does not reuse a closing connection.
+
+So that slow clients can't hold connections, a request whose body arrives slower than 16 KB per 60 seconds on average fails with a `408` response. If clients upload bodies with long pauses, such as large uploads over unreliable mobile networks, you may give them more time with `SERVER_BODY_TIMEOUT`, in seconds, or set it to `0` to disable the limit:
+
+```ini
+SERVER_BODY_TIMEOUT=120
+```
 
 <a name="running-migrations"></a>
 ## Running migrations
@@ -150,6 +164,12 @@ If your application has [scheduled tasks](scheduling.md), add one cron entry tha
 * * * * * cd /path/to/example-app && ./example-app schedule:run >> /dev/null 2>&1
 ```
 
+If your schedule has [sub-minute tasks](scheduling.md#sub-minute-tasks), run `schedule:interrupt` once the new build is in place, so a `schedule:run` that's already repeating them stops instead of running your previous build until the end of the minute:
+
+```shell
+./example-app schedule:interrupt
+```
+
 <a name="deploying-to-laravel-cloud"></a>
 ## Deploying to Laravel Cloud
 
@@ -177,9 +197,9 @@ npm ci && npm run build
 example-app migrate --force
 ```
 
-Cloud runs your binary to serve your application. For queued jobs, enable the `sqs` feature and set `QUEUE_CONNECTION=cloud` to use Cloud's [managed queues](queues.md#laravel-cloud).
+Cloud runs your binary to serve your application. For queued jobs, enable the `sqs` feature and set `QUEUE_CONNECTION=cloud` to use Cloud's [managed queues](queues.md#laravel-cloud). For [broadcasting](broadcasting.md), use Cloud's managed Reverb instead of running the local [`reverb:start`](websockets.md) server in production.
 
-Application logs, scheduled command output, and reported server errors stream to Cloud's [Logs](https://laravel.com/cloud/docs/logs) and Exceptions pages automatically, with passwords, tokens, and cookies redacted and file and line numbers preserved in release stack traces.
+Application logs, scheduled command output, and reported server errors stream to Cloud's [Logs](https://laravel.com/cloud/docs/logs) page automatically.
 
 Cloud runs your [scheduled tasks](scheduling.md) too, with no cron entry to manage. Enable the **Scheduler** toggle on your environment's App cluster, as Cloud's [scheduled tasks guide](https://laravel.com/cloud/docs/scheduled-tasks) shows, and Cloud runs `schedule:run` every minute. When your environment runs several instances, mark tasks that should run only once with [`on_one_runner`](scheduling.md#running-on-one-runner), and set `CACHE_STORE` to a store every instance shares, such as `database`.
 

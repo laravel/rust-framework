@@ -2,8 +2,8 @@
 
 use std::any::Any;
 use std::borrow::Cow;
-use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -28,12 +28,6 @@ impl Memos {
 
     fn get(&self, feature: &str, scope: &ScopeKey) -> Option<Json> {
         self.values().get(feature)?.get(scope).cloned()
-    }
-
-    fn has(&self, feature: &str, scope: &ScopeKey) -> bool {
-        self.values()
-            .get(feature)
-            .is_some_and(|scopes| scopes.contains_key(scope))
     }
 
     /// Keep the value unless the context already has one, and return the one it had.
@@ -88,10 +82,12 @@ impl fmt::Debug for Fake {
 
 impl Fakes {
     pub(super) fn insert(&self, feature: &'static str, fake: Fake) {
-        self.0
+        let earlier = self
+            .0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(feature, fake);
+        drop(earlier);
     }
 
     fn get(&self, feature: &'static str) -> Option<Fake> {
@@ -111,8 +107,8 @@ pub(crate) enum Lookup<V> {
     Missing(ScopeKey),
 }
 
-impl<V> std::fmt::Debug for Lookup<V> {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl<V> fmt::Debug for Lookup<V> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.debug_struct("Lookup").finish_non_exhaustive()
     }
 }
@@ -160,7 +156,7 @@ pub(super) async fn values<'s>(
 
     let mut missing_externals = Vec::new();
     for (name, key) in externals {
-        match context.local::<crate::feature::Memos>().get(&name, &key) {
+        match context.local::<Memos>().get(&name, &key) {
             Some(json) => {
                 values.insert(name, json);
             }
@@ -170,11 +166,13 @@ pub(super) async fn values<'s>(
 
     if !missing.is_empty() || !missing_externals.is_empty() {
         let store = crate::resolve::<Store>().await?;
-        let names: Vec<&str> = missing
+        let mut names: Vec<&str> = missing
             .iter()
             .map(|(feature, _, _)| feature.name)
             .chain(missing_externals.iter().map(|(name, _)| name.as_str()))
             .collect();
+        names.sort_unstable();
+        names.dedup();
         let mut keys: Vec<ScopeKey> = missing
             .iter()
             .map(|(_, _, key)| key.clone())
@@ -202,11 +200,15 @@ pub(super) async fn values<'s>(
 /// Store and resolve the feature's values for every scope this context hasn't checked yet.
 pub(super) async fn load<'s, F: Feature>(scopes: impl IntoIterator<Item = &'s F::Scope>) -> Result<()> {
     let context = Context::expect("laravel::feature::load()");
-    let missing: Vec<(&F::Scope, ScopeKey)> = scopes
-        .into_iter()
-        .map(|scope| (scope, scope.feature_key()))
-        .filter(|(_, key)| !context.local::<crate::feature::Memos>().has(F::NAME, key))
-        .collect();
+    let mut seen = HashSet::new();
+    let mut missing = Vec::new();
+    for scope in scopes {
+        if let Lookup::Missing(key) = lookup::<F>(&context, Some(scope))
+            && seen.insert(key.clone())
+        {
+            missing.push((scope, key));
+        }
+    }
     if missing.is_empty() {
         return Ok(());
     }
@@ -225,7 +227,7 @@ pub(super) async fn load<'s, F: Feature>(scopes: impl IntoIterator<Item = &'s F:
 /// Decide the value without the store, from a fake, the `before` hook, the guest rule, or this
 /// context's memo, in that order.
 pub(super) fn lookup<F: Feature>(context: &Context, scope: Option<&F::Scope>) -> Lookup<F::Value> {
-    match context.part::<crate::feature::Fakes>().get(F::NAME) {
+    match context.part::<Fakes>().get(F::NAME) {
         Some(Fake::Value(json)) => {
             if let Some(value) = F::Value::from_json(&json) {
                 return Lookup::Decided(value);
@@ -306,7 +308,6 @@ fn publish<V: Sealed>(context: &Context, feature: &'static str, key: ScopeKey, v
 
 /// Store `Some(value)`, or delete the stored value, for a scope.
 pub(super) async fn write<F: Feature>(scope: Option<&F::Scope>, value: Option<F::Value>) -> Result<()> {
-    let context = Context::expect("laravel::feature");
     if scope.is_none() && F::__resolve(None).is_none() {
         return Err(crate::error::fail(format!(
             "can't change the `{}` feature for a guest, since it doesn't run for guests",
@@ -314,53 +315,47 @@ pub(super) async fn write<F: Feature>(scope: Option<&F::Scope>, value: Option<F:
         )));
     }
 
-    let key = key_of(scope);
-    let store = crate::resolve::<Store>().await?;
-    match value {
-        Some(value) => {
-            let json = value.to_json()?;
-            store.set(F::NAME, &key, &json.to_string()).await?;
-            context.local::<crate::feature::Memos>().put(F::NAME, key, json);
-        }
-        None => {
-            store.forget(F::NAME, &key).await?;
-            context.local::<crate::feature::Memos>().forget(F::NAME, &key);
-        }
-    }
-
-    Ok(())
+    write_json(F::NAME, key_of(scope), value.as_ref().map(Sealed::to_json).transpose()?).await
 }
 
 /// Store `Some(value)` over every stored value of the feature, or delete them all.
 pub(super) async fn write_everyone<F: Feature>(value: Option<F::Value>) -> Result<()> {
-    let context = Context::expect("laravel::feature::everyone()");
+    write_everyone_json(F::NAME, value.as_ref().map(Sealed::to_json).transpose()?).await
+}
+
+/// Store `Some(json)`, or delete the stored value, of a feature or an external flag for a scope.
+pub(super) async fn write_json(name: &str, key: ScopeKey, value: Option<Json>) -> Result<()> {
+    let context = Context::expect("laravel::feature");
     let store = crate::resolve::<Store>().await?;
     match value {
-        Some(value) => store.update_all(F::NAME, &value.to_json()?.to_string()).await?,
-        None => store.purge(&[F::NAME]).await?,
+        Some(json) => {
+            store.set(name, &key, &json.to_string()).await?;
+            context.local::<Memos>().put(name.to_owned(), key, json);
+        }
+        None => {
+            store.forget(name, &key).await?;
+            context.local::<Memos>().forget(name, &key);
+        }
     }
-    context.local::<crate::feature::Memos>().forget_feature(F::NAME);
 
     Ok(())
 }
 
-/// An external flag's value for a scope: this context's memo, or the stored value, or `false`
-/// when the store has none. The application never decides one, so nothing is stored.
-pub(super) async fn external_value(name: &str, key: ScopeKey) -> Result<Json> {
-    let context = Context::expect("laravel::feature");
-    if let Some(json) = context.local::<crate::feature::Memos>().get(name, &key) {
-        return Ok(json);
-    }
-
+/// Store `Some(json)` over every stored value of a feature or an external flag, or delete them all.
+pub(super) async fn write_everyone_json(name: &str, value: Option<Json>) -> Result<()> {
+    let context = Context::expect("laravel::feature::everyone()");
     let store = crate::resolve::<Store>().await?;
-    let stored = store
-        .get_many(&[name], std::slice::from_ref(&key))
-        .await?
-        .remove(&(name.to_owned(), key.clone()));
+    match value {
+        Some(json) => store.update_all(name, &json.to_string()).await?,
+        None => store.purge(&[name]).await?,
+    }
+    context.local::<Memos>().forget_feature(name);
 
-    Ok(settle_external(&context, name.to_owned(), key, stored))
+    Ok(())
 }
 
+/// An external flag's value: this context's memo, or the stored value, or `false` when the store
+/// has none. The application never decides one, so nothing is stored.
 fn settle_external(context: &Context, name: String, key: ScopeKey, stored: Option<String>) -> Json {
     let json = stored
         .and_then(|text| serde_json::from_str(&text).ok())
@@ -370,37 +365,6 @@ fn settle_external(context: &Context, name: String, key: ScopeKey, stored: Optio
         .local::<crate::feature::Memos>()
         .remember(name, key, json.clone())
         .unwrap_or(json)
-}
-
-/// Store `Some(value)`, or delete the stored value, of an external flag for a scope.
-pub(super) async fn external_write(name: &str, key: ScopeKey, value: Option<Json>) -> Result<()> {
-    let context = Context::expect("laravel::feature");
-    let store = crate::resolve::<Store>().await?;
-    match value {
-        Some(json) => {
-            store.set(name, &key, &json.to_string()).await?;
-            context.local::<crate::feature::Memos>().put(name.to_owned(), key, json);
-        }
-        None => {
-            store.forget(name, &key).await?;
-            context.local::<crate::feature::Memos>().forget(name, &key);
-        }
-    }
-
-    Ok(())
-}
-
-/// Store `Some(value)` over every stored value of an external flag, or delete them all.
-pub(super) async fn external_write_everyone(name: &str, value: Option<Json>) -> Result<()> {
-    let context = Context::expect("laravel::feature::everyone()");
-    let store = crate::resolve::<Store>().await?;
-    match value {
-        Some(json) => store.update_all(name, &json.to_string()).await?,
-        None => store.purge(&[name]).await?,
-    }
-    context.local::<crate::feature::Memos>().forget_feature(name);
-
-    Ok(())
 }
 
 /// The external flags the store defines for these scopes, which the code doesn't define.

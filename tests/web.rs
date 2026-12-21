@@ -79,7 +79,7 @@ async fn cookie_then_fail() -> laravel::Result<Response> {
 }
 
 async fn echo(request: Request) -> Json<serde_json::Value> {
-    Json(serde_json::Value::Object(request.all().clone()))
+    Json(serde_json::Value::Object(request.parse().unwrap_or_default()))
 }
 
 fn routes(route: &mut Router) {
@@ -125,13 +125,20 @@ fn routes(route: &mut Router) {
     });
     route.get("/forget", || async { Response::new("deleted").without_cookie("theme") });
     route.post("/echo", echo);
-    route.post("/merge-then-validate", |mut request: Request| async move {
-        request.merge(json!({ "nickname": "merged" })).await?;
+    route.post("/transform-then-validate", |mut request: Request| async move {
+        request.transform_input(|input| {
+            input.insert("nickname".to_owned(), json!("transformed"));
+        });
         let _: Remember = request.validate().await?;
         Ok::<_, laravel::Error>("valid")
     });
     route.get("/query", |request: Request| async move {
-        Json(json!({ "name": request.query("name") }))
+        #[laravel::query]
+        #[derive(serde::Serialize)]
+        struct Query {
+            name: Option<String>,
+        }
+        request.query::<Query>().await.map(Json)
     });
     route.get("/token", |request: Request| async move {
         Ok::<_, laravel::Error>(request.session()?.token())
@@ -513,15 +520,15 @@ async fn redirects_flash_data_to_the_next_request(#[case] driver: Driver) {
 }
 
 #[tokio::test]
-async fn input_a_handler_merges_is_flashed_when_validation_fails() {
+async fn input_a_handler_transforms_is_flashed_when_validation_fails() {
     app(Driver::Memory)
-        .post("/merge-then-validate")
+        .post("/transform-then-validate")
         .header("referer", "/form")
         .form([("email", "taylor@laravel.com"), ("password", "secret")])
         .await
         .assert_redirect_to("/form")
         .assert_session_has("_old_input.email", "taylor@laravel.com")
-        .assert_session_has("_old_input.nickname", "merged")
+        .assert_session_has("_old_input.nickname", "transformed")
         .assert_session_missing("_old_input.password");
 }
 
@@ -581,6 +588,11 @@ async fn the_previous_url_is_the_page_before_this_one() {
     second.assert_see("http://localhost/show");
 
     app.post("/go-back")
+        .with_cookies_from(&second)
+        .await
+        .assert_redirect_to("/previous");
+    app.post("/go-back")
+        .header("referer", "https://evil.example/phish")
         .with_cookies_from(&second)
         .await
         .assert_redirect_to("/previous");
@@ -812,13 +824,52 @@ fn cross_site(app: &Application) -> TestRequest {
 #[tokio::test]
 async fn cross_site_writes_without_the_csrf_token_are_rejected() {
     let app = app(Driver::Memory);
+    let page = app.get("/token").await;
+    let token = page.text();
 
-    cross_site(&app).await.assert_status(419).assert_see("Page Expired");
+    cross_site(&app)
+        .await
+        .assert_status(403)
+        .assert_header("x-csrf-error", "token-mismatch")
+        .assert_see("CSRF token mismatch.");
+    // A CSRF token in the query string is never accepted...
+    app.post(format!("/echo?_token={token}"))
+        .with_cookies_from(&page)
+        .header("sec-fetch-site", "cross-site")
+        .await
+        .assert_status(403);
     cross_site(&app)
         .header("accept", "application/json")
         .await
-        .assert_status(419)
+        .assert_status(403)
+        .assert_header("x-csrf-error", "token-mismatch")
         .assert_json(serde_json::json!({ "message": "CSRF token mismatch." }));
+}
+
+#[tokio::test]
+async fn a_long_key_doesnt_make_trimming_json_input_quadratic() {
+    // `LimitBody::none()` lifts the JSON key-byte cap, so the request reaches `TrimStrings`...
+    // and `ConvertEmptyStringsToNull`...
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_config(|config, _| configure(config, Driver::Memory))
+        .with_routing(|routing, _| {
+            routing.web(|route: &mut Router| {
+                route.post("/echo", echo).middleware(LimitBody::none());
+            });
+        })
+        .create();
+    let mut body = serde_json::Map::new();
+    body.insert("k".repeat(1024 * 1024), json!(vec![0; 256 * 1024]));
+
+    let started = std::time::Instant::now();
+    cross_site(&app).json(body).await.assert_status(403);
+
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "reading the input took {:?}",
+        started.elapsed()
+    );
 }
 
 #[tokio::test]
@@ -845,7 +896,7 @@ async fn the_xsrf_header_only_accepts_the_xsrf_cookie() {
             .with_cookies_from(&page)
             .header("x-xsrf-token", forged)
             .await
-            .assert_status(419);
+            .assert_status(403);
     }
 }
 
@@ -943,7 +994,7 @@ async fn multipart_forms_are_left_for_the_route_to_read() {
         .await
         .assert_ok()
         .assert_see("photo:1000");
-    upload().form([("_token", "forged")]).await.assert_status(419);
+    upload().form([("_token", "forged")]).await.assert_status(403);
 }
 
 #[tokio::test]
@@ -959,7 +1010,7 @@ async fn excepted_paths_skip_forgery_protection() {
 async fn same_site_writes_need_a_token_unless_allowed() {
     let same_site = |app: &Application| app.post("/echo").header("sec-fetch-site", "same-site");
 
-    same_site(&app(Driver::Memory)).await.assert_status(419);
+    same_site(&app(Driver::Memory)).await.assert_status(403);
 
     let allowing = Application::configure()
         .replace_env(Env::default())
@@ -972,7 +1023,7 @@ async fn same_site_writes_need_a_token_unless_allowed() {
         })
         .create();
     same_site(&allowing).await.assert_ok();
-    cross_site(&allowing).await.assert_status(419);
+    cross_site(&allowing).await.assert_status(403);
 }
 
 #[tokio::test]
@@ -1002,6 +1053,7 @@ async fn only_routed_pages_are_remembered_as_previous() {
     for request in [
         app.get("/theme").header("x-requested-with", "XMLHttpRequest"),
         app.get("/theme").header("purpose", "prefetch"),
+        app.get("/theme").header("sec-purpose", "prefetch;prerender"),
         app.post("/echo"),
         app.get("/no-such-page"),
     ] {
@@ -1031,7 +1083,10 @@ fn origin_only_app() -> Application {
 async fn origin_only_protection_rejects_cross_site_requests_and_sets_no_token() {
     let app = origin_only_app();
 
-    cross_site(&app).await.assert_forbidden();
+    cross_site(&app)
+        .await
+        .assert_forbidden()
+        .assert_header_missing("x-csrf-error");
     app.post("/echo").await.assert_ok();
     assert!(app.get("/show").await.cookie("XSRF-TOKEN").is_none());
 }
@@ -1123,7 +1178,7 @@ async fn routes_can_opt_out_of_group_middleware() {
     app.post("/protected")
         .header("sec-fetch-site", "cross-site")
         .await
-        .assert_status(419);
+        .assert_status(403);
     app.post("/webhook")
         .header("sec-fetch-site", "cross-site")
         .await
@@ -1166,7 +1221,7 @@ async fn groups_opt_their_routes_out_of_middleware() {
     app.post("/protected")
         .header("sec-fetch-site", "cross-site")
         .await
-        .assert_status(419);
+        .assert_status(403);
     for (uri, body) in [
         ("/hooks/stripe", "stripe"),
         ("/hooks/nested", "nested"),
@@ -1232,6 +1287,90 @@ async fn fallback_routes_run_their_groups_middleware() {
     );
 }
 
+#[tokio::test]
+async fn only_get_and_head_requests_reach_fallbacks() {
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_config(|config, _| configure(config, Driver::Memory))
+        .with_routing(|routing, _| {
+            routing
+                .web(|route: &mut Router| {
+                    route.fallback(|| async { "web fallback" });
+                })
+                .api(|route: &mut Router| {
+                    route.get("/version", || async { "1" });
+                });
+        })
+        .create();
+
+    // A cross-site form posted to a missing page isn't refused for its CSRF token...
+    app.post("/missing")
+        .header("sec-fetch-site", "cross-site")
+        .await
+        .assert_not_found()
+        .assert_dont_see("web fallback")
+        .assert_cookie_missing("XSRF-TOKEN");
+    app.request(laravel::http::Method::HEAD, "/missing").await.assert_ok();
+
+    // Under the API prefix, the framework's fallback answers every method with JSON...
+    for response in [
+        app.get("/api/missing").await,
+        app.post("/api/missing").header("sec-fetch-site", "cross-site").await,
+        app.delete("/api").await,
+    ] {
+        response
+            .assert_not_found()
+            .assert_json(json!({ "message": "Not Found" }))
+            .assert_cookie_missing("laravel_session");
+    }
+}
+
+#[tokio::test]
+async fn api_routes_refuse_other_methods_with_json() {
+    let app = |domain: Option<&'static str>| {
+        Application::configure()
+            .replace_env(Env::from_iter([("APP_ENV", "testing")]))
+            .with_config(|config, _| configure(config, Driver::Memory))
+            .with_routing(move |routing, _| {
+                routing
+                    .web(|route: &mut Router| {
+                        route.get("/about", || async { "about" });
+                    })
+                    .api(move |route: &mut Router| {
+                        route.get("/version", || async { "1" });
+                        if let Some(domain) = domain {
+                            route.domain(domain).group(|route| {
+                                route.get("/users", || async { "users" });
+                            });
+                        }
+                    });
+            })
+            .create()
+    };
+
+    // One host, where Axum answers the wrong method, and several, where the dispatcher does...
+    for (app, host) in [
+        (app(None), None),
+        (app(Some("admin.example.com")), Some("admin.example.com")),
+    ] {
+        let with_host = |request: TestRequest| match host {
+            Some(host) => request.header("host", host),
+            None => request,
+        };
+        with_host(app.post("/api/version"))
+            .await
+            .assert_status(405)
+            .assert_json(json!({ "message": "Method Not Allowed" }));
+        with_host(app.request(laravel::http::Method::OPTIONS, "/api/version"))
+            .await
+            .assert_ok();
+        with_host(app.post("/about"))
+            .await
+            .assert_status(405)
+            .assert_header("content-type", "text/html; charset=utf-8");
+    }
+}
+
 fn cookie_session_app(env: laravel::config::app::Environment) -> (Application, Arc<std::sync::Mutex<Vec<String>>>) {
     let reported = Arc::new(std::sync::Mutex::new(Vec::new()));
     let reports = Arc::clone(&reported);
@@ -1241,13 +1380,18 @@ fn cookie_session_app(env: laravel::config::app::Environment) -> (Application, A
             configure(config, Driver::Cookie);
             config.app.env = env;
         })
-        .with_exceptions(move |exceptions, _| {
-            exceptions.report_all(move |error| reports.lock().unwrap().push(error.to_string()));
+        .with_errors(move |errors, _| {
+            errors.report_all(move |error| reports.lock().unwrap().push(error.to_string()));
         })
         .with_routing(|routing, _| {
             routing.web(|route: &mut Router| {
                 route.post("/notes", |session: Session, request: Request| async move {
-                    let length: usize = request.query("length").unwrap_or_default().parse().unwrap_or_default();
+                    #[laravel::query]
+                    struct Length {
+                        #[default]
+                        length: usize,
+                    }
+                    let length = request.query::<Length>().await.map_or(0, |query| query.length);
                     session.flash("_old_input", json!({ "body": "x".repeat(length) }));
                     "saved"
                 });
@@ -1280,6 +1424,11 @@ async fn cookie_sessions_too_large_for_browsers_are_reported_in_production() {
 
     app.post("/notes?length=2000").await.assert_ok();
 
+    // Payloads whose plaintext alone exceeds 4096 bytes skip encryption and omit the unusable cookie.
+    let huge = app.post("/notes?length=10000").await;
+    huge.assert_ok();
+    assert!(received_cookie(&huge, "laravel_session").is_none());
+
     let reported = reported.lock().unwrap();
     assert!(
         reported
@@ -1287,6 +1436,56 @@ async fn cookie_sessions_too_large_for_browsers_are_reported_in_production() {
             .any(|error| error.contains("browsers ignore cookies over 4096 bytes")),
         "{reported:?}"
     );
+}
+
+#[tokio::test]
+async fn validation_redirects_bound_old_input_and_still_scrub_passwords() {
+    #[derive(serde::Deserialize, laravel::validation::Validate)]
+    #[validate(anyone)]
+    struct Signup {
+        #[validate(required, email)]
+        email: String,
+        password: laravel::hash::Password,
+    }
+
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_config(|config, _| configure(config, Driver::Memory))
+        .with_routing(|routing, _| {
+            routing.web(|route: &mut Router| {
+                route.get("/signup", || async { "form" });
+                route.post("/signup", |Valid(form): Valid<Signup>| async move { form.email });
+            });
+        })
+        .create();
+
+    let page = app.get("/signup").await;
+    let xsrf = received_cookie(&page, "XSRF-TOKEN").unwrap();
+
+    // Build 1,000 deeply nested fields (64 levels deep) alongside a password and invalid email.
+    let mut fields = vec![
+        ("email".to_owned(), "bad".to_owned()),
+        ("password".to_owned(), "super-secret".to_owned()),
+    ];
+    let chain = "[a]".repeat(60);
+    for i in 0..998 {
+        fields.push((format!("f{i}{chain}"), "1".to_owned()));
+    }
+
+    let redirect = app
+        .post("/signup")
+        .with_cookies_from(&page)
+        .header("x-xsrf-token", &xsrf)
+        .form(fields)
+        .await;
+
+    redirect
+        .assert_redirect_to("http://localhost/signup")
+        .assert_session_has("_old_input.email", "bad")
+        .assert_session_missing("_old_input.password");
+    let old = redirect.session("_old_input").expect("_old_input").to_string();
+    assert!(!old.contains("super-secret"));
+    assert!(old.len() < 300 * 1024, "old input grew to {} bytes", old.len());
 }
 
 #[tokio::test]

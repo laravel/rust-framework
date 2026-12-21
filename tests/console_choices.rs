@@ -241,7 +241,7 @@ async fn incorrect_typed_answers_fail_automatically_with_useful_diagnostics() {
     .await;
     assert!(wrong_enum.contains("Environment?"));
     assert!(wrong_enum.contains(
-        "expected value type `integration::console_choices::Environment`, received `integration::console_choices::Feature`"
+        "expected value type `core::console_choices::Environment`, received `core::console_choices::Feature`"
     ));
     for (answer, message) in [
         (Environment::Missing, "isn't an option"),
@@ -283,7 +283,7 @@ async fn incorrect_typed_answers_fail_automatically_with_useful_diagnostics() {
             .expects_multiselect("Features?", Vec::<Environment>::new()),
     )
     .await;
-    assert!(empty_wrong_type.contains("expected value type `alloc::vec::Vec<integration::console_choices::Feature>`, received `alloc::vec::Vec<integration::console_choices::Environment>`"));
+    assert!(empty_wrong_type.contains("expected value type `alloc::vec::Vec<core::console_choices::Feature>`, received `alloc::vec::Vec<core::console_choices::Environment>`"));
     let wrong_number = failure(
         app()
             .command("typed-setup")
@@ -306,7 +306,7 @@ async fn unmet_expectations_explain_why_the_command_missed_them() {
     )
     .await;
     assert!(
-        invalid_default.contains("invalid choice for \"Environment?\": value of type"),
+        invalid_default.contains("invalid choice for `Environment?`: value of type"),
         "{invalid_default}"
     );
     let invalid_argument = failure(
@@ -471,4 +471,152 @@ async fn caught_typed_errors_fail_expectations_and_optional_empty_answers_keep_t
         .await
         .contains("didn't ask")
     );
+}
+
+#[tokio::test]
+async fn required_choice_rejects_blank_values_for_any_as_ref_str_type() {
+    use std::borrow::Cow;
+
+    #[derive(clap::Parser)]
+    #[command(name = "cow-choice")]
+    struct CowChoice {
+        #[arg(long)]
+        optional: bool,
+    }
+
+    #[laravel::console::command]
+    impl CowChoice {
+        async fn handle(self, console: &mut Console) -> laravel::Result<()> {
+            let value = console
+                .choice(
+                    "Tag?",
+                    [
+                        Choice::new(Cow::Borrowed("   "), "Blank"),
+                        Choice::new(Cow::Borrowed("rust"), "Rust"),
+                    ],
+                )
+                .default(Cow::Borrowed("   "))
+                .required(true)
+                .required(!self.optional)
+                .await?;
+            console.line(value);
+            Ok(())
+        }
+    }
+
+    let application = Application::configure()
+        .replace_env(Env::default())
+        .with_commands(|commands, _| {
+            commands.add::<CowChoice>();
+        })
+        .create();
+
+    application
+        .command("cow-choice -n")
+        .await
+        .assert_exit_code(1)
+        .assert_error_output_contains("input required");
+    application
+        .command("cow-choice")
+        .expects_choice("Tag?", Cow::Borrowed("rust"))
+        .await
+        .assert_successful()
+        .assert_output_contains("rust");
+    application
+        .command("cow-choice --optional -n")
+        .await
+        .assert_successful();
+}
+
+#[derive(clap::Parser)]
+#[command(name = "find-user")]
+struct FindUser {
+    #[arg(long)]
+    fallback: bool,
+}
+
+#[laravel::console::command]
+impl FindUser {
+    async fn handle(self, console: &mut Console) -> laravel::Result<()> {
+        let search = console
+            .search("User?", |query: String| async move {
+                assert!(!laravel::config().app.name.is_empty());
+                if query == "fail" {
+                    return Err(laravel::Error::msg("the users table is missing"));
+                }
+                Ok([(1u64, "Taylor"), (2, "Jess"), (3, "James")]
+                    .into_iter()
+                    .filter(move |(_, name)| name.to_lowercase().starts_with(&query))
+                    .map(|(id, name)| Choice::new(id, name)))
+            })
+            .validate(|&id| {
+                assert!(!laravel::config().app.name.is_empty());
+                if id == 2 {
+                    Err("That user is protected.")
+                } else {
+                    Ok(())
+                }
+            })
+            .await;
+
+        let id = match search {
+            Ok(id) => id,
+            Err(laravel::console::PromptError::Search { .. }) if self.fallback => {
+                console.ask("User ID?").await?.parse()?
+            }
+            Err(error) => return Err(error.into()),
+        };
+        console.line(format!("Picked {id}."));
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn search_prompts_pick_a_typed_value_from_the_results_of_the_scripted_query() {
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_commands(|commands, _| {
+            commands.add::<FindUser>();
+        })
+        .create();
+
+    app.command("find-user")
+        .expects_search("User?", "j", 3u64)
+        .await
+        .assert_successful()
+        .assert_output_contains("Picked 3.");
+
+    let outside_results = failure(app.command("find-user").expects_search("User?", "j", 1u64)).await;
+    assert!(
+        outside_results.contains(r#"u64 isn't an option in the results for "j""#),
+        "{outside_results}"
+    );
+
+    let wrong_type = failure(app.command("find-user").expects_search("User?", "j", "James")).await;
+    assert!(
+        wrong_type.contains("expected value type `u64`, received `&str`"),
+        "{wrong_type}"
+    );
+    assert!(!wrong_type.contains("in the results for"), "{wrong_type}");
+
+    let rejected = failure(app.command("find-user").expects_search("User?", "j", 2u64)).await;
+    assert!(rejected.contains("That user is protected."), "{rejected}");
+
+    app.command("find-user")
+        .expects_search("User?", "fail", 1u64)
+        .await
+        .assert_exit_code(1)
+        .assert_error_output_contains("couldn't search the options for `User?`: the users table is missing");
+
+    app.command("find-user --fallback")
+        .expects_search("User?", "fail", 1u64)
+        .expects_question("User ID?", "42")
+        .await
+        .assert_successful()
+        .assert_output_contains("Picked 42.");
+
+    app.command("find-user -n")
+        .await
+        .assert_exit_code(1)
+        .assert_error_output_contains("supply a default");
 }

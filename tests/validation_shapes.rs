@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use laravel::Application;
 use laravel::config::Env;
@@ -28,12 +28,13 @@ async fn collection_shapes_match_classic_error_maps_and_unexpected_key_messages(
             "required_keys" => Rule::required_keys(keys),
             _ => unreachable!(),
         };
+        let rule = match fixture["message"].as_str() {
+            Some(message) => rule.message(message),
+            None => rule,
+        };
         let mut rules = Rules::new().field("value", [rule]).label("value", "Preferences");
         if fixture["nullable"] == true {
             rules = rules.nullable("value");
-        }
-        if let Some(message) = fixture["message"].as_str() {
-            rules = rules.message("value", name, message);
         }
         assert_eq!(errors(&rules, &fixture["input"]).await, fixture["errors"], "{fixture}");
     }
@@ -59,10 +60,10 @@ struct Tags {
     #[validate(
         bail,
         list,
-        min_items = 1,
-        max_items = 3,
+        min_items(1),
+        max_items(3),
         label = "tags",
-        each(required, label = "tag")
+        each(required).label("tag")
     )]
     tags: Vec<String>,
     #[serde(default)]
@@ -81,13 +82,9 @@ struct LiteralKeys {
 struct Group {
     #[serde(alias = "settings")]
     #[validate(
-        allowed_keys("theme", "locale"),
-        required_keys("theme"),
+        allowed_keys("theme", "locale").message("Group :position rejects :unexpected. Allowed: :values."),
+        required_keys("theme").message("Group :position needs :values."),
         label = "preferences",
-        messages(
-            allowed_keys = "Group :position rejects :unexpected. Allowed: :values.",
-            required_keys = "Group :position needs :values."
-        )
     )]
     preferences: Option<BTreeMap<String, Value>>,
 }
@@ -102,7 +99,7 @@ struct Groups {
 #[derive(Deserialize, Serialize, Validate)]
 #[validate(anyone)]
 struct Buckets {
-    #[validate(each(list, label = "bucket", messages(list = "Bucket :position must be a list.")))]
+    #[validate(each(list.message("Bucket :position must be a list.")).label("bucket"))]
     buckets: Vec<Vec<Option<String>>>,
 }
 
@@ -122,8 +119,27 @@ struct UserInput {
 #[derive(Deserialize, Validate)]
 #[validate(anyone)]
 struct Gallery {
-    #[validate(required, min_items = 2, max_items = 3, image)]
+    #[validate(required, min_items(2), max_items(3), image)]
     photos: Vec<UploadedFile>,
+}
+
+#[derive(Deserialize, Validate)]
+struct Line {
+    #[validate(required, max_length(3))]
+    sku: String,
+}
+
+#[derive(Deserialize, Validate)]
+#[validate(anyone)]
+struct Catalog {
+    #[serde(default)]
+    lines: BTreeMap<String, Line>,
+    #[serde(default)]
+    #[validate(each(max_length(5)))]
+    labels: HashMap<String, String>,
+    #[serde(default)]
+    #[validate(each(image))]
+    documents: BTreeMap<String, UploadedFile>,
 }
 
 fn app() -> Application {
@@ -137,6 +153,15 @@ fn app() -> Application {
                 route.post("/groups", |Valid(input): Valid<Groups>| async { Json(input) });
                 route.post("/buckets", |Valid(input): Valid<Buckets>| async { Json(input) });
                 route.post("/users", |Valid(input): Valid<UserInput>| async { Json(input) });
+                route.post("/catalog", |Valid(input): Valid<Catalog>| async move {
+                    let documents: Vec<_> = input
+                        .documents
+                        .iter()
+                        .map(|(key, file)| format!("{key}={}", file.client_name()))
+                        .collect();
+                    let skus: Vec<_> = input.lines.values().map(|line| line.sku.as_str()).collect();
+                    format!("{} {} {}", skus.join(","), input.labels.len(), documents.join(","))
+                });
                 route.post("/gallery", |Valid(input): Valid<Gallery>| async move {
                     input.photos.len().to_string()
                 });
@@ -392,4 +417,54 @@ async fn item_counts_apply_to_a_list_of_uploaded_files() {
         .await
         .assert_status(422)
         .assert_json(json!({"errors": {"photos": ["The photos field must not have more than 3 items."]}}));
+}
+
+#[tokio::test]
+async fn map_fields_check_the_rules_of_every_entry() {
+    let app = app();
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR";
+
+    app.post("/api/catalog")
+        .json(json!({"lines": {"a": {"sku": "toolong"}, "b": {"sku": "ok"}, "0": {}}}))
+        .await
+        .assert_status(422)
+        .assert_json(json!({"errors": {
+            "lines.a.sku": ["The lines.a.sku field must not be greater than 3 characters."],
+            "lines.0.sku": ["The lines.0.sku field is required."],
+        }}));
+    app.post("/api/catalog")
+        .form([("labels[home]", "toolong"), ("labels[work]", "desk")])
+        .await
+        .assert_status(422)
+        .assert_json(json!({"errors": {
+            "labels.home": ["The labels.home field must not be greater than 5 characters."],
+        }}));
+    app.post("/api/catalog")
+        .attach("documents[passport]", Attachment::from_data(PNG, "passport.png"))
+        .attach("documents[license]", Attachment::from_data("Just text", "license.png"))
+        .await
+        .assert_status(422)
+        .assert_json(json!({"errors": {"documents.license": ["The documents.license field must be an image."]}}));
+    app.post("/api/catalog")
+        .form([("lines[a][sku]", "abc"), ("labels[home]", "desk")])
+        .attach("documents[passport]", Attachment::from_data(PNG, "passport.png"))
+        .await
+        .assert_ok()
+        .assert_see("abc 1 passport=passport.png");
+}
+
+#[tokio::test]
+async fn allowed_keys_caps_unexpected_output_on_large_arrays() {
+    let input = serde_json::from_value(json!({ "items": vec![0; 50_000] })).unwrap();
+
+    let rules = Rules::new().field("items", [Rule::allowed_keys(["0"]).message("Unexpected: :unexpected")]);
+    let Err(laravel::validation::ValidationError::Invalid(errors)) = rules.validate(&input).await else {
+        panic!("expected allowed_keys failure");
+    };
+    let message = &errors.errors()["items"][0];
+    assert!(message.starts_with("Unexpected: 1, 2, 3"));
+    assert!(message.len() <= 5 * 1024, "message grew to {} bytes", message.len());
+
+    let required = Rules::new().field("items", [Rule::required_keys(["0", "49999"])]);
+    required.validate(&input).await.unwrap();
 }

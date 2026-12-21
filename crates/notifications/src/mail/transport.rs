@@ -73,7 +73,7 @@ impl std::fmt::Debug for Mailer {
 }
 
 impl Mailer {
-    /// Read the email's storage and local attachments, then send it...
+    /// Read the email's storage and local attachments, then send it.
     pub(super) async fn deliver(&self, mut email: Email) -> Result<SentMessage> {
         let span = self.span(&email);
         let sent = async {
@@ -88,19 +88,21 @@ impl Mailer {
         .await;
         finish(&span, &sent);
         if let Ok(sent) = &sent {
-            tracing::debug!(
-                target: MAIL_TARGET,
-                mailer = %self.name,
-                id = email.id(),
-                provider_id = sent.id(),
-                "Mail sent",
-            );
+            span.in_scope(|| {
+                tracing::debug!(
+                    target: MAIL_TARGET,
+                    mailer = %self.name,
+                    id = email.id(),
+                    provider_id = sent.id(),
+                    "Mail sent",
+                );
+            });
         }
 
         sent
     }
 
-    /// Send an email whose attachments are already read, as a failover mailer does...
+    /// Send an email whose attachments are already read, as a failover mailer does.
     pub(super) async fn send(&self, email: &Email) -> Result<SentMessage> {
         let span = self.span(email);
         let sent = self.transport.send(email).instrument(span.clone()).await;
@@ -114,6 +116,9 @@ impl Mailer {
             target: MAIL_TARGET,
             "mail",
             otel.name = "mail.send",
+            sentry.name = "mail.send",
+            sentry.op = "mail.send",
+            otel.kind = "client",
             otel.status_code = tracing::field::Empty,
             mail.mailer = %self.name,
             mail.transport = %self.driver,
@@ -131,9 +136,7 @@ fn finish(span: &tracing::Span, sent: &Result<SentMessage>) {
                 span.record("mail.provider.message_id", id);
             }
         }
-        Err(_) => {
-            span.record("otel.status_code", "error");
-        }
+        Err(error) => crate::foundation::telemetry::fail(span, error),
     }
 }
 
@@ -153,15 +156,17 @@ impl Transport for LogTransport {
             bcc = recipients(email.bcc()),
             subject = email.subject(),
             attachments = email.attachments().len(),
+            text = email.text(),
             "Mail logged",
         );
-        tracing::debug!(
-            target: MAIL_TARGET,
-            id = email.id(),
-            html = email.html(),
-            text = email.text(),
-            "Mail logged bodies",
-        );
+        if let Some(html) = email.html() {
+            tracing::debug!(
+                target: MAIL_TARGET,
+                id = email.id(),
+                html,
+                "Mail logged HTML",
+            );
+        }
 
         Ok(SentMessage::default())
     }
@@ -204,13 +209,15 @@ impl Transport for FailoverTransport {
             match mailer.send(email).await {
                 Ok(sent) => return Ok(sent),
                 Err(error) => {
-                    tracing::warn!(
-                        target: MAIL_TARGET,
-                        failover = %self.name,
-                        mailer = %mailer.name,
-                        error = %error,
-                        "Mailer failed, trying the next one",
-                    );
+                    crate::foundation::telemetry::logging(&error, || {
+                        tracing::warn!(
+                            target: MAIL_TARGET,
+                            failover = %self.name,
+                            mailer = %mailer.name,
+                            error = %error,
+                            "Mailer failed, trying the next one",
+                        )
+                    });
                     failure = Some(error);
                 }
             }

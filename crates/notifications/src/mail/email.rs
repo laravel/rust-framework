@@ -68,8 +68,7 @@ impl Email {
     }
 
     /// Decrypt an email that [`encrypt`](Self::encrypt) sealed, using the current key or a previous key.
-    #[doc(hidden)]
-    pub fn decrypt(payload: &str) -> Result<Self> {
+    pub(super) fn decrypt(payload: &str) -> Result<Self> {
         #[derive(Deserialize)]
         struct Sealed(#[serde(with = "Wire")] Email);
 
@@ -161,10 +160,7 @@ impl Email {
         };
 
         T::deserialize(value).map(Some).map_err(|error| {
-            Error::new(
-                500,
-                anyhow::Error::new(error).context(format!("couldn't read the transport option `{}`", T::NAME)),
-            )
+            Error::new(500, error).context(format!("couldn't read the transport option `{}`", T::NAME))
         })
     }
 
@@ -289,7 +285,7 @@ impl Email {
 }
 
 fn contains(addresses: &[Address], email: &str) -> bool {
-    let wanted = Address::new(email).into_ascii();
+    let wanted = crate::mail::address::into_ascii(Address::new(email));
 
     addresses
         .iter()

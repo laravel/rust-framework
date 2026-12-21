@@ -11,12 +11,10 @@ use laravel::redis::client::{self, aio::ConnectionLike};
 use laravel::redis::{self, Commands, Message, RedisManager, Subscription};
 use laravel::stream::StreamExt;
 use laravel::testing::MakesHttpRequests;
+use laravel::time::ToSpan;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
 
-/// The server for tests marked `#[ignore]`, such as `redis://127.0.0.1:6379`. They use databases 13 to 15.
-pub(crate) fn server() -> String {
-    std::env::var("LARAVEL_TEST_REDIS_URL").expect("LARAVEL_TEST_REDIS_URL points to a disposable Redis server")
-}
+pub(crate) use crate::support::redis::{key, server};
 
 fn manager(connections: impl IntoIterator<Item = (&'static str, ConnectionConfig)>) -> RedisManager {
     let mut config = Redis::default();
@@ -26,13 +24,6 @@ fn manager(connections: impl IntoIterator<Item = (&'static str, ConnectionConfig
     }
 
     RedisManager::new(&config)
-}
-
-pub(crate) fn key(name: &str) -> String {
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
-    let nanos = std::time::SystemTime::UNIX_EPOCH.elapsed().unwrap().as_nanos();
-
-    format!("laravel-test:{name}:{nanos}:{}", NEXT.fetch_add(1, Ordering::Relaxed))
 }
 
 #[test]
@@ -188,6 +179,51 @@ async fn a_write_whose_socket_dropped_isnt_repeated() {
     let error = connection.set("name", "Taylor").await.unwrap_err();
 
     assert!(error.is_connection_dropped(), "{error:?}");
+    assert_eq!(writes.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn a_write_after_the_server_closed_an_idle_connection_runs_on_a_new_one() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("redis://{}", listener.local_addr().unwrap());
+    let writes = Arc::new(AtomicUsize::new(0));
+    let received = Arc::clone(&writes);
+    tokio::spawn(async move {
+        let mut first = true;
+        while let Ok((socket, _)) = listener.accept().await {
+            let (closes_when_idle, received) = (std::mem::take(&mut first), Arc::clone(&received));
+            tokio::spawn(async move {
+                let (reader, mut writer) = socket.into_split();
+                let mut reader = tokio::io::BufReader::new(reader);
+                while let Some(command) = read_command(&mut reader).await {
+                    let reply: &[u8] = match command.as_str() {
+                        "INCRBY" => {
+                            received.fetch_add(1, Ordering::SeqCst);
+                            b":1\r\n"
+                        }
+                        "PING" => b"+PONG\r\n",
+                        _ => b"+OK\r\n",
+                    };
+                    writer.write_all(reply).await.unwrap();
+                    if closes_when_idle && command == "SET" {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    let mut connection = manager([("default", ConnectionConfig::new(url))])
+        .default_connection()
+        .unwrap();
+    connection.set("name", "Taylor").await.unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(11)).await;
+    tokio::time::resume();
+    let visits = connection.incr("visits", 1).await;
+
+    assert_eq!(visits.unwrap(), 1);
     assert_eq!(writes.load(Ordering::SeqCst), 1);
 }
 
@@ -394,11 +430,12 @@ async fn top_level_helpers_run_everyday_commands_on_the_default_connection() {
                 route.get("/commands", || async {
                     assert_eq!(redis::get("name").await?, Some("Taylor".to_owned()));
                     redis::set("name", "Taylor").await?;
-                    redis::set_ex("token", "abc", 60).await?;
+                    redis::set_ex("token", "abc", 1.minute()).await?;
+                    redis::set_ex("short", "xyz", 250.milliseconds()).await?;
                     assert!(redis::set_nx("lock", "1").await?);
                     assert_eq!(redis::del(&["a", "b"]).await?, 2);
                     assert!(redis::exists("name").await?);
-                    assert!(redis::expire("name", 300).await?);
+                    assert!(redis::expire("name", 5.minutes()).await?);
                     assert_eq!(redis::ttl("name").await?, client::IntegerReplyOrNoOp::IntegerReply(299));
                     assert_eq!(redis::incr("views", 2).await?, 5);
                     assert_eq!(redis::decr("views", 1).await?, 4);
@@ -446,6 +483,7 @@ async fn top_level_helpers_run_everyday_commands_on_the_default_connection() {
             vec!["GET", "name"],
             vec!["SET", "name", "Taylor"],
             vec!["SETEX", "token", "60", "abc"],
+            vec!["SETEX", "short", "1", "xyz"],
             vec!["SETNX", "lock", "1"],
             vec!["DEL", "a", "b"],
             vec!["EXISTS", "name"],
@@ -566,6 +604,12 @@ async fn a_lost_connection_repeats_safe_commands_but_not_others() {
     let error = connection.incr(visits.as_str(), 1).await.unwrap_err();
     assert!(error.is_connection_dropped(), "{error:?}");
     assert_eq!(connection.incr(visits.as_str(), 1).await.unwrap(), 1);
+
+    lose_connection(&mut connection).await;
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(61)).await;
+    tokio::time::resume();
+    assert_eq!(connection.incr(visits.as_str(), 1).await.unwrap(), 2);
 
     connection.del(&[name.as_str(), visits.as_str()]).await.unwrap();
 }

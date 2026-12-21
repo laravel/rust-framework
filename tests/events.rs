@@ -80,6 +80,9 @@ async fn derived_generic_events_dispatch_themselves() {
         })
         .create();
     app.scope(async || {
+        assert!(event::has_listeners::<Imported<u64>>());
+        assert!(!event::has_listeners::<Imported<&'static str>>());
+
         Imported(7_u64).dispatch().await.unwrap();
         Imported("unheard").dispatch().await.unwrap();
     })
@@ -523,11 +526,11 @@ async fn background_failures_and_panics_are_reported_once_and_stop_later_listene
         let reported = Arc::new(Mutex::new(Vec::new()));
         let finished = Arc::new(Notify::new());
         let app = configure()
-            .with_exceptions({
+            .with_errors({
                 let reported = Arc::clone(&reported);
                 let finished = Arc::clone(&finished);
-                move |exceptions, _| {
-                    exceptions.report_all(move |error| {
+                move |errors, _| {
+                    errors.report_all(move |error| {
                         reported.lock().unwrap().push(error.to_string());
                         finished.notify_one();
                     });

@@ -18,6 +18,7 @@
 - [Fake data](#fake-data)
     - [Unique values](#unique-values)
     - [Passwords](#passwords)
+    - [Repeatable values](#repeatable-values)
 - [Testing with factories](#testing-with-factories)
 
 <a name="introduction"></a>
@@ -137,7 +138,7 @@ The parent user is inserted alongside the post in the same transaction. Whenever
 <a name="factory-states"></a>
 ### Factory states
 
-Factory states let you define reusable modifications to a model's default attributes, such as a published post or a suspended user. Write each state as a method returning `Self` that calls `self.state(...)`, passing a closure that receives the create builder and `Faker`:
+Factory states let you define reusable modifications to a model's default attributes, like a published post or a suspended user. Write each state as a method returning `Self` that calls `self.state(...)`, passing a closure that receives the create builder and `Faker`:
 
 ```rust
 // src/models/post.rs
@@ -292,9 +293,9 @@ let users = User::factory()
     .await?;
 ```
 
-This creates 5 users, 15 posts, and 30 comments in one transaction. Passing a factory for the wrong model type, such as `has(User::posts, Comment::factory())`, fails to compile.
+This creates 5 users, 15 posts, and 30 comments in one transaction. Passing a factory for the wrong model type (for example, `has(User::posts, Comment::factory())`) fails to compile.
 
-Because a [`#[has_one]`](model-relationships.md#has-one-and-has-many) relationship holds a single record (such as `profile: HasOne<Option<Profile>>`), pass a single factory without `count`:
+Because a [`#[has_one]`](model-relationships.md#has-one-and-has-many) relationship holds a single record (like `profile: HasOne<Option<Profile>>`), pass a single factory without `count`:
 
 ```rust
 let user = User::factory()
@@ -342,7 +343,7 @@ let comments = Comment::factory()
     .await?;
 ```
 
-The first argument must be a `#[belongs_to]` or `#[morph_to]` relationship descriptor on the model (such as `Post::user`), and passing a `create!` expression instead of a model or factory fails to compile. If a model has multiple relationships to the same target type, such as a category's `parent` and `children`, passing the wrong direction (`Category::children`) panics with a message pointing to the fix.
+The first argument must be a `#[belongs_to]` or `#[morph_to]` relationship descriptor on the model (like `Post::user`), and passing a `create!` expression instead of a model or factory fails to compile. If a model has multiple relationships to the same target type (for example, a category's `parent` and `children`), passing the wrong direction (`Category::children`) panics with a message pointing to the fix.
 
 <a name="belongs-to-many"></a>
 ### Belongs to many
@@ -387,7 +388,7 @@ let post = Post::factory()
     .await?;
 ```
 
-For relationships declared with a [typed join row](model-relationships.md#defining-join-row-models) such as `BelongsToMany<Role, Membership>`, pass the join attributes using `joined!`:
+For relationships declared with a [typed join row](model-relationships.md#defining-join-row-models) like `BelongsToMany<Role, Membership>`, pass the join attributes using `joined!`:
 
 ```rust
 use laravel::model::joined;
@@ -403,7 +404,7 @@ let user = User::factory()
 
 Because the factory does not re-query typed join rows after inserting them, call `load(User::roles)` before reading join row fields.
 
-`has` also works across [`#[morph_to_many]` and `#[morphed_by_many]`](model-relationships.md#many-to-many-polymorphic-relationships) relationships and populates the type column on each join row. Relationships declared with a join row, such as `MorphToMany<Tag, Tagging>`, do not hydrate the created tags automatically, so call `load(Post::tags)` before reading them.
+`has` also works across [`#[morph_to_many]` and `#[morphed_by_many]`](model-relationships.md#many-to-many-polymorphic-relationships) relationships and populates the type column on each join row. Relationships declared with a join row (for example, `MorphToMany<Tag, Tagging>`) do not hydrate the created tags automatically, so call `load(Post::tags)` before reading them.
 
 <a name="recycling-models"></a>
 ### Recycling models
@@ -420,7 +421,7 @@ let comments = Comment::factory()
     .await?;
 ```
 
-Every comment and every post is now associated with `user`. `recycle` also reaches factories passed to `for_`, so `Comment::factory().for_(Comment::post, Post::factory()).recycle(&user)` creates one post for `user`. You may also pass a slice such as `&users` to pick one model at random for each parent.
+Every comment and every post is now associated with `user`. `recycle` also reaches factories passed to `for_`, so `Comment::factory().for_(Comment::post, Post::factory()).recycle(&user)` creates one post for `user`. You may also pass a slice like `&users` to pick one model at random for each parent.
 
 You may also call `recycle` on a `create!` override:
 
@@ -486,20 +487,20 @@ Factory definitions, states, and sequences receive a `Faker` instance that gener
 | --- | --- |
 | `name()`, `first_name()`, `last_name()`, `user_name()` | A person's name, or part of one |
 | `email()` | An address at `example.com`, `example.org`, or `example.net`, which can't receive mail |
-| `word()`, `slug()`, `sentence()`, `paragraph()`, `paragraphs(3)` | Lorem ipsum text and hyphenated slugs |
+| `word()`, `words(5)`, `slug()`, `sentence()`, `paragraph()`, `paragraphs(3)` | Lorem ipsum text and hyphenated slugs |
 | `number(1..=100)`, `decimal(1..=999, 2)`, `float(0.0..=5.0)` | An integer, `Decimal`, or `f64` in the range |
 | `boolean(25)` | `true` 25% of the time |
 | `pick(&["draft", "review", "live"])` | One of the items |
 | `past(30.days())`, `future(1.week())`, `between(start, end)` | A `Timestamp` before, after, or between times |
 | `past_date(30.days())`, `future_date(1.year())`, `date_between(start, end)` | A `Date` before, after, or between calendar dates |
 | `company()`, `street_address()`, `city()`, `state()`, `postal_code()`, `country()`, `country_code()`, `phone_number()` | Address book data |
-| `url()`, `ipv4()`, `ipv6()` | Web and network addresses |
+| `url()`, `ipv4()`, `ipv6()` | Web and network addresses reserved for examples and documentation |
 | `uuid()`, `ulid()`, `alphanumeric(10)` | Identifiers |
 
 <a name="unique-values"></a>
 ### Unique values
 
-For columns with a unique index, such as `email`, chain `unique()` on `Faker` so generated values do not repeat within the running application:
+For columns with a unique index, like `email`, chain `unique()` on `Faker` so generated values do not repeat within the running application:
 
 ```rust
 create!(User {
@@ -509,17 +510,30 @@ create!(User {
 })
 ```
 
-When a generated value repeats several times in a row, `unique()` appends a number, such as `ayla.hirthe.2@example.net`, so it never runs out. `unique().number(..)` and `unique().alphanumeric(..)` cannot append a suffix and panic once their range is nearly exhausted. Note that `unique()` only tracks values generated in memory, not existing rows already in the database table.
+When a generated value repeats several times in a row, `unique()` appends a number (for example, `ayla.hirthe.2@example.net`) so it never runs out. `unique().number(..)` and `unique().alphanumeric(..)` cannot append a suffix and panic once their range is nearly exhausted. Note that `unique()` only tracks values generated in memory, not existing rows already in the database table.
 
 <a name="passwords"></a>
 ### Passwords
 
-When a factory assigns a plain-text string to a `PasswordHash` column (such as `password: "password"`), Laravel caches the bcrypt hash per application so creating 1,000 test users computes only one hash instead of 1,000. Calls to `create!` outside a factory always compute a fresh hash.
+When a factory assigns a plain-text string to a `PasswordHash` column (like `password: "password"`), Laravel caches the bcrypt hash per application so creating 1,000 test users computes only one hash instead of 1,000. Calls to `create!` outside a factory always compute a fresh hash.
+
+<a name="repeatable-values"></a>
+### Repeatable values
+
+When a test fails on a fake value, you want the next run to fail on that value again. Tests marked with `#[laravel::test]` seed the application's faker from the test's name, so a test gets the same fake values each time it runs.
+
+If you'd like repeatable values outside a test (for example, in a seeder that builds a demo database), call `Faker::seed` with a seed of your own:
+
+```rust
+use laravel::model::Faker;
+
+Faker::seed(42);
+```
 
 <a name="testing-with-factories"></a>
 ## Testing with factories
 
-In tests, use factories to set up your database state, send requests, and verify the result with [`assert_model_exists`, `assert_model_missing`, and the other database assertions](testing.md#testing-the-database):
+In tests, use factories to set up your database state, send requests, and verify the result with [`assert_model_exists`, `assert_model_missing`, and the other database assertions](testing.md#database-assertions):
 
 ```rust
 // tests/posts.rs

@@ -278,8 +278,7 @@ impl Lock {
         F: FnOnce() -> Fut,
         Fut: Future<Output = Result<T>>,
     {
-        // A commit the callback began can outlive it, so a release after the caller stops waiting
-        // waits for that commit...
+        // Wait for any commit the callback began before releasing on drop...
         #[cfg(feature = "database")]
         let (commits, callback) = crate::db::callbacks::Commits::track(async move { callback().await });
         #[cfg(not(feature = "database"))]
@@ -321,8 +320,30 @@ impl Lock {
     }
 }
 
-/// Releases a lock that [`Lock::get`] or [`Block::get`] took when its caller stops waiting, such as a
-/// request that times out or whose client disconnects, before the callback and release finish.
+/// Transfer a lock to another process only if `send` succeeds. Returns `false` without sending
+/// when another owner holds the lock.
+///
+/// # Errors
+///
+/// Fails if the store can't take the lock or `send` fails.
+pub async fn hand_off(lock: &Lock, send: impl Future<Output = Result<()>>) -> Result<bool> {
+    let (mut guard, send) = lock.release_on_drop(|| send);
+    if !guard.acquire().await? {
+        return Ok(false);
+    }
+
+    let result = send.await;
+    if result.is_err()
+        && let Err(error) = lock.release().await
+    {
+        guard.context.report(error);
+    }
+    guard.disarm();
+
+    result.map(|()| true)
+}
+
+/// Releases a lock if its caller stops waiting before the release or handoff finishes.
 struct ReleaseOnDrop<'a> {
     lock: &'a Lock,
     /// Whether this owner may hold the lock, so dropping the guard releases it.
@@ -336,7 +357,7 @@ struct ReleaseOnDrop<'a> {
 impl ReleaseOnDrop<'_> {
     /// Try to take the lock. The guard is armed while the store answers, since the store can take
     /// the lock before the caller stops waiting for its answer, and stays armed only if it took it.
-    /// A lock the store refused isn't released, so a later attempt with this owner keeps the lock...
+    /// A lock the store refused isn't released, so a later attempt with this owner keeps the lock.
     async fn acquire(&mut self) -> Result<bool> {
         self.armed = true;
         let taken = self.lock.acquire().await?;
@@ -358,14 +379,18 @@ impl Drop for ReleaseOnDrop<'_> {
         let lock = self.lock.clone();
 
         // The future was dropped mid-callback, so release in the background, under its context...
+        // Admit until the shutdown cut-off so a lock dropped during graceful shutdown isn't left
+        // held until its TTL expires...
         #[cfg(feature = "database")]
         let commits = Arc::clone(&self.commits);
-        self.context.clone().sync_scope(|| {
-            let _ = crate::task::background(async move {
-                #[cfg(feature = "database")]
-                commits.finished().await;
-                lock.release().await.map(drop)
-            });
+        let Ok((runtime, work)) = crate::task::admit(&self.context, Context::committed_work, "cache lock release")
+        else {
+            return;
+        };
+        crate::task::run_background(self.context.clone(), &runtime, work, async move {
+            #[cfg(feature = "database")]
+            commits.finished().await;
+            lock.release().await.map(drop)
         });
     }
 }

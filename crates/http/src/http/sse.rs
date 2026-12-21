@@ -7,19 +7,23 @@
 //! [event streams](https://github.com/laravel/rust-framework/blob/0.x/docs/responses.md#event-streams).
 
 use std::convert::Infallible;
+use std::future::Future;
+use std::sync::Arc;
 use std::time::Duration;
 
-use crate::http::{IntoResponse, Response};
 use axum::response::sse::{self, KeepAlive, Sse};
-use futures_util::stream::{BoxStream, Stream, StreamExt};
+use futures_util::future::BoxFuture;
+use futures_util::stream::{self, BoxStream, Stream, StreamExt};
 use http::HeaderValue;
 use jiff::ZonedDateTimeArithmetic;
-
-use super::response_headers::PendingHeaders;
-use crate::context::{Context, Internals};
-use std::sync::Arc;
+use tokio::sync::mpsc;
 
 use super::html::Html;
+use super::response_headers::PendingHeaders;
+use super::streamed::{channel, report, spawn_producer};
+use crate::context::{Context, Internals};
+use crate::error::{Error, Result};
+use crate::http::{ClientGone, IntoResponse, Response};
 
 /// A stream of server-sent events, sent as a response.
 ///
@@ -62,10 +66,16 @@ use super::html::Html;
 /// server.
 #[must_use = "an event stream does nothing unless it's returned as a response"]
 pub struct EventStream {
-    events: BoxStream<'static, Event>,
+    events: BoxStream<'static, ChannelItem>,
+    producer: Option<BoxFuture<'static, ()>>,
     keep_alive: Duration,
     end: Option<Event>,
     headers: PendingHeaders,
+}
+
+enum ChannelItem {
+    Event(Event),
+    Failed,
 }
 
 impl EventStream {
@@ -76,8 +86,45 @@ impl EventStream {
     where
         E: Into<Event> + 'static,
     {
+        Self::with_events(events.map(|event| ChannelItem::Event(event.into())).boxed(), None)
+    }
+
+    /// Send each event a producer sends, as soon as it sends it. The producer runs as its own task
+    /// in the request's context, so helpers such as `view()` work inside it and errors propagate
+    /// with `?`. The task starts when Laravel builds the response from this value.
+    ///
+    /// Once the client disconnects, Laravel drops the producer at its current `.await`, and
+    /// [`Sender::send`] fails with [`ClientGone`] without reporting an error. For work that must
+    /// finish or clean up asynchronously after a client leaves, move the [`Sender`] into
+    /// [`laravel::task::background`](crate::task::background) and watch [`Sender::closed`]. When
+    /// the producer returns any other error, or panics, Laravel [reports](crate::errors) it and
+    /// ends the stream early without sending the end event.
+    ///
+    /// ```no_run
+    /// use laravel::http::sse::{Event, EventStream};
+    ///
+    /// async fn progress() -> EventStream {
+    ///     EventStream::channel(async |sse| {
+    ///         sse.send("Starting").await?;
+    ///         sse.send(Event::new("done", "Finished")).await?;
+    ///         Ok(())
+    ///     })
+    /// }
+    /// ```
+    pub fn channel<F, Fut>(produce: F) -> Self
+    where
+        F: FnOnce(Sender) -> Fut,
+        Fut: Future<Output = Result<()>> + Send + 'static,
+    {
+        let (producer, events) = channel(|sender| produce(Sender(sender)), ChannelItem::Failed);
+
+        Self::with_events(events, Some(producer))
+    }
+
+    fn with_events(events: BoxStream<'static, ChannelItem>, producer: Option<BoxFuture<'static, ()>>) -> Self {
         Self {
-            events: events.map(Into::into).boxed(),
+            events,
+            producer,
             keep_alive: Duration::from_secs(15),
             end: Some(Event::from("</stream>")),
             headers: PendingHeaders::default(),
@@ -104,6 +151,36 @@ impl EventStream {
     }
 }
 
+/// Sends an [`EventStream::channel`] response's events.
+#[derive(Debug, Clone)]
+pub struct Sender(mpsc::Sender<ChannelItem>);
+
+impl Sender {
+    /// Send an [`Event`], or data for an `update` event. When 16 earlier events are still waiting
+    /// for the client, `send` waits until one of them is sent.
+    ///
+    /// # Errors
+    ///
+    /// Fails with [`ClientGone`], a `499`, once the client disconnects. [`EventStream::channel`]
+    /// drops its producer task on disconnect and doesn't report [`ClientGone`].
+    pub async fn send(&self, event: impl Into<Event>) -> Result<()> {
+        self.0
+            .send(ChannelItem::Event(event.into()))
+            .await
+            .map_err(|_| Error::new(499, ClientGone))
+    }
+
+    /// Wait until the client disconnects and the response stops reading events.
+    ///
+    /// Inside [`EventStream::channel`]'s own closure, Laravel already drops the producer on
+    /// disconnect. Use `closed` when you move the `Sender` into another task, such as
+    /// [`laravel::task::background`](crate::task::background), that must stop waiting on upstream
+    /// work when the client leaves and still run async cleanup afterward.
+    pub async fn closed(&self) {
+        self.0.closed().await;
+    }
+}
+
 impl std::fmt::Debug for EventStream {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
@@ -115,13 +192,21 @@ impl std::fmt::Debug for EventStream {
 
 impl IntoResponse for EventStream {
     fn into_response(self) -> Response {
-        let context = Context::current();
-        let events = self
-            .events
-            .chain(futures_util::stream::iter(self.end))
-            .filter_map(|event| std::future::ready(event.into_sse()))
-            .map(Ok::<_, Infallible>);
-        let events = match context.as_ref() {
+        if let Some(producer) = self.producer {
+            spawn_producer(producer);
+        }
+
+        let events = stream::unfold(Some((self.events, self.end)), |state| async move {
+            let (mut events, end) = state?;
+            match events.next().await {
+                Some(ChannelItem::Event(event)) => Some((event, Some((events, end)))),
+                Some(ChannelItem::Failed) => None,
+                None => end.map(|event| (event, None)),
+            }
+        })
+        .filter_map(|event| std::future::ready(event.sse().map_err(report).ok()))
+        .map(Ok::<_, Infallible>);
+        let events = match Context::current() {
             Some(context) => events.take_until(context.shutdown()).boxed(),
             None => events.boxed(),
         };
@@ -172,18 +257,6 @@ impl Event {
     pub fn id(mut self, id: impl Into<String>) -> Self {
         self.id = Some(id.into());
         self
-    }
-
-    fn into_sse(self) -> Option<sse::Event> {
-        match self.sse() {
-            Ok(event) => Some(event),
-            Err(error) => {
-                if let Some(context) = Context::current() {
-                    context.report(error);
-                }
-                None
-            }
-        }
     }
 
     fn sse(self) -> crate::Result<sse::Event> {

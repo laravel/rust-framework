@@ -2,17 +2,22 @@
 //!
 //! Use these macros through the `laravel` crate, which re-exports and documents them:
 //!
-//! - `laravel::db::{query!, raw!, migrations!, seeder, FromRow, Json, Enum, Newtype, Embed}`
+//! - `laravel::db::{query!, raw!, migrations!, schema!, seeder, FromRow, Json, Enum, Newtype, Embed}`
+//! - `laravel::cache::tables!`, `laravel::feature::table!`, `laravel::queue::tables!`,
+//!   `laravel::session::table!`, and `laravel::workflow::tables!`
 
 mod binding;
 mod embeddable;
 mod from_row;
 mod migrations;
 mod query;
+mod schema;
 mod seeder;
+mod tables;
 
 use laravel_rust_macro_support::{self as syntax, attribute, expand};
 use proc_macro::TokenStream;
+use syn::parse::Nothing;
 
 #[proc_macro_derive(FromRow, attributes(db))]
 pub fn from_row(input: TokenStream) -> TokenStream {
@@ -52,6 +57,36 @@ pub fn raw(input: TokenStream) -> TokenStream {
 #[proc_macro]
 pub fn migrations(input: TokenStream) -> TokenStream {
     expand(input, migrations::expand)
+}
+
+#[proc_macro]
+pub fn cache_tables(input: TokenStream) -> TokenStream {
+    expand(input, |Nothing| Ok(tables::cache()))
+}
+
+#[proc_macro]
+pub fn queue_tables(input: TokenStream) -> TokenStream {
+    expand(input, |Nothing| Ok(tables::queue()))
+}
+
+#[proc_macro]
+pub fn session_table(input: TokenStream) -> TokenStream {
+    expand(input, |Nothing| Ok(tables::session()))
+}
+
+#[proc_macro]
+pub fn feature_table(input: TokenStream) -> TokenStream {
+    expand(input, |Nothing| Ok(tables::feature()))
+}
+
+#[proc_macro]
+pub fn workflow_tables(input: TokenStream) -> TokenStream {
+    expand(input, |Nothing| Ok(tables::workflow()))
+}
+
+#[proc_macro]
+pub fn schema(input: TokenStream) -> TokenStream {
+    expand(input, schema::expand)
 }
 
 #[proc_macro_attribute]

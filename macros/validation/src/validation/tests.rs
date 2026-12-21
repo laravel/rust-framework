@@ -1,134 +1,69 @@
-use super::builtins::BUILTINS;
-use super::entries::{DECODING_MESSAGES, FIELD_SETTINGS};
-use super::settings::STRUCT_SETTINGS;
 use super::*;
 
 #[test]
 fn custom_rules_are_paths_and_expressions_including_names_starting_with_builtins() {
-    assert!(expand(syn::parse_quote!(
-        struct Input {
-            #[validate(ascii::Identifier, Slug, slug(50), rules::slug, Slug::new().max_length(5), unique_slug("users"))]
-            name: String,
-        }
-    ))
-    .is_ok());
+    assert!(
+        expand(syn::parse_quote!(
+            struct Input {
+                #[validate(
+                    ascii::Identifier,
+                    Slug,
+                    Slug.message("Use a slug."),
+                    slug(50),
+                    rules::slug,
+                    Slug::new().max_length(5).message("Too long."),
+                    unique_slug("users")
+                )]
+                name: String,
+            }
+        ))
+        .is_ok()
+    );
 }
 
 #[test]
-fn named_custom_rules_bind_messages_in_either_order_and_across_attributes() {
-    for attributes in [
-        quote!(#[validate(required, phone = PhoneNumberRule, messages(phone = "Invalid phone."))]),
-        quote!(#[validate(required, messages(phone = "Invalid phone."), phone = PhoneNumberRule)]),
-        quote!(#[validate(required, messages(phone = "Invalid phone."))] #[validate(phone = PhoneNumberRule)]),
-        quote!(#[validate(required, phone = PhoneNumberRule)] #[validate(messages(phone = "Invalid phone."))]),
-    ] {
-        let result = expand(syn::parse2(quote!(struct Input { #attributes value: String })).unwrap())
-            .unwrap()
-            .to_string();
-        assert!(
-            result.contains("Rule :: custom_named (\"phone\" , PhoneNumberRule)"),
-            "{result}"
-        );
-        assert!(
-            result.contains(". message (\"value\" , \"phone\" , \"Invalid phone.\")"),
-            "{result}"
-        );
-    }
+fn inline_messages_and_each_chained_settings_expand_cleanly() {
     let result = expand(syn::parse_quote!(
         struct Input {
-            #[validate(phone = rules::phone().region("US"), max_lenght = CustomRule, min = CustomRule)]
-            value: String,
+            #[validate(
+                required.message("Please enter your :attribute."),
+                max_length(255).message("At most :max chars."),
+                Slug.message("Use lowercase."),
+                label = "article title",
+                invalid = "Send text."
+            )]
+            title: String,
+            #[validate(
+                max_items(10).message("Choose at most :max tags."),
+                distinct.message("Choose a different name for each tag."),
+                each(
+                    required.message("Tag #:position can't be blank."),
+                    max_length(50).message(":Attribute #:position must be at most :max characters."),
+                )
+                .label("tag")
+                .invalid("Send text for each tag.")
+            )]
+            tags: Vec<String>,
+            #[validate(each().label("score").invalid("Enter a whole number."))]
+            scores: Vec<u32>,
+            #[validate(each.label("address").invalid("Send an address."))]
+            addresses: Vec<Address>,
         }
     ))
     .unwrap()
     .to_string();
-    assert!(result.contains("Rule :: custom_named (\"phone\" , rules :: phone () . region (\"US\"))"));
-    assert!(result.contains("Rule :: custom_named (\"max_lenght\" , CustomRule)"));
-    assert!(result.contains("Rule :: custom_named (\"min\" , CustomRule)"));
-}
 
-#[test]
-fn named_custom_rules_and_messages_have_independent_field_and_item_scopes() {
-    for entries in [
-        quote!(phone = ItemPhone, messages(phone = "Invalid item.")),
-        quote!(messages(phone = "Invalid item."), phone = ItemPhone),
+    for expected in [
+        "Rule :: required () . message (\"Please enter your :attribute.\")",
+        "Rule :: max_length (255usize) . message (\"At most :max chars.\")",
+        "Rule :: custom (Slug) . message (\"Use lowercase.\")",
+        ". label (\"title\" , \"article title\") . invalid (\"title\" , \"Send text.\")",
+        "Rule :: max_items (10usize) . message (\"Choose at most :max tags.\")",
+        ". item_label (\"tags\" , \"tag\") . item_invalid (\"tags\" , \"Send text for each tag.\")",
+        ". item_label (\"scores\" , \"score\") . item_invalid (\"scores\" , \"Enter a whole number.\")",
+        ". each :: < Address > (\"addresses\") . item_label (\"addresses\" , \"address\") . item_invalid (\"addresses\" , \"Send an address.\")",
     ] {
-        let result = expand(
-            syn::parse2(quote!(
-                struct Input {
-                    #[validate(messages(phone = "Invalid list."), phone = ListPhone, each(#entries))]
-                    values: Vec<String>,
-                }
-            ))
-            .unwrap(),
-        )
-        .unwrap()
-        .to_string();
-        assert!(result.contains("Rule :: custom_named (\"phone\" , ListPhone)"));
-        assert!(result.contains("Rule :: custom_named (\"phone\" , ItemPhone)"));
-        assert!(result.contains(". message (\"values\" , \"phone\" , \"Invalid list.\")"));
-        assert!(result.contains(". item_message (\"values\" , \"phone\" , \"Invalid item.\")"));
-    }
-    for (attributes, expected) in [
-        (
-            quote!(#[validate(phone = Phone, each(messages(phone = "Invalid.")))]),
-            "unknown validation message `phone`",
-        ),
-        (
-            quote!(#[validate(messages(phone = "Invalid."), each(phone = Phone))]),
-            "unknown validation message `phone`",
-        ),
-        (
-            quote!(#[validate(phone = Phone, phone = OtherPhone)]),
-            "duplicate validation rule",
-        ),
-        (
-            quote!(#[validate(phone = Phone)] #[validate(phone = OtherPhone)]),
-            "duplicate validation rule",
-        ),
-        (
-            quote!(#[validate(each(phone = Phone, phone = OtherPhone))]),
-            "duplicate validation rule",
-        ),
-        (
-            quote!(#[validate(messages(phoen = "Invalid."))] #[validate(phone = Phone)]),
-            "unknown validation message `phoen`; did you mean `phone`?",
-        ),
-        (
-            quote!(#[validate(each(messages(phoen = "Invalid."), phone = Phone))]),
-            "unknown validation message `phoen`; did you mean `phone`?",
-        ),
-        (
-            quote!(#[validate(phone = Phone, messages(phone = "a", phone = "b"))]),
-            "duplicate validation message",
-        ),
-    ] {
-        let error = expand(syn::parse2(quote!(struct Input { #attributes values: Vec<String> })).unwrap())
-            .err()
-            .map(|error| error.to_string());
-        assert_eq!(error.as_deref(), Some(expected), "{attributes}");
-    }
-}
-
-#[test]
-fn named_custom_rules_cannot_use_reserved_names() {
-    for name in BUILTINS
-        .iter()
-        .map(|rule| rule.name)
-        .chain(DECODING_MESSAGES)
-        .chain(FIELD_SETTINGS)
-        .chain(STRUCT_SETTINGS)
-    {
-        for spelling in [name.to_owned(), format!("r#{name}")] {
-            let ident: syn::Ident = syn::parse_str(&spelling).unwrap();
-            let result = expand(syn::parse_quote!(
-                struct Input {
-                    #[validate(#ident = CustomRule)]
-                    value: String,
-                }
-            ));
-            assert!(result.is_err(), "{spelling}");
-        }
+        assert!(result.contains(expected), "{expected} in {result}");
     }
 }
 
@@ -137,7 +72,7 @@ fn database_rules_bind_the_field_type_and_default_to_the_rust_field_name() {
     let result = expand(syn::parse_quote!(
         #[serde(rename_all = "camelCase")]
         struct Input {
-            #[validate(unique("users", ignore = user))]
+            #[validate(unique("users", ignore = user).message("Already taken."))]
             email_address: Option<String>,
             #[validate(unique("teams", "name", ignore = route::<Team>("team")))]
             name: String,
@@ -154,7 +89,7 @@ fn database_rules_bind_the_field_type_and_default_to_the_rust_field_name() {
     .unwrap()
     .to_string();
     for expected in [
-        "DatabaseRules > :: unique_in :: < String > (\"users\" , \"email_address\") . ignore_user ()",
+        "DatabaseRules > :: unique_in :: < String > (\"users\" , \"email_address\") . ignore_user ()) . message (\"Already taken.\")",
         "DatabaseRules > :: unique_in :: < String > (\"teams\" , \"name\") . ignore_route :: < Team > (\"team\")",
         "DatabaseRules > :: exists_in :: < i64 > (\"app.tags\" , \"id\")",
         "DatabaseRules > :: unique_in :: < String > (\"users\" , \"handle\") . ignore_user () . ignore_column (\"uuid\")",
@@ -231,17 +166,22 @@ fn database_rules_need_a_column_name_the_database_accepts() {
 }
 
 #[test]
-fn database_rules_on_a_list_point_to_each() {
+fn database_rules_on_a_list_or_map_point_to_each() {
     for (attribute, ty, expected) in [
         (
             quote!(#[validate(exists("tags", "id"))]),
             quote!(Vec<i64>),
-            "`exists` checks one value; check each item of a list with `each(exists(..))`",
+            "`exists` checks one value; check each entry of a list or map with `each(exists(..))`",
         ),
         (
             quote!(#[validate(required, unique("tags", "name"))]),
             quote!(Option<Vec<String>>),
-            "`unique` checks one value; check each item of a list with `each(unique(..))`",
+            "`unique` checks one value; check each entry of a list or map with `each(unique(..))`",
+        ),
+        (
+            quote!(#[validate(exists("tags", "id"))]),
+            quote!(BTreeMap<String, i64>),
+            "`exists` checks one value; check each entry of a list or map with `each(exists(..))`",
         ),
     ] {
         let error = expand(syn::parse2(quote!(struct Input { #attribute value: #ty })).unwrap())
@@ -281,6 +221,10 @@ fn misuse_names_the_expected_syntax_or_the_intended_rule() {
             "validation rule `requird` doesn't exist; did you mean `required`?",
         ),
         (
+            quote!(#[validate(requird.message("No."))]),
+            "validation rule `requird` doesn't exist; did you mean `required`?",
+        ),
+        (
             quote!(#[validate(emial)]),
             "validation rule `emial` doesn't exist; did you mean `email`?",
         ),
@@ -303,6 +247,10 @@ fn misuse_names_the_expected_syntax_or_the_intended_rule() {
         (
             quote!(#[validate(size = "large")]),
             "validation rule `size` doesn't exist",
+        ),
+        (
+            quote!(#[validate(slug = Slug)]),
+            "custom rules don't take a name; attach `.message(\"...\")` directly to the rule",
         ),
         (
             quote!(#[validate(in("a"))]),
@@ -353,19 +301,21 @@ fn misuse_names_the_expected_syntax_or_the_intended_rule() {
             quote!(#[validate(Slug::RULE = 3)]),
             "custom rules must be Rust expressions, such as `Slug::new()`",
         ),
-        (quote!(#[validate(max_length)]), "expected `max_length = 10`"),
-        (quote!(#[validate(max_length = "10")]), "expected `max_length = 10`"),
-        (quote!(#[validate(max_length(10))]), "expected `max_length = 10`"),
+        (quote!(#[validate(max_length)]), "expected `max_length(10)`"),
+        (quote!(#[validate(max_length("10"))]), "expected `max_length(10)`"),
+        (quote!(#[validate(max_length = 10)]), "expected `max_length(10)`"),
         (
-            quote!(#[validate(required_if("delivery"))]),
-            "expected `required_if(\"other_field\", value)`",
+            quote!(#[validate(required_if(value))]),
+            "expected `required_if(other_field, value)`",
         ),
         (
-            quote!(#[validate(required_if(delivery, "ship"))]),
-            "expected `required_if(\"other_field\", value)`",
+            quote!(#[validate(required_if("value", "ship"))]),
+            "name the field without quotes, as in `country` or `shipping.country`",
         ),
-        (quote!(#[validate(same("a", "b"))]), "expected `same(\"other_field\")`"),
-        (quote!(#[validate(one_of = "a")]), "expected `one_of(\"value\", ...)`"),
+        (quote!(#[validate(same(a, b))]), "expected `same(other_field)`"),
+        (quote!(#[validate(one_of = "a")]), "expected `one_of([value, ...])`"),
+        (quote!(#[validate(one_of("a", "b"))]), "expected `one_of([value, ...])`"),
+        (quote!(#[validate(contains("a"))]), "expected `contains([value, ...])`"),
         (quote!(#[validate(between(1))]), "expected `between(1, 10)`"),
         (
             quote!(#[validate(digits_between(2))]),
@@ -376,28 +326,36 @@ fn misuse_names_the_expected_syntax_or_the_intended_rule() {
             "expected `decimal(2)` or `decimal(2, 4)`",
         ),
         (quote!(#[validate(email("dns"))]), "`email` takes no arguments"),
-        (quote!(#[validate(uuid(7))]), "expected `uuid` or `uuid = 7`"),
+        (quote!(#[validate(uuid = 7)]), "expected `uuid` or `uuid(7)`"),
         (
             quote!(#[validate(url = "https")]),
             "expected `url` or `url(\"https\", ...)`",
         ),
-        (quote!(#[validate(regex)]), "expected `regex = r\"...\"`"),
+        (quote!(#[validate(regex)]), "expected `regex(r\"...\")`"),
+        (quote!(#[validate(regex = "a")]), "expected `regex(r\"...\")`"),
         (quote!(#[validate(nested(Address))]), "`nested` takes no arguments"),
         (quote!(#[validate(each = "a")]), "expected `each` or `each(rule, ...)`"),
         (quote!(#[validate(label("x"))]), "expected `label = \"...\"`"),
         (quote!(#[validate(label = 3)]), "expected `label = \"...\"`"),
+        (quote!(#[validate(invalid("x"))]), "expected `invalid = \"...\"`"),
+        (quote!(#[validate(invalid = 3)]), "expected `invalid = \"...\"`"),
         (
-            quote!(#[validate(messages)]),
-            "expected `messages(rule = \"...\", ...)`",
-        ),
-        (quote!(#[validate(messages(required))]), "expected `required = \"...\"`"),
-        (
-            quote!(#[validate(messages(requird = "a"))]),
-            "unknown validation message `requird`; did you mean `required`?",
+            quote!(#[validate(messages(required = "a"))]),
+            "attach `.message(\"...\")` to each rule, or use `invalid = \"...\"` for type errors",
         ),
         (
-            quote!(#[validate(messages(bail = "a"))]),
-            "unknown validation message `bail`",
+            quote!(#[validate(bail.message("a"))]),
+            "`bail` doesn't fail with a message",
+        ),
+        (quote!(#[validate(required.message(3))]), "expected `.message(\"...\")`"),
+        (quote!(#[validate(required.label("x"))]), "expected `.message(\"...\")`"),
+        (
+            quote!(#[validate(required.message("a").message("b"))]),
+            "duplicate validation message",
+        ),
+        (
+            quote!(#[validate(Slug.message("a").message("b"))]),
+            "duplicate validation message",
         ),
         (
             quote!(#[validate(form = "login")]),
@@ -438,9 +396,16 @@ fn struct_level_misuse_names_the_struct_settings() {
         ),
         (
             quote!(#[validate(trusted)]),
-            "unknown struct setting `trusted`; the struct takes `form = \"...\"`, `anyone`, `authenticated`, `authorize(...)`, or `lenient`",
+            "unknown struct setting `trusted`; the struct takes `form = \"...\"`, `anyone`, `authenticated`, `authorize(...)`, or `rules = Self::rules`",
         ),
-        (quote!(#[validate(lenient, lenient)]), "the input is already lenient"),
+        (
+            quote!(#[validate(rules = Self::rules)]),
+            "`rules` needs `anyone`, `authenticated`, or `authorize(...)` to say who may submit the input",
+        ),
+        (
+            quote!(#[validate(anyone, rules = Self::rules, rules = Self::other)]),
+            "the input already declares a rules function",
+        ),
         (quote!(#[validate(required)]), "validation rules belong on input fields"),
         (quote!(#[validate(nested)]), "validation rules belong on input fields"),
         (quote!(#[validate(Slug)]), "validation rules belong on input fields"),
@@ -455,69 +420,67 @@ fn struct_level_misuse_names_the_struct_settings() {
 }
 
 #[test]
-fn a_lenient_input_needs_every_field_to_be_able_to_be_left_out() {
-    let accepted = expand(
+fn query_input_marks_fields_with_fallbacks_lenient_and_rejects_form_settings() {
+    let expanded = expand_query(
         syn::parse2(quote!(
-            #[validate(anyone, lenient)]
+            #[serde(rename_all = "camelCase")]
             struct Filters {
                 status: Option<Status>,
                 assignee: Sometimes<Option<i64>>,
                 #[serde(default)]
-                labels: Vec<i64>,
+                max_price: u32,
                 #[serde(skip)]
                 page_size: u32,
+                code: String,
             }
         ))
         .unwrap(),
     )
-    .is_ok();
-    assert!(accepted);
-
-    let defaulted = quote!(
-        #[validate(lenient)]
-        #[serde(default)]
-        struct Filters {
-            labels: Vec<i64>,
-        }
+    .unwrap()
+    .to_string();
+    assert!(
+        expanded.contains("Lenient :: Fields (& [\"status\" , \"assignee\" , \"maxPrice\"])"),
+        "{expanded}"
     );
-    assert!(expand(syn::parse2(defaulted).unwrap()).is_ok());
 
-    let error = expand(
+    let all = expand_query(
         syn::parse2(quote!(
-            #[validate(lenient)]
+            #[serde(default)]
             struct Filters {
                 labels: Vec<i64>,
             }
         ))
         .unwrap(),
     )
-    .err()
-    .map(|error| error.to_string());
-    assert_eq!(
-        error.as_deref(),
-        Some(
-            "a lenient input leaves out a field that fails, so `labels` must be an `Option` or a `Sometimes`, or \
-             have `#[serde(default)]`"
-        )
-    );
+    .unwrap()
+    .to_string();
+    assert!(all.contains("Lenient :: All"), "{all}");
+
+    for attr in [quote!(#[validate(anyone)]), quote!(#[validate(form = "search")])] {
+        let error = expand_query(syn::parse2(quote!(#attr struct Filters { q: Option<String> })).unwrap())
+            .err()
+            .map(|error| error.to_string());
+        assert_eq!(
+            error.as_deref(),
+            Some("query structs don't use form authorization or form names"),
+            "{attr}"
+        );
+    }
 }
 
 #[test]
-fn date_formats_are_checked_at_compile_time_and_date_references_reject_wildcards() {
+fn date_formats_are_checked_at_compile_time_and_date_references_use_field_paths() {
     assert!(
         expand(syn::parse_quote!(
             struct Input {
                 #[validate(timezone)]
                 zone: String,
                 starts_at: String,
-                #[validate(date_equals("starts_at"))]
+                #[validate(date_equals(starts_at))]
                 ends_at: String,
-                #[validate(
-                    date_format("%d/%m/%Y", "%Y-%m-%dT%H:%M", "%H:%M",),
-                    messages(date_format = "Use :format.")
-                )]
+                #[validate(date_format("%d/%m/%Y", "%Y-%m-%dT%H:%M", "%H:%M",).message("Use :format."))]
                 text: String,
-                #[validate(each(timezone, date_equals("ends_at"), date_format("%F")))]
+                #[validate(each(timezone, date_equals(ends_at), date_format("%F")))]
                 values: Vec<String>,
             }
         ))
@@ -549,9 +512,8 @@ fn collection_shape_rules_use_literal_keys_and_validate_declarations() {
                 #[validate(list, each(required))]
                 tags: Vec<String>,
                 #[validate(
-                    allowed_keys("theme", "a.b", "*", "", "x,y"),
-                    required_keys("theme"),
-                    messages(allowed_keys = "Unexpected :unexpected.", required_keys = "Missing keys.")
+                    allowed_keys("theme", "a.b", "*", "", "x,y").message("Unexpected :unexpected."),
+                    required_keys("theme").message("Missing keys."),
                 )]
                 preferences: std::collections::BTreeMap<String, String>,
                 #[validate(each(list, required_keys("0")))]
@@ -581,11 +543,11 @@ fn collection_membership_accepts_typed_values_and_rejects_empty_declarations() {
     assert!(
         expand(syn::parse_quote!(
             struct Input {
-                #[validate(contains("editor", "reviewer"), doesnt_contain("admin"))]
+                #[validate(contains(["editor", "reviewer"]), doesnt_contain(["admin"]))]
                 roles: Vec<String>,
-                #[validate(contains(1, -2, 1.0, true, serde_json::Value::Null,))]
+                #[validate(contains([1, -2, 1.0, true, serde_json::Value::Null,]))]
                 values: Vec<serde_json::Value>,
-                #[validate(each(contains("a"), messages(contains = "Missing a.")))]
+                #[validate(each(contains(["a"]).message("Missing a.")))]
                 groups: Vec<serde_json::Value>,
                 #[validate(contains::Custom)]
                 name: String,
@@ -599,7 +561,10 @@ fn collection_membership_accepts_typed_values_and_rejects_empty_declarations() {
         quote!(#[validate(contains)]),
         quote!(#[validate(doesnt_contain = "admin")]),
         quote!(#[validate(each(contains()))]),
-        quote!(#[validate(contains("a"), contains("b"))]),
+        quote!(#[validate(contains(["a"]), contains(["b"]))]),
+        quote!(#[validate(contains([]))]),
+        quote!(#[validate(not_one_of([]))]),
+        quote!(#[validate(doesnt_contain(["a"], ["b"]))]),
     ] {
         assert!(expand(syn::parse2(quote!(struct Input { #attribute value: Vec<String> })).unwrap()).is_err());
     }
@@ -611,11 +576,11 @@ fn patterns_are_checked_at_compile_time() {
         expand(
             syn::parse2(quote!(
                 struct Input {
-                    #[validate(uuid = 7)]
+                    #[validate(uuid(7))]
                     id: uuid::Uuid,
-                    #[validate(regex = r"\A[A-Z]+\z", not_regex = "ADMIN", messages(regex = "Bad code."))]
+                    #[validate(regex(r"\A[A-Z]+\z").message("Bad code."), not_regex("ADMIN"))]
                     code: String,
-                    #[validate(each(uuid = 0, regex = "a|b", messages(not_regex = "Bad entry.")))]
+                    #[validate(each(uuid(0), regex("a|b"), not_regex("x").message("Bad entry.")))]
                     ids: Vec<String>,
                 }
             ))
@@ -624,15 +589,15 @@ fn patterns_are_checked_at_compile_time() {
         .is_ok()
     );
     for attribute in [
-        quote!(#[validate(uuid = 9)]),
-        quote!(#[validate(uuid = -1)]),
-        quote!(#[validate(uuid = "7")]),
+        quote!(#[validate(uuid(9))]),
+        quote!(#[validate(uuid(-1))]),
+        quote!(#[validate(uuid("7"))]),
         quote!(#[validate(regex)]),
-        quote!(#[validate(regex = "[")]),
-        quote!(#[validate(not_regex = "(?=admin)")]),
-        quote!(#[validate(regex = r"(a)\1")]),
-        quote!(#[validate(regex = PATTERN)]),
-        quote!(#[validate(each(regex = "["))]),
+        quote!(#[validate(regex("["))]),
+        quote!(#[validate(not_regex("(?=admin)"))]),
+        quote!(#[validate(regex(r"(a)\1"))]),
+        quote!(#[validate(regex(PATTERN))]),
+        quote!(#[validate(each(regex("[")))]),
     ] {
         assert!(expand(syn::parse2(quote!(struct Input { #attribute value: String })).unwrap()).is_err());
     }
@@ -647,17 +612,17 @@ fn rejects_rules_it_cannot_apply_reliably() {
         ),
         (
             quote!(#[validate(present_with())] value: Option<String>),
-            "expected `present_with(\"other_field\", ...)`",
+            "expected `present_with(other_field, ...)`",
         ),
         (
             quote!(#[validate(missing_if("items.*.name", "x"))] value: Option<String>),
-            "use a concrete input path relative to the current object",
+            "name the field without quotes, as in `country` or `shipping.country`",
         ),
         (
-            quote!(#[validate(same("other", "another"))] value: Option<String>),
-            "expected `same(\"other_field\")`",
+            quote!(#[validate(same(other, another))] value: Option<String>),
+            "expected `same(other_field)`",
         ),
-        (quote!(#[validate(gt(1))] value: u32), "expected `gt(\"other_field\")`"),
+        (quote!(#[validate(gt(1))] value: u32), "expected `gt(other_field)`"),
         (
             quote!(#[validate(date("Y-m-d"))] value: String),
             "`date` takes no arguments",
@@ -683,44 +648,36 @@ fn rejects_rules_it_cannot_apply_reliably() {
             "expected `decimal(2)` or `decimal(2, 4)`",
         ),
         (
-            quote!(#[validate(multiple_of = "0.01")] value: String),
+            quote!(#[validate(multiple_of("0.01"))] value: String),
             "expected a finite numeric literal",
         ),
         (
             quote!(#[validate(after(""))] value: String),
-            "use a concrete input path relative to the current object",
-        ),
-        (
-            quote!(#[validate(after_or_equal("entries.*.starts_on"))] value: String),
-            "use a concrete input path relative to the current object",
+            "name the field without quotes, as in `country` or `shipping.country`",
         ),
         (
             quote!(#[validate(before(2024))] value: String),
-            "expected `before(\"other_field\")`",
+            "expected `before(other_field)`",
         ),
         (
-            quote!(#[validate(before_or_equal("first", "second"))] value: String),
-            "expected `before_or_equal(\"other_field\")`",
+            quote!(#[validate(before_or_equal(first, second))] value: String),
+            "expected `before_or_equal(other_field)`",
+        ),
+        (quote!(#[validate(lt())] value: u32), "expected `lt(other_field)`"),
+        (
+            quote!(#[validate(lte(first, second))] value: u32),
+            "expected `lte(other_field)`",
         ),
         (
-            quote!(#[validate(gte("items.*.minimum"))] value: u32),
-            "use a concrete input path relative to the current object",
-        ),
-        (quote!(#[validate(lt())] value: u32), "expected `lt(\"other_field\")`"),
-        (
-            quote!(#[validate(lte("first", "second"))] value: u32),
-            "expected `lte(\"other_field\")`",
-        ),
-        (
-            quote!(#[validate(min_value = "1")] value: u32),
+            quote!(#[validate(min_value("1"))] value: u32),
             "expected a finite numeric literal",
         ),
         (
-            quote!(#[validate(max_value = true)] value: u32),
+            quote!(#[validate(max_value(true))] value: u32),
             "expected a finite numeric literal",
         ),
         (
-            quote!(#[validate(min_value = 1e400)] value: f64),
+            quote!(#[validate(min_value(1e400))] value: f64),
             "expected a finite numeric literal",
         ),
         (quote!(#[validate(between(1))] value: u32), "expected `between(1, 10)`"),
@@ -758,23 +715,19 @@ fn rejects_rules_it_cannot_apply_reliably() {
         ),
         (
             quote!(#[validate(one_of())] value: String),
-            "expected `one_of(\"value\", ...)`",
+            "expected `one_of([value, ...])`",
         ),
         (
             quote!(#[validate(digits_between(4, 2))] value: String),
             "expected inclusive digit bounds with min <= max",
         ),
         (
-            quote!(#[validate(min_length = -1)] value: String),
-            "expected `min_length = 10`",
+            quote!(#[validate(min_length(-1))] value: String),
+            "expected `min_length(10)`",
         ),
         (
-            quote!(#[validate(present_if("other", "a", "b"))] value: Option<String>),
-            "expected `present_if(\"other_field\", value)`",
-        ),
-        (
-            quote!(#[validate(messages(one_of = "a", one_of = "b"))] value: String),
-            "duplicate validation message",
+            quote!(#[validate(present_if(other, "a", "b"))] value: Option<String>),
+            "expected `present_if(other_field, value)`",
         ),
         (
             quote!(#[validate(bail, bail)] name: String),
@@ -785,40 +738,40 @@ fn rejects_rules_it_cannot_apply_reliably() {
             "duplicate validation rule",
         ),
         (
-            quote!(#[validate(messages(bail = "No."))] name: String),
-            "unknown validation message `bail`",
-        ),
-        (
             quote!(#[validate(label = "a", label = "b")] name: String),
             "duplicate validation label",
         ),
         (
-            quote!(#[validate(messages(required = "a", required = "b"))] name: String),
-            "duplicate validation message",
-        ),
-        (
-            quote!(#[validate(messages(unknown = "a"))] name: String),
-            "unknown validation message `unknown`",
-        ),
-        (
-            quote!(#[validate(messages(required = 3))] name: String),
-            "expected `required = \"...\"`",
+            quote!(#[validate(invalid = "a", invalid = "b")] name: String),
+            "duplicate `invalid` message",
         ),
         (
             quote!(#[validate(label = "a")] #[validate(label = "b")] name: String),
             "duplicate validation label",
         ),
         (
-            quote!(#[validate(messages(required = "a"))] #[validate(messages(required = "b"))] name: String),
-            "duplicate validation message",
+            quote!(#[validate(invalid = "a")] #[validate(invalid = "b")] name: String),
+            "duplicate `invalid` message",
         ),
         (
-            quote!(#[validate(each(messages(typo = "a")))] tags: Vec<String>),
-            "unknown validation message `typo`",
+            quote!(#[validate(each(label = "a"))] tags: Vec<String>),
+            "chain `.label(\"...\")` onto `each(...)`, as in `each(...).label(\"...\")`",
         ),
         (
-            quote!(#[validate(each(label = "a", label = "b"))] tags: Vec<String>),
+            quote!(#[validate(each(invalid = "a"))] tags: Vec<String>),
+            "chain `.invalid(\"...\")` onto `each(...)`, as in `each(...).invalid(\"...\")`",
+        ),
+        (
+            quote!(#[validate(each(required).label("a").label("b"))] tags: Vec<String>),
             "duplicate validation label",
+        ),
+        (
+            quote!(#[validate(each(required).invalid("a").invalid("b"))] tags: Vec<String>),
+            "duplicate `invalid` message",
+        ),
+        (
+            quote!(#[validate(each(required).message("a"))] tags: Vec<String>),
+            "expected `.label(\"...\")` or `.invalid(\"...\")`",
         ),
         (
             quote!(#[serde(skip)] #[validate(label = "a")] name: String),
@@ -833,10 +786,13 @@ fn rejects_rules_it_cannot_apply_reliably() {
             "duplicate validation rule",
         ),
         (
-            quote!(#[validate(max_length = -1)] name: String),
-            "expected `max_length = 10`",
+            quote!(#[validate(max_length(-1))] name: String),
+            "expected `max_length(10)`",
         ),
-        (quote!(#[validate(each)] value: String), "`each` requires a `Vec` field"),
+        (
+            quote!(#[validate(each)] value: String),
+            "`each` requires a `Vec` or map field",
+        ),
         (
             quote!(#[validate(each, each)] values: Vec<Item>),
             "a field takes one `nested`, `each`, or bare `#[validate]`",
@@ -882,24 +838,20 @@ fn rejects_rules_it_cannot_apply_reliably() {
             "use a validated item struct for nested `each` rules",
         ),
         (
-            quote!(#[validate(required_if("mode"))] value: Option<String>),
-            "expected `required_if(\"other_field\", value)`",
+            quote!(#[validate(required_if(mode))] value: Option<String>),
+            "expected `required_if(other_field, value)`",
         ),
         (
-            quote!(#[validate(required_if("mode", "a", "b"))] value: Option<String>),
-            "expected `required_if(\"other_field\", value)`",
+            quote!(#[validate(required_if(mode, "a", "b"))] value: Option<String>),
+            "expected `required_if(other_field, value)`",
         ),
         (
             quote!(#[validate(required_with())] value: Option<String>),
-            "expected `required_with(\"other_field\", ...)`",
+            "expected `required_with(other_field, ...)`",
         ),
         (
-            quote!(#[validate(required_with("items.*.name"))] value: Option<String>),
-            "use a concrete input path relative to the current object",
-        ),
-        (
-            quote!(#[validate(min_items = -1)] values: Vec<String>),
-            "expected `min_items = 10`",
+            quote!(#[validate(min_items(-1))] values: Vec<String>),
+            "expected `min_items(10)`",
         ),
         (
             quote!(#[validate(distinct, distinct)] values: Vec<String>),
@@ -911,11 +863,11 @@ fn rejects_rules_it_cannot_apply_reliably() {
         ),
         (
             quote!(#[serde(flatten)] fields: Fields),
-            "`Validate` can't infer input rules for this serde transformation; implement `Validate` manually",
+            "`Validate` doesn't support this serde attribute; declare the fields directly, or give the field its own type that derives `Newtype`",
         ),
         (
             quote!(#[serde(deserialize_with = "custom")] name: String),
-            "`Validate` can't infer input rules for this serde transformation; implement `Validate` manually",
+            "`Validate` doesn't support this serde attribute; declare the fields directly, or give the field its own type that derives `Newtype`",
         ),
         (
             quote!(#[serde(skip)] #[validate(required)] name: String),
@@ -948,12 +900,94 @@ fn rejects_rules_it_cannot_apply_reliably() {
 }
 
 #[test]
+fn transform_attributes_expand_and_reject_invalid_usage() {
+    let expanded = expand(syn::parse_quote!(
+        struct Register {
+            #[transform(lowercase)]
+            #[validate(required, email, confirmed)]
+            email: String,
+            #[transform(uppercase)]
+            country: Option<String>,
+            name: String,
+        }
+    ))
+    .unwrap()
+    .to_string();
+
+    assert!(expanded.contains("fn transform (& mut self)"), "{expanded}");
+    assert!(
+        expanded.contains("TransformText :: transform_text (& mut self . email"),
+        "{expanded}"
+    );
+    assert!(expanded.contains("TextTransform :: Lowercase"), "{expanded}");
+    assert!(
+        expanded.contains("TransformText :: transform_text (& mut self . country"),
+        "{expanded}"
+    );
+    assert!(expanded.contains("TextTransform :: Uppercase"), "{expanded}");
+    assert!(
+        expanded.contains("Project :: transform (& mut self . name)"),
+        "{expanded}"
+    );
+    assert!(expanded.contains("project_confirm_transformed"), "{expanded}");
+
+    let struct_level = expand(syn::parse_quote!(
+        #[transform(lowercase)]
+        struct Bad {
+            email: String,
+        }
+    ))
+    .unwrap_err()
+    .to_string();
+    assert_eq!(
+        struct_level,
+        "`#[transform(..)]` goes on individual fields, not the struct"
+    );
+
+    for (field, expected) in [
+        (
+            quote!(#[transform] email: String),
+            "use `#[transform(lowercase)]` or `#[transform(uppercase)]`",
+        ),
+        (
+            quote!(#[transform = "lowercase"] email: String),
+            "use `#[transform(lowercase)]` or `#[transform(uppercase)]`",
+        ),
+        (
+            quote!(#[transform()] email: String),
+            "use `#[transform(lowercase)]` or `#[transform(uppercase)]`",
+        ),
+        (
+            quote!(#[transform(lowercase, uppercase)] email: String),
+            "use either `#[transform(lowercase)]` or `#[transform(uppercase)]`, not multiple transforms",
+        ),
+        (
+            quote!(#[transform(trim)] email: String),
+            "unknown transform `trim`; use `lowercase` or `uppercase`",
+        ),
+        (
+            quote!(#[transform(lowercase)] #[transform(uppercase)] email: String),
+            "duplicate `#[transform(..)]` attribute; choose either `lowercase` or `uppercase`",
+        ),
+        (
+            quote!(#[serde(skip)] #[transform(lowercase)] email: String),
+            "a skipped input field cannot have a transform",
+        ),
+    ] {
+        let error = expand(syn::parse2(quote!(struct Input { #field })).unwrap())
+            .unwrap_err()
+            .to_string();
+        assert_eq!(error, expected, "{field}");
+    }
+}
+
+#[test]
 fn references_name_rust_fields_and_reject_unknown_ones() {
     let error = expand(syn::parse_quote!(
         #[serde(rename_all = "camelCase")]
         struct Input {
             shipping_country: String,
-            #[validate(required_if("shippingCountry", "US"))]
+            #[validate(required_if(shippingCountry, "US"))]
             phone_number: Option<String>,
         }
     ))

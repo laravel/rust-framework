@@ -305,6 +305,61 @@ async fn read_through_attributes_do_not_promote_but_stream_reads_finish_promotio
 }
 
 #[laravel::test(app = crate::storage::application)]
+async fn local_disks_give_file_system_paths_and_buckets_give_none(_app: laravel::Application) {
+    use laravel::config::filesystems::LaravelCloudDisk;
+    let (root, manager) = fixture();
+    let primary = manager.disk("primary").unwrap();
+    primary.put("reports/monthly.csv", "name,total").await.unwrap();
+
+    let path = primary.path("reports/monthly.csv").unwrap().unwrap();
+    assert_eq!(path, root.path().join("primary/reports/monthly.csv"));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "name,total");
+    let expected_root = root.path().join("primary");
+    assert_eq!(
+        primary.path("").unwrap().unwrap().as_os_str(),
+        expected_root.as_os_str()
+    );
+    assert_eq!(
+        primary.path(".").unwrap().unwrap().as_os_str(),
+        expected_root.as_os_str()
+    );
+    assert_eq!(
+        primary.path("./reports//missing.csv").unwrap().unwrap(),
+        root.path().join("primary/reports/missing.csv")
+    );
+    assert_eq!(
+        manager.disk("through").unwrap().path("reports/monthly.csv").unwrap(),
+        Some(path)
+    );
+    for invalid in ["../secrets.txt", "/etc/passwd", "reports\\monthly.csv"] {
+        assert!(primary.path(invalid).unwrap_err().is::<InvalidPath>(), "{invalid}");
+    }
+
+    let bucket = manager
+        .build(LaravelCloudDisk::new(
+            "fls-private",
+            "http://127.0.0.1:1",
+            "key",
+            "secret",
+        ))
+        .unwrap();
+    assert_eq!(bucket.path("reports/monthly.csv").unwrap(), None);
+
+    #[cfg(feature = "s3")]
+    {
+        let s3 = manager
+            .build(laravel::config::filesystems::S3Disk::new("reports", "us-east-1"))
+            .unwrap();
+        assert_eq!(s3.path("reports/monthly.csv").unwrap(), None);
+    }
+
+    laravel::storage::fake("local").unwrap();
+    laravel::storage::put("avatar.png", "png").await.unwrap();
+    let avatar = laravel::storage::path("avatar.png").unwrap().unwrap();
+    assert_eq!(std::fs::read_to_string(avatar).unwrap(), "png");
+}
+
+#[laravel::test(app = crate::storage::application)]
 async fn read_through_can_disable_promotion_and_nest(_app: laravel::Application) {
     let (root, manager) = fixture();
     let fallback = manager.disk("fallback").unwrap();
@@ -356,10 +411,10 @@ async fn optional_promotion_failures_are_reported() {
     let reported = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let app = laravel::Application::configure()
         .replace_env(laravel::config::Env::default())
-        .with_exceptions({
+        .with_errors({
             let reported = reported.clone();
-            move |exceptions, _| {
-                exceptions.report_all(move |error| reported.lock().unwrap().push(error.to_string()));
+            move |errors, _| {
+                errors.report_all(move |error| reported.lock().unwrap().push(error.to_string()));
             }
         })
         .create();
@@ -590,6 +645,36 @@ async fn s3_lookup_and_presigning_are_offline_and_acl_free(_app: laravel::Applic
     assert!(signed.url.contains("X-Amz-Signature="));
     assert!(!signed.headers.contains_key("x-amz-acl"));
     assert!(!signed.url.contains("x-amz-acl"));
+    assert_bucket_signing(&disk).await;
+}
+
+async fn assert_bucket_signing(disk: &Disk) {
+    let ttl = std::time::Duration::from_secs(60);
+    let upload = disk
+        .temporary_upload_url_with_type("report", ttl, "application/pdf")
+        .await
+        .unwrap();
+    assert_eq!(upload.headers["content-type"], "application/pdf");
+    let url = url::Url::parse(&upload.url).unwrap();
+    let query = url.query_pairs().collect::<std::collections::BTreeMap<_, _>>();
+    assert_eq!(query["X-Amz-SignedHeaders"], "content-type;host");
+
+    let preview = disk
+        .response("report")
+        .unwrap()
+        .name("Q1 & Q2.pdf")
+        .content_type("application/pdf")
+        .temporary_url(ttl)
+        .await
+        .unwrap();
+    let url = url::Url::parse(&preview).unwrap();
+    let query = url.query_pairs().collect::<std::collections::BTreeMap<_, _>>();
+    assert_eq!(
+        query["response-content-disposition"],
+        "inline; filename=\"Q1 & Q2.pdf\""
+    );
+    assert_eq!(query["response-content-type"], "application/pdf");
+    assert_eq!(query["X-Amz-SignedHeaders"], "host");
 }
 
 #[laravel::test(app = crate::storage::application)]
@@ -625,6 +710,7 @@ async fn laravel_cloud_disks_presign_offline_and_only_public_buckets_have_urls(_
         .await
         .unwrap();
     assert_ne!(download, upload.url);
+    assert_bucket_signing(&private).await;
     let too_long = private
         .temporary_url("folder/a b.txt", std::time::Duration::from_secs(8 * 24 * 60 * 60))
         .await
@@ -930,6 +1016,41 @@ mod bucket_protocol {
                 .await;
             full.assert_ok();
             assert_eq!(full.text(), "payload");
+
+            server.recording.lock().unwrap().requests.clear();
+            let head = app.request(Method::HEAD, "/file").await;
+            head.assert_ok().assert_header("content-length", "7");
+            assert_eq!(head.text(), "");
+            let requests = server.recording.lock().unwrap();
+            assert_eq!(requests.requests.len(), 1, "{:?}", requests.requests);
+            assert_eq!(requests.requests[0].0, Method::HEAD);
+        }
+    }
+
+    #[laravel::test(app = crate::storage::application)]
+    async fn read_through_primary_hits_use_a_single_request(_app: laravel::Application) {
+        for &driver in DRIVERS {
+            let root = tempfile::tempdir().unwrap();
+            let server = Server::start().await;
+            let mut config = Filesystems::default();
+            config.add_disk("primary", driver.config(&server.url, "primary"));
+            config.add_disk("fallback", LocalDisk::new("fallback"));
+            config.add_disk("through", ReadThroughDisk::new("primary", "fallback"));
+            let manager = StorageManager::new(&config, root.path());
+            let through = manager.disk("through").unwrap();
+
+            assert_eq!(through.metadata("file").await.unwrap().size, 7);
+            {
+                let mut recording = server.recording.lock().unwrap();
+                assert_eq!(recording.requests.len(), 1, "{:?}", recording.requests);
+                assert_eq!(recording.requests[0].0, Method::HEAD);
+                recording.requests.clear();
+            }
+
+            assert_eq!(through.get("file").await.unwrap(), "payload");
+            let recording = server.recording.lock().unwrap();
+            assert_eq!(recording.requests.len(), 1, "{:?}", recording.requests);
+            assert_eq!(recording.requests[0].0, Method::GET);
         }
     }
 
@@ -1020,4 +1141,72 @@ mod bucket_protocol {
             );
         }
     }
+}
+
+#[laravel::test(app = crate::storage::application)]
+async fn errors_point_to_the_call_that_returned_them(_app: laravel::Application) {
+    let (_root, manager) = fixture();
+    let disk = manager.disk("primary").unwrap();
+    let through = manager.disk("through").unwrap();
+    disk.put("hello.txt", "hello").await.unwrap();
+    let at = |error: &laravel::Error| error.location().map(|location| (location.file(), location.line()));
+
+    let line = line!() + 1;
+    let error = disk.get("nope/missing.txt").await.unwrap_err();
+    assert!(error.is::<NotFound>());
+    assert_eq!(at(&error), Some((file!(), line)));
+
+    let line = line!() + 1;
+    let error = disk.get("../../.env").await.unwrap_err();
+    assert!(error.is::<InvalidPath>());
+    assert_eq!(at(&error), Some((file!(), line)));
+
+    let line = line!() + 1;
+    let error = through.get("nope/missing.txt").await.unwrap_err();
+    assert!(error.is::<NotFound>());
+    assert_eq!(at(&error), Some((file!(), line)));
+
+    let line = line!() + 1;
+    let error = disk.get_with_limit("hello.txt", 2).await.unwrap_err();
+    assert!(error.is::<TooLarge>());
+    assert_eq!(at(&error), Some((file!(), line)));
+
+    let line = line!() + 1;
+    let error = disk.json::<serde_json::Value>("hello.txt").await.unwrap_err();
+    assert_eq!(at(&error), Some((file!(), line)));
+
+    let line = line!() + 1;
+    let error = disk.size("missing.txt").await.unwrap_err();
+    assert_eq!(at(&error), Some((file!(), line)));
+
+    let line = line!() + 1;
+    let error = disk.copy("missing.txt", "copy.txt").await.unwrap_err();
+    assert_eq!(at(&error), Some((file!(), line)));
+
+    let line = line!() + 1;
+    let error = disk.put("/absolute", "no").await.unwrap_err();
+    assert_eq!(at(&error), Some((file!(), line)));
+
+    let line = line!() + 1;
+    let error = disk.download("../outside").unwrap_err();
+    assert_eq!(at(&error), Some((file!(), line)));
+
+    let line = line!() + 1;
+    let error = disk.path("../outside").unwrap_err();
+    assert!(error.is::<InvalidPath>());
+    assert_eq!(at(&error), Some((file!(), line)));
+
+    let line = line!() + 1;
+    let error = laravel::storage::path("../outside").unwrap_err();
+    assert!(error.is::<InvalidPath>());
+    assert_eq!(at(&error), Some((file!(), line)));
+
+    let line = line!() + 1;
+    let error = manager.disk("unknown").unwrap_err();
+    assert_eq!(at(&error), Some((file!(), line)));
+
+    let line = line!() + 1;
+    let error = laravel::storage::get("nope/missing.txt").await.unwrap_err();
+    assert!(error.is::<NotFound>());
+    assert_eq!(at(&error), Some((file!(), line)));
 }

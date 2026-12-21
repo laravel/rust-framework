@@ -96,10 +96,16 @@ impl Seeders {
         }
         Ok(())
     }
+}
 
+/// Framework-only operations on [`Seeders`], unexported by `laravel`.
+pub trait SeedersInternals {
     /// The seeder named `name`, or the default seeder without one.
-    #[doc(hidden)]
-    pub fn find(&self, name: Option<&str>) -> Result<&'static __Seeder> {
+    fn find(&self, name: Option<&str>) -> Result<&'static __Seeder>;
+}
+
+impl SeedersInternals for Seeders {
+    fn find(&self, name: Option<&str>) -> Result<&'static __Seeder> {
         let found = match name {
             Some(name) => self.seeders.get(name),
             None => self.seeders.values().find(|seeder| seeder.default),
@@ -135,6 +141,7 @@ pub struct Finished {
     pub name: &'static str,
     pub duration: Duration,
     pub failed: bool,
+    pub error: Option<String>,
 }
 
 /// Run a seeder's body once per run. Outside a run, such as when
@@ -155,16 +162,20 @@ pub async fn __seed(name: &'static str, body: impl Future<Output = Result<()>>) 
 
     let started = Instant::now();
     let result = body.await;
+    let first_failure = result.is_err() && !run.failed.swap(true, Ordering::Relaxed);
     if let Some(finished) = &run.finished {
         let _ = finished.send(Finished {
             name,
             duration: started.elapsed(),
             failed: result.is_err(),
+            error: first_failure
+                .then(|| result.as_ref().err().map(|error| format!("{error:#}")))
+                .flatten(),
         });
     }
-    result.map_err(|error| match run.failed.swap(true, Ordering::Relaxed) {
-        true => error,
-        false => error.context(format!("seeder `{name}` failed")),
+    result.map_err(|error| match first_failure {
+        false => error,
+        true => error.context(format!("seeder `{name}` failed")),
     })
 }
 

@@ -52,35 +52,50 @@ The `CACHE_STORE` environment variable selects the default store used by the fun
 
 | Store | Storage |
 | --- | --- |
-| `memory` | In each process's memory for the lifetime of the process. This is the default. |
+| `memory` | In each process's memory for the lifetime of the process. Laravel uses it when `CACHE_STORE` isn't set. |
 | `database` | In a shared [database](database.md) table configured for [the database store](#the-database-store). |
 | `redis` | In a shared [Redis](redis.md) server configured for [the Redis store](#the-redis-store). |
 | `failover` | In the `database` store, falling back to `memory` when [failing over](#failing-over). |
 | `discard` | Nowhere. Every read misses, effectively disabling caching. |
 
-The `memory` store works well when your application runs on a single server. Once you run multiple servers or processes that need to share cached data, switch to `database` or `redis`:
+New applications use the `database` store, so every process and server shares cached data:
 
 ```ini
 CACHE_STORE=database
 ```
 
-`CACHE_PREFIX` is prepended to every cache key so multiple applications sharing a store don't collide. It defaults to a prefix derived from your application's name, such as `my_app_cache_`.
+The `memory` store works well when your application runs on a single server and doesn't need its cache to survive a restart.
+
+`CACHE_PREFIX` is prepended to every cache key so multiple applications sharing a store don't collide. It defaults to a prefix derived from your application's name, like `my_app_cache_`.
 
 <a name="the-database-store"></a>
 ### The database store
 
-The `database` store keeps cached values in a `cache` table and [atomic locks](#atomic-locks) in a `cache_locks` table. New applications don't include these tables by default, so create both in a [migration](migrations.md) before switching to the `database` store:
+The `database` store keeps cached values in a `cache` table and [atomic locks](#atomic-locks) in a `cache_locks` table. New applications create both tables in their `create_cache_table` migration, which holds only the `cache::tables!` macro:
 
 ```rust
-// database/migrations/2026_01_01_000000_create_cache_table.rs
-use laravel::db::AnyTransaction;
+// database/migrations/0001_01_01_000001_create_cache_table.rs
+laravel::cache::tables!();
+```
 
-pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
+Run your migrations before using the `database` store:
+
+```shell
+laravel migrate
+```
+
+By default, the `database` store uses your default database connection. You may point it at another connection or table using `DB_CACHE_CONNECTION` and `DB_CACHE_TABLE`, and customize locks independently with `DB_CACHE_LOCK_CONNECTION` and `DB_CACHE_LOCK_TABLE`. If you rename a table, replace the macro with the migration it stands for and change the table names to match:
+
+```rust
+// database/migrations/0001_01_01_000001_create_cache_table.rs
+use laravel::db::Transaction;
+
+pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     tx.schema()
         .create("cache", |table| {
             table.string("key").primary();
             table.medium_text("value");
-            table.big_integer("expiration").index();
+            table.timestamp("expiration").index();
         })
         .await?;
 
@@ -88,13 +103,11 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
         .create("cache_locks", |table| {
             table.string("key").primary();
             table.string("owner");
-            table.big_integer("expiration").index();
+            table.timestamp("expiration").index();
         })
         .await
 }
 ```
-
-By default, the `database` store uses your default database connection. You may point it at another connection or table using `DB_CACHE_CONNECTION` and `DB_CACHE_TABLE`, and customize locks independently with `DB_CACHE_LOCK_CONNECTION` and `DB_CACHE_LOCK_TABLE`.
 
 Laravel automatically prunes expired rows roughly once an hour, so no scheduled task is required. To prune expired entries immediately, run `cache:prune` (passing an optional store name to target a specific store):
 
@@ -118,7 +131,7 @@ CACHE_STORE=redis
 Use `REDIS_CACHE_CONNECTION` and `REDIS_CACHE_LOCK_CONNECTION` if you want to route values or locks to different Redis connections. Redis expires keys automatically, so no pruning is needed.
 
 > [!WARNING]
-> Flushing the `redis` store deletes every key in that connection's Redis database, regardless of prefix. Keep the `cache` connection on its own Redis database, as the default configuration does. When values and locks share a database (such as on a [cluster](redis.md#clusters)), a cached value and a lock with the same name share the same Redis key, so give them distinct names.
+> Flushing the `redis` store deletes every key in that connection's Redis database, regardless of prefix. Keep the `cache` connection on its own Redis database, as the default configuration does. When values and locks share a database (for example, on a [cluster](redis.md#clusters)), a cached value and a lock with the same name share the same Redis key, so give them distinct names.
 
 <a name="failing-over"></a>
 ### Failing over
@@ -140,7 +153,7 @@ Laravel logs a warning whenever a store starts failing. Values are not copied be
 <a name="defining-your-own-stores"></a>
 ### Defining your own stores
 
-Most applications only need the built-in stores. When you need an additional store, such as a dedicated table for cached reports, create a `src/config/cache.rs` [configuration file](configuration.md#config-files) starting from `Cache::from_env` and add your store:
+Most applications only need the built-in stores. When you need an additional store, like a dedicated table for cached reports, create a `src/config/cache.rs` [configuration file](configuration.md#config-files) starting from `Cache::from_env` and add your store:
 
 ```rust
 // src/config/cache.rs
@@ -335,7 +348,7 @@ Each running process keeps a separate `memory` store, so `cache:clear` cannot cl
 <a name="memoizing-reads"></a>
 ### Memoizing reads
 
-When a single request reads the same cache key multiple times, such as a configuration value needed across several components, `cache::memo()` avoids redundant round trips to the store. It wraps the default store and keeps read results in memory for the remainder of the current request:
+When a single request reads the same cache key multiple times (for example, a configuration value needed across several components), `cache::memo()` avoids redundant round trips to the store. It wraps the default store and keeps read results in memory for the remainder of the current request:
 
 ```rust
 use laravel::cache;
@@ -346,12 +359,12 @@ let theme: Option<String> = cache.get("settings:theme").await?; // Reads the sto
 let theme: Option<String> = cache.get("settings:theme").await?; // Served from memory...
 ```
 
-To memoize another store, call `.memo()` on it, such as `cache::store("reports")?.memo()`. Writing or forgetting a key clears its memoized entry so the request always sees its own writes.
+To memoize another store, call `.memo()` on it: `cache::store("reports")?.memo()`. Writing or forgetting a key clears its memoized entry so the request always sees its own writes.
 
 <a name="atomic-locks"></a>
 ## Atomic locks
 
-Atomic locks allow you to coordinate distributed work so only one process executes a critical section at a time, such as generating an expensive report requested simultaneously by multiple users. Locks on the `database` and `redis` stores are shared across all processes and servers. Locks on the `memory` store only coordinate within a single process, and the `discard` store does not enforce locks.
+Atomic locks let you coordinate distributed work so only one process executes a critical section at a time, like generating an expensive report requested by several users at once. Locks on the `database` and `redis` stores are shared across all processes and servers. Locks on the `memory` store only coordinate within a single process, and the `discard` store does not enforce locks.
 
 <a name="managing-locks"></a>
 ### Managing locks
@@ -517,7 +530,7 @@ LOG_LEVEL=info,laravel::cache=debug
 <a name="custom-drivers"></a>
 ## Custom drivers
 
-To store cached values in a backend without a built-in driver, such as Memcached, implement the `laravel::cache::Store` trait. Your driver only needs to store and retrieve encoded strings by key; Laravel handles JSON serialization, key prefixes, durations, and logging for you:
+To store cached values in a backend without a built-in driver, like Memcached, implement the `laravel::cache::Store` trait. Your driver only needs to store and retrieve encoded strings by key; Laravel handles JSON serialization, key prefixes, durations, and logging for you:
 
 ```rust
 use std::time::Duration;
@@ -624,7 +637,7 @@ cache.add_store("memcached", StoreConfig::custom("memcached"));
 CACHE_STORE=memcached
 ```
 
-If multiple stores share one driver with different settings, such as two Memcached servers, attach per-store settings with `StoreConfig::custom("memcached").settings(..)` and read them inside your factory via `definition.settings::<T>()`.
+If multiple stores share one driver with different settings (for example, two Memcached servers), attach per-store settings with `StoreConfig::custom("memcached").settings(..)` and read them inside your factory via `definition.settings::<T>()`.
 
 <a name="testing"></a>
 ## Testing

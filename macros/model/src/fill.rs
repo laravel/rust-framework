@@ -4,12 +4,7 @@ use syn::spanned::Spanned;
 use syn::{Attribute, Data, DataStruct, DeriveInput, Field, Fields, Ident, LitStr, Path};
 
 pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
-    if !input.generics.params.is_empty() || input.generics.where_clause.is_some() {
-        return Err(syn::Error::new_spanned(
-            &input.generics,
-            "`Fill` requires a struct without generic parameters",
-        ));
-    }
+    crate::without_generics(&input.generics, "`Fill` requires a struct")?;
     let model = model(&input.attrs, &input.ident)?;
     let Data::Struct(DataStruct {
         fields: Fields::Named(fields),
@@ -45,8 +40,7 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
     }
     let name = &input.ident;
 
-    // The higher-ranked bounds hold off the check until a fill by reference, so a struct with a field
-    // that isn't `Clone` still fills by value...
+    // Higher-ranked bounds defer the check to by-ref fills so non-`Clone` fields fill by value...
     Ok(quote! {
         impl ::laravel::model::Fill<#model> for #name {
             fn __fill(self, __laravel_values: &mut <#model as ::laravel::model::FillTarget>::Values) {

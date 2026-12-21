@@ -131,7 +131,7 @@ use laravel::prelude::*;
 pub async fn github_callback(
     Authenticated(mut user): Authenticated<User>,
 ) -> laravel::Result<Redirect> {
-    let token = social::user(Provider::GitHub).await?.token;
+    let token = social::user(Provider::GITHUB).await?.token;
 
     let github_token = crypt::encrypt(token)?;
 

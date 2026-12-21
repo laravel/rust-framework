@@ -153,8 +153,8 @@ async fn callback_panics_are_reported_as_command_failures() {
         .with_commands(|commands, _| {
             commands.add::<Work>();
         })
-        .with_exceptions(move |exceptions, _| {
-            exceptions.report_all(move |_| {
+        .with_errors(move |errors, _| {
+            errors.report_all(move |_| {
                 counter.fetch_add(1, Ordering::Relaxed);
             });
         })
@@ -431,4 +431,77 @@ fn an_untrapped_scripted_signal_ahead_of_a_trapped_one_fails_instead_of_hanging(
         message.contains("the command doesn't trap the scripted signal Terminate, which is sent before Interrupt"),
         "{message}"
     );
+}
+
+#[derive(clap::Parser)]
+#[command(name = "shutdown-loop")]
+struct ShutdownLoop {
+    #[arg(long)]
+    wait: bool,
+}
+
+#[laravel::console::command]
+impl ShutdownLoop {
+    async fn handle(self, worker: Inject<Worker>, console: &mut Console) -> laravel::Result<u8> {
+        let shutdown = console.trap_shutdown()?;
+        if self.wait {
+            shutdown.wait().await;
+            assert!(shutdown.is_requested());
+            worker.cleaned.store(true, Ordering::Relaxed);
+            return Ok(130);
+        }
+
+        for _ in 0..5 {
+            if shutdown.is_requested() {
+                worker.cleaned.store(true, Ordering::Relaxed);
+                return Ok(130);
+            }
+            tokio::task::yield_now().await;
+            worker.completed.fetch_add(1, Ordering::Relaxed);
+        }
+
+        Ok(0)
+    }
+}
+
+fn shutdown_application() -> Application {
+    Application::configure()
+        .replace_env(Env::default())
+        .with_services(|services| {
+            services.instance(Worker::default());
+        })
+        .with_commands(|commands, _| {
+            commands.add::<ShutdownLoop>();
+        })
+        .create()
+}
+
+#[tokio::test]
+async fn trap_shutdown_reports_requested_on_interrupt_and_terminate() {
+    for signal in [Signal::Interrupt, Signal::Terminate] {
+        let app = shutdown_application();
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            app.command("shutdown-loop").sends_signal(signal),
+        )
+        .await
+        .unwrap()
+        .assert_exit_code(130);
+        let worker = app.resolve::<Worker>().await;
+        assert_eq!(worker.completed.load(Ordering::Relaxed), 1);
+        assert!(worker.cleaned.load(Ordering::Relaxed));
+    }
+}
+
+#[tokio::test]
+async fn trap_shutdown_wait_resolves_when_signal_arrives() {
+    let app = shutdown_application();
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        app.command("shutdown-loop --wait").sends_signal(Signal::Terminate),
+    )
+    .await
+    .unwrap()
+    .assert_exit_code(130);
+    assert!(app.resolve::<Worker>().await.cleaned.load(Ordering::Relaxed));
 }

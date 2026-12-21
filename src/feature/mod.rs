@@ -33,7 +33,7 @@
 //! [`HasFeatures`], and other scopes, such as teams, implement it. The free functions, such as
 //! [`active`], check application-wide features, and [`guest`] checks features for a visitor who
 //! isn't logged in.
-//! [`EnsureFeatureIsActive`] guards a route, and [`ShareFeatures`] shares a user's features
+//! [`RequireFeature`] guards a route, and [`ShareFeatures`] shares a user's features
 //! with templates. In tests, [`fake()`] and [`fake_using`] pin a feature's value.
 //!
 //! The store files a user's values under the type's name and the user's ID, as `User|42`, so
@@ -61,10 +61,24 @@ pub use laravel_feature::feature::{
 };
 #[doc(inline)]
 pub use laravel_feature::feature::{
-    AnyFlag, Drivers, EnsureFeatureIsActive, Everyone, Feature, FeatureStore, Features, Global, HasFeatures, ScopeKey,
-    ShareFeatures, StoredValues, Value, activate, activate_with, active, all, deactivate, defined, everyone, fake,
-    fake_using, find, flag, forget, guest, load, value,
+    AnyFlag, Drivers, Everyone, Feature, FeatureStore, Features, Global, HasFeatures, OptionalFeatures, RequireFeature,
+    ScopeKey, ShareFeatures, StoredValues, Value, activate, activate_with, active, all, deactivate, defined, everyone,
+    fake, fake_using, find, flag, forget, guest, load, value,
 };
+
+/// Define a migration's `migrate` function to create the `database` feature store's table.
+///
+/// Put the macro alone in a migration file, and it creates the `features` table. To change the
+/// table, replace the macro with the migration the
+/// [feature flags guide](https://github.com/laravel/rust-framework/blob/0.x/docs/feature-flags.md#the-features-table)
+/// shows, then edit it.
+///
+/// ```
+/// // database/migrations/0001_01_01_000000_create_features_table.rs
+/// laravel::feature::table!();
+/// ```
+#[cfg(feature = "database")]
+pub use laravel_rust_database_macros::feature_table as table;
 
 mod provider;
 

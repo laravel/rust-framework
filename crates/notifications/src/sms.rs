@@ -54,7 +54,7 @@ pub fn validate(config: &Config) -> Result<(), String> {
     Ok(())
 }
 
-/// Send the message through the named sender in an `sms.send` span...
+/// Send the message through the named sender in an `sms.send` span.
 async fn deliver(name: &str, sender: &SenderConfig, sms: &Sms) -> Result<SentSms> {
     let driver = match sender {
         SenderConfig::Telnyx(_) => "telnyx",
@@ -65,6 +65,9 @@ async fn deliver(name: &str, sender: &SenderConfig, sms: &Sms) -> Result<SentSms
         target: SMS_TARGET,
         "sms",
         otel.name = "sms.send",
+        sentry.name = "sms.send",
+        sentry.op = "sms.send",
+        otel.kind = "client",
         otel.status_code = tracing::field::Empty,
         sms.sender = name,
         sms.driver = driver,
@@ -82,23 +85,23 @@ async fn deliver(name: &str, sender: &SenderConfig, sms: &Sms) -> Result<SentSms
             if let Some(id) = sent.id() {
                 span.record("sms.provider.message_id", id);
             }
-            tracing::debug!(
-                target: SMS_TARGET,
-                sender = name,
-                id = sms.id(),
-                provider_id = sent.id(),
-                "SMS sent",
-            );
+            span.in_scope(|| {
+                tracing::debug!(
+                    target: SMS_TARGET,
+                    sender = name,
+                    id = sms.id(),
+                    provider_id = sent.id(),
+                    "SMS sent",
+                );
+            });
         }
-        Err(_) => {
-            span.record("otel.status_code", "error");
-        }
+        Err(error) => crate::foundation::telemetry::fail(&span, error),
     }
 
     sent
 }
 
-/// Write the message to the log instead of sending it, with its text only at `debug`...
+/// Write the message to the log instead of sending it, with its text only at `debug`.
 fn log(sms: &Sms) -> SentSms {
     tracing::info!(target: SMS_TARGET, id = sms.id(), from = sms.from(), to = %sms.to(), "SMS logged");
     tracing::debug!(target: SMS_TARGET, id = sms.id(), text = sms.text(), "SMS logged text");

@@ -1,5 +1,4 @@
-use std::io;
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::Arc;
 
 use laravel::Application;
 use laravel::config::Env;
@@ -8,85 +7,10 @@ use laravel::http::{Request, RequestId};
 use laravel::routing::Router;
 use laravel::testing::MakesHttpRequests;
 use serde_json::Value;
-use tracing::Dispatch;
-use tracing_subscriber::fmt::MakeWriter;
 
-use crate::support;
+use crate::support::{self, TempDir};
 
-use support::TempDir;
-
-#[derive(Clone, Default)]
-pub(crate) struct Lines(Arc<Mutex<Vec<u8>>>);
-
-impl Lines {
-    pub(crate) fn capture() -> (Self, tracing::subscriber::DefaultGuard) {
-        // With one live thread-local subscriber, tracing decides whether a log line is enabled on whichever thread...
-        // reaches it first, so a test thread without one caches the kernel's request line as disabled...
-        // A second subscriber, registered for the whole run, prevents that caching...
-        static REGISTERED: LazyLock<Dispatch> = LazyLock::new(|| {
-            let dispatch = Dispatch::new(tracing::subscriber::NoSubscriber::default());
-            drop(tracing::dispatcher::set_default(&dispatch));
-            dispatch
-        });
-        LazyLock::force(&REGISTERED);
-
-        let lines = Self::default();
-        let subscriber = tracing_subscriber::fmt()
-            .with_max_level(tracing::Level::TRACE)
-            .json()
-            .with_current_span(true)
-            .with_writer(lines.clone())
-            .finish();
-
-        (lines, tracing::subscriber::set_default(subscriber))
-    }
-
-    pub(crate) fn json(&self) -> Vec<Value> {
-        let bytes = self.0.lock().unwrap();
-        String::from_utf8_lossy(&bytes)
-            .lines()
-            .map(|line| serde_json::from_str(line).unwrap())
-            .collect()
-    }
-
-    pub(crate) fn find(&self, message: &str) -> Value {
-        self.json()
-            .into_iter()
-            .find(|line| {
-                line["fields"]["message"]
-                    .as_str()
-                    .is_some_and(|line| line.starts_with(message))
-            })
-            .unwrap_or_else(|| panic!("no line says `{message}`: {:#?}", self.json()))
-    }
-
-    /// The line of the first reported error.
-    pub(crate) fn report(&self) -> Value {
-        self.json()
-            .into_iter()
-            .find(|line| line["target"] == "laravel::exceptions")
-            .unwrap_or_else(|| panic!("no error was reported: {:#?}", self.json()))
-    }
-}
-
-impl io::Write for Lines {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
-impl<'a> MakeWriter<'a> for Lines {
-    type Writer = Self;
-
-    fn make_writer(&'a self) -> Self::Writer {
-        self.clone()
-    }
-}
+pub(crate) use support::Lines;
 
 fn app(env: Env) -> Application {
     Application::configure()
@@ -158,10 +82,191 @@ async fn log_lines_carry_the_requests_fields() {
 async fn every_request_is_logged_with_its_status() {
     let (lines, _guard) = Lines::capture();
 
-    app(Env::default()).get("/missing").await.assert_not_found();
+    app(Env::from_iter([("APP_ENV", "local")]))
+        .get("/missing")
+        .await
+        .assert_not_found();
 
     let line = lines.find("GET /missing 404");
+    assert_eq!(line["level"], "INFO");
     assert_eq!(line["fields"]["status"], 404);
+}
+
+#[tokio::test]
+async fn requests_are_logged_once_their_response_is_sent_or_the_client_leaves() {
+    use std::time::Duration;
+
+    use laravel::http::sse::EventStream;
+    use laravel::http::{Download, File, Streamed, header};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let (lines, _guard) = Lines::capture();
+    let large = "x".repeat(1024 * 1024);
+    let root = TempDir::with_files(
+        "logged-responses",
+        &[
+            ("public/robots.txt", "User-agent: *\n"),
+            ("public/empty.txt", ""),
+            ("public/large.txt", &large),
+            ("storage/app/export.csv", "id\n1\n"),
+        ],
+    );
+    let base = root.to_path_buf();
+    let app = Application::configure()
+        .replace_env(Env::from_iter([("APP_ENV", "local")]))
+        .with_config(move |config, _| config.app.base_path = base)
+        .with_routing(|routing, _| {
+            routing.routes(|route: &mut Router| {
+                route.get("/export", || async { File::download("storage/app/export.csv") });
+                route.get("/half", || async {
+                    (
+                        [(header::CONTENT_LENGTH, "100")],
+                        Streamed::channel(async |sender| {
+                            sender.send("first\n").await?;
+                            std::future::pending::<()>().await;
+                            Ok(())
+                        }),
+                    )
+                });
+                route.get("/report", || async {
+                    Streamed::channel(async |sender| {
+                        for part in ["one\n", "two\n", "three\n"] {
+                            sender.send(part).await?;
+                            laravel::task::sleep(Duration::from_millis(100)).await;
+                        }
+                        Ok(())
+                    })
+                });
+                route.get("/stream", || async {
+                    Streamed::channel(async |sender| {
+                        loop {
+                            sender.send("line\n").await?;
+                            laravel::task::sleep(Duration::from_millis(10)).await;
+                        }
+                    })
+                });
+                route.get("/events", || async {
+                    EventStream::new(laravel::stream::stream! {
+                        loop {
+                            yield "tick".to_owned();
+                            laravel::task::sleep(Duration::from_millis(10)).await;
+                        }
+                    })
+                });
+                route.get("/download", || async {
+                    Download::stream(
+                        "export.csv",
+                        laravel::stream::iter(std::iter::repeat(vec![b'x'; 64 * 1024])),
+                    )
+                });
+                route.get("/cached", || async {
+                    (laravel::http::StatusCode::NOT_MODIFIED, "unchanged")
+                });
+                route.get("/slow", || async {
+                    std::future::pending::<()>().await;
+                    ""
+                });
+            });
+        })
+        .create();
+    let address = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let server = tokio::spawn(app.serve(address));
+
+    let line = async |request: &str| {
+        let prefix = format!("{request} ");
+        for _ in 0..500 {
+            if let Some(line) = lines.json().into_iter().find(|line| {
+                line["fields"]["message"]
+                    .as_str()
+                    .is_some_and(|message| message.starts_with(&prefix))
+            }) {
+                return line;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("no line for {request}: {:#?}", lines.json());
+    };
+    // Read the response's first bytes, if any, and leave...
+    let leave = async |request: &str| {
+        let mut client = loop {
+            match tokio::net::TcpStream::connect(address).await {
+                Ok(client) => break client,
+                Err(_) => tokio::time::sleep(Duration::from_millis(10)).await,
+            }
+        };
+        let request = format!("{request} HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        client.write_all(request.as_bytes()).await.unwrap();
+        let mut buffer = [0; 1024];
+        let _ = tokio::time::timeout(Duration::from_millis(200), client.read(&mut buffer)).await;
+    };
+
+    let started = std::time::Instant::now();
+    let body = request_over_tcp(address, "GET /report").await;
+    assert_eq!(body, "one\ntwo\nthree\n");
+    let report = line("GET /report").await;
+    assert_eq!(report["fields"]["status"], 200);
+    let logged = report["fields"]["duration_ms"].as_f64().unwrap();
+    assert!(
+        (200.0..=started.elapsed().as_secs_f64() * 1000.0).contains(&logged),
+        "the line should time the whole stream: {report}"
+    );
+
+    for (request, status) in [
+        ("GET /cached", 304),
+        ("GET /robots.txt", 200),
+        ("GET /empty.txt", 200),
+        ("GET /large.txt", 200),
+        ("GET /export", 200),
+        ("HEAD /missing", 404),
+    ] {
+        request_over_tcp(address, request).await;
+        assert_eq!(line(request).await["fields"]["status"], status, "{request}");
+    }
+
+    for request in ["GET /stream", "GET /events", "GET /download", "GET /slow", "GET /half"] {
+        leave(request).await;
+        assert_eq!(line(request).await["fields"]["status"], 499, "{request}");
+    }
+    server.abort();
+}
+
+/// The body of the response to `request`, such as `GET /`, sent over HTTP/1.0, which ends the
+/// response by closing the connection.
+async fn request_over_tcp(address: std::net::SocketAddr, request: &str) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let mut client = loop {
+        match tokio::net::TcpStream::connect(address).await {
+            Ok(client) => break client,
+            Err(_) => tokio::time::sleep(std::time::Duration::from_millis(10)).await,
+        }
+    };
+    client
+        .write_all(format!("{request} HTTP/1.0\r\nHost: localhost\r\n\r\n").as_bytes())
+        .await
+        .unwrap();
+    let mut response = String::new();
+    client.read_to_string(&mut response).await.unwrap();
+    response.split_once("\r\n\r\n").unwrap().1.to_owned()
+}
+
+#[tokio::test]
+async fn requests_are_logged_quietly_outside_local_development() {
+    for environment in ["staging", "production"] {
+        let (lines, _guard) = Lines::capture();
+
+        app(Env::from_iter([("APP_ENV", environment)]))
+            .get("/missing")
+            .await
+            .assert_not_found();
+
+        let line = lines.find("GET /missing 404");
+        assert_eq!(line["level"], "DEBUG", "{environment}");
+        assert_eq!(line["fields"]["status"], 404, "{environment}");
+    }
 }
 
 #[tokio::test]
@@ -178,8 +283,12 @@ async fn panics_are_reported_with_where_they_happened() {
     let message = report["fields"]["message"].as_str().unwrap();
     assert!(message.starts_with("panic at tests/logging.rs:"), "{message}");
     assert!(message.ends_with(": the disk is full"), "{message}");
-    assert_eq!(report["fields"]["type"], "laravel::exceptions::panic::Panic");
-    assert!(report["fields"].get("location").is_none(), "not the kernel's: {report}");
+    assert_eq!(report["fields"]["type"], "laravel::errors::panic::Panic");
+    let location = report["fields"]["location"].as_str().unwrap();
+    assert!(
+        message.starts_with(&format!("panic at {location}: ")),
+        "where it panicked, not the kernel's: {report}"
+    );
 }
 
 #[tokio::test]
@@ -205,7 +314,10 @@ async fn the_logger_writes_to_every_channel_and_layer() {
     let writer = layer.clone();
 
     let app = Application::configure()
-        .replace_env(Env::from_iter([("APP_BASE_PATH", root.to_str().unwrap())]))
+        .replace_env(Env::from_iter([
+            ("APP_BASE_PATH", root.to_str().unwrap()),
+            ("WORKFLOW_STORE", "memory"),
+        ]))
         .with_config(|config, _| {
             config.logging.channels = vec![LogChannel::daily().level("warn"), LogChannel::stderr()];
         })
@@ -246,6 +358,9 @@ async fn the_logger_writes_to_every_channel_and_layer() {
         })
         .await;
     }
+    app.scope(async || ShipOrder.start().on_connection("sync").await)
+        .await
+        .unwrap();
     drop(guard);
 
     let file = daily_log(&root);
@@ -254,11 +369,44 @@ async fn the_logger_writes_to_every_channel_and_layer() {
 
     layer.find("an info line");
     layer.find("a warning");
-    for message in ["async task log", "blocking task log", "background task log"] {
+    for message in ["async task log", "blocking task log"] {
         assert_eq!(layer.find(message)["span"]["name"], "task_parent");
         let line = file.lines().find(|line| line.contains(message)).unwrap();
         assert!(line.contains("task_tenant"));
         assert!(line.contains("acme"));
+    }
+    let background = layer.find("background task log");
+    assert_eq!(background["span"]["name"], "background");
+    assert!(
+        background["spans"]
+            .as_array()
+            .is_some_and(|spans| spans.iter().any(|span| span["name"] == "task_parent")),
+        "{background}",
+    );
+    let bg_line = file.lines().find(|line| line.contains("background task log")).unwrap();
+    assert!(bg_line.contains("task_tenant"));
+    assert!(bg_line.contains("acme"));
+
+    let label = layer.find("label printed");
+    let step = &label["span"];
+    assert_eq!(step["workflow.name"], "orders.ship", "{label}");
+    assert_eq!(step["workflow.step"], "print label", "{label}");
+    assert_eq!(step["workflow.attempt"], 1, "{label}");
+    for short in ["run", "workflow", "step", "attempt"] {
+        assert!(
+            step.get(short).is_none(),
+            "the step's span doesn't repeat `{short}`: {label}"
+        );
+    }
+    let run = step["workflow.run"].as_str().expect("the run's ID");
+    let label_line = file.lines().find(|line| line.contains("label printed")).unwrap();
+    for field in [
+        format!("workflow.run={run}"),
+        "workflow.name=\"orders.ship\"".to_owned(),
+        "workflow.step=\"print label\"".to_owned(),
+        "workflow.attempt=1".to_owned(),
+    ] {
+        assert!(label_line.contains(&field), "text lines show `{field}`: {label_line}");
     }
 }
 
@@ -309,8 +457,21 @@ async fn commands_run_in_a_span_that_holds_their_lines_and_failures() {
     app.command("cache:clear missing-store").await.assert_exit_code(1);
 
     let spans = |line: &Value| line["spans"].clone();
-    let command = serde_json::json!([{ "name": "command", "command": "cache:clear", "otel.name": "cache:clear" }]);
-    assert_eq!(spans(&lines.find("Cache flushed")), command);
+    let command = serde_json::json!([{ "name": "command", "command": "cache:clear", "otel.name": "cache:clear", "sentry.name": "cache:clear", "sentry.op": "console.command" }]);
+    assert_eq!(
+        spans(&lines.find("Cache flushed")),
+        serde_json::json!([
+            { "name": "command", "command": "cache:clear", "otel.name": "cache:clear", "sentry.name": "cache:clear", "sentry.op": "console.command" },
+            {
+                "name": "cache",
+                "cache.store": "memory",
+                "otel.kind": "client",
+                "otel.name": "cache.flush",
+                "sentry.name": "cache.flush",
+                "sentry.op": "cache.flush",
+            },
+        ]),
+    );
     assert_eq!(spans(&lines.find("cache store `missing-store` isn't defined")), command);
 
     let finished: Vec<_> = lines
@@ -328,12 +489,26 @@ async fn commands_run_in_a_span_that_holds_their_lines_and_failures() {
             "name": "command",
             "command": "cache:clear",
             "otel.name": "cache:clear",
+            "sentry.name": "cache:clear",
+            "sentry.op": "console.command",
             "otel.status_code": "error",
             "process.exit.code": 1,
         }]),
         "the command span has its exit code once it's finished",
     );
     assert!(finished[0]["fields"]["duration_ms"].as_f64().is_some());
+}
+
+#[tokio::test]
+async fn request_spans_are_named_for_sentry_by_their_route() {
+    let (lines, _guard) = Lines::capture();
+
+    app(Env::default()).get("/users/42").await.assert_ok();
+
+    let request = &lines.find("looking up the user")["spans"][0];
+    assert_eq!(request["name"], "request", "{request}");
+    assert_eq!(request["sentry.name"], "GET /users/{user}", "{request}");
+    assert_eq!(request["sentry.op"], "http.server", "{request}");
 }
 
 #[test]
@@ -357,12 +532,20 @@ fn local_request_lines_are_concise_without_changing_other_logs() {
                 routing.routes(|route| {
                     route.get("/users/{user}", || async {
                         laravel::context::add("tenant", "acme");
-                        tracing::warn!(target: "laravel::request", status = 200, duration_ms = 0.5, "application request warning");
+                        tracing::warn!(
+                            target: "laravel::request",
+                            status = 200,
+                            duration_ms = 0.5,
+                            reason = %"the card was declined",
+                            "application request warning"
+                        );
                         "user"
                     });
                     route.options("/ready", || async { "ready" });
                     route.get("/redirect", || async { laravel::http::StatusCode::FOUND });
-                    route.get("/failure", || async { laravel::http::StatusCode::INTERNAL_SERVER_ERROR });
+                    route.get("/failure", || async {
+                        laravel::http::StatusCode::INTERNAL_SERVER_ERROR
+                    });
                 });
             })
             .create();
@@ -402,18 +585,24 @@ fn local_request_lines_are_concise_without_changing_other_logs() {
         assert!(output.status.success(), "{output:?}");
         let raw = String::from_utf8(output.stderr).unwrap();
         let stderr = console::strip_ansi_codes(&raw);
-        let request = stderr
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        let file = daily_log(&root);
+        let json: Vec<Value> = stdout
             .lines()
-            .find(|line| line.starts_with("GET") || line.contains("GET /users/7 200 "))
-            .unwrap();
-        let missing = stderr.lines().find(|line| line.contains("/missing")).unwrap();
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .collect();
         if environment == "local" {
-            assert!(request.starts_with("GET     /users/7  200  "), "{request}");
-            assert!(missing.starts_with("GET     /missing  404  "), "{missing}");
+            let request = stderr
+                .lines()
+                .find(|line| line.starts_with("GET     200  /users/7"))
+                .unwrap();
+            let missing = stderr.lines().find(|line| line.contains("/missing")).unwrap();
+            assert!(request.starts_with("GET     200  /users/7  "), "{request}");
+            assert!(missing.starts_with("GET     404  /missing  "), "{missing}");
             let options = stderr.lines().find(|line| line.starts_with("OPTIONS")).unwrap();
-            assert!(options.starts_with("OPTIONS /ready  200  "), "{options}");
+            assert!(options.starts_with("OPTIONS 200  /ready  "), "{options}");
             for line in [request, missing, options] {
-                assert_eq!(line.find('/'), Some(8), "{line}");
+                assert_eq!(line.find('/'), Some(13), "{line}");
                 assert!(!line.contains("laravel::request"), "{line}");
                 assert!(!line.contains("status="), "{line}");
                 assert!(!line.contains("duration_ms="), "{line}");
@@ -426,15 +615,36 @@ fn local_request_lines_are_concise_without_changing_other_logs() {
                 }
                 let request = raw
                     .lines()
-                    .find(|line| line.contains("/users/7  ") && line.starts_with('\x1b'))
+                    .find(|line| line.contains("  /users/7  ") && line.starts_with('\x1b'))
                     .unwrap();
                 assert!(request.contains("\x1b[38;5;243m"), "{request:?}");
                 assert!(request.ends_with("\x1b[0m"), "{request:?}");
             }
-        } else {
+
+            let request = json
+                .iter()
+                .find(|line| {
+                    line["message"]
+                        .as_str()
+                        .is_some_and(|message| message.starts_with("GET /users/7 200 "))
+                })
+                .unwrap();
+            assert_eq!(request["request"]["method"], "GET");
+            assert_eq!(request["request"]["path"], "/users/7");
+            assert_eq!(request["request"]["route"], "/users/{user}");
+            assert!(request["fields"]["duration_ms"].is_number());
+
+            let request = file.lines().find(|line| line.contains("GET /users/7 200 ")).unwrap();
             assert!(request.contains("laravel::request:"), "{request}");
             assert!(request.contains("status=200"), "{request}");
+            assert!(request.contains("duration_ms="), "{request}");
+        } else {
+            for output in [stderr.as_ref(), stdout.as_str(), file.as_str()] {
+                assert!(!output.contains("/users/7 200"), "{output}");
+                assert!(!output.contains("/missing"), "{output}");
+            }
         }
+
         let warning = stderr
             .lines()
             .find(|line| line.contains("application request warning"))
@@ -442,43 +652,23 @@ fn local_request_lines_are_concise_without_changing_other_logs() {
         assert!(warning.contains("WARN"), "{warning}");
         assert!(warning.contains("id="), "{warning}");
         assert!(warning.contains("tenant=\"acme\""), "{warning}");
+        // A displayed value with spaces is quoted, so each `key=value` pair parses back...
+        assert!(warning.contains("reason=\"the card was declined\""), "{warning}");
         if !ansi {
             assert!(!raw.contains('\x1b'));
         }
-
-        let stdout = String::from_utf8(output.stdout).unwrap();
-        let json: Vec<Value> = stdout
-            .lines()
-            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-            .collect();
-        let request = json
-            .iter()
-            .find(|line| {
-                line["message"]
-                    .as_str()
-                    .is_some_and(|message| message.starts_with("GET /users/7 200 "))
-            })
-            .unwrap();
-        assert_eq!(request["request"]["method"], "GET");
-        assert_eq!(request["request"]["path"], "/users/7");
-        assert_eq!(request["request"]["route"], "/users/{user}");
-        assert!(request["duration_ms"].is_number());
         let warning = json
             .iter()
             .find(|line| line["message"] == "application request warning")
             .unwrap();
         assert_eq!(warning["context"]["tenant"], "acme");
-
-        let file = daily_log(&root);
-        let request = file.lines().find(|line| line.contains("GET /users/7 200 ")).unwrap();
-        assert!(request.contains("laravel::request:"), "{request}");
-        assert!(request.contains("status=200"), "{request}");
-        assert!(request.contains("duration_ms="), "{request}");
+        assert_eq!(warning["fields"]["reason"], "the card was declined");
         let warning = file
             .lines()
             .find(|line| line.contains("application request warning"))
             .unwrap();
         assert!(warning.contains("tenant=\"acme\""), "{warning}");
+        assert!(warning.contains("reason=\"the card was declined\""), "{warning}");
         assert!(!file.contains('\x1b'));
     }
 }
@@ -573,8 +763,8 @@ fn command_errors_are_reported_without_duplicate_console_logs() {
                     config.logging.format = LogFormat::Json;
                 }
             })
-            .with_exceptions(move |exceptions, _| {
-                exceptions.report_all(move |_| {
+            .with_errors(move |errors, _| {
+                errors.report_all(move |_| {
                     count.fetch_add(1, Ordering::Relaxed);
                     tracing::warn!("reporter diagnostic");
                 });
@@ -592,15 +782,20 @@ fn command_errors_are_reported_without_duplicate_console_logs() {
                 assert_eq!(result.error_output(), "cache store `missing-store` isn't defined\n");
                 assert!(result.output().is_empty());
             }
-            app.scope(async || laravel::report(std::io::Error::other("separate reported failure")))
-                .await;
+            app.scope(async || {
+                laravel::report(
+                    laravel::Error::from(std::io::Error::other("the disk is full"))
+                        .context("separate reported failure"),
+                );
+            })
+            .await;
         });
         assert_eq!(reports.load(Ordering::Relaxed), 4);
         assert_eq!(
             layer
                 .json()
                 .iter()
-                .filter(|line| line["target"] == "laravel::exceptions")
+                .filter(|line| line["target"] == "laravel::errors")
                 .count(),
             4
         );
@@ -626,13 +821,41 @@ fn command_errors_are_reported_without_duplicate_console_logs() {
         assert!(result.status.success(), "{result:?}");
         for bytes in [&result.stdout, &result.stderr] {
             let output = String::from_utf8_lossy(bytes);
-            assert!(!output.contains("missing-store"), "{output}");
+            // A log collector reads JSON lines, so they keep the errors the console printed...
+            let logged = output
+                .lines()
+                .filter(|line| line.starts_with('{') && line.contains("missing-store"))
+                .count();
+            assert_eq!(logged, if json { 3 } else { 0 }, "{output}");
+            if !json {
+                assert!(!output.contains("missing-store"), "{output}");
+            }
             assert!(output.contains("reporter diagnostic"), "{output}");
             assert!(output.contains("separate reported failure"), "{output}");
         }
         let output = daily_log(&root);
         assert_eq!(output.matches("missing-store").count(), 3, "{output}");
-        assert!(output.contains("separate reported failure"), "{output}");
+        assert!(!output.contains("console_rendered"), "{output}");
+        // Only the reported error with a cause has causes, which JSON lines write as a list...
+        assert_eq!(output.matches("causes").count(), 1, "{output}");
+        if json {
+            let report: Value = output
+                .lines()
+                .map(|line| serde_json::from_str::<Value>(line).unwrap())
+                .find(|line| line["target"] == "laravel::errors" && line["error"]["causes"].is_array())
+                .unwrap_or_else(|| panic!("{output}"));
+            assert_eq!(
+                report["error"]["causes"],
+                serde_json::json!(["the disk is full"]),
+                "{report}"
+            );
+        } else {
+            let report = output
+                .lines()
+                .find(|line| line.contains("separate reported failure"))
+                .unwrap();
+            assert!(report.contains(r#"causes=["the disk is full"]"#), "{report}");
+        }
     }
 }
 
@@ -731,4 +954,142 @@ fn a_log_logger_installed_first_keeps_the_application_logs() {
     assert!(output.status.success(), "{output:?}");
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("a line after the `log` logger"), "{stderr}");
+}
+
+#[test]
+fn laravel_cloud_socket_sends_json_lines_for_requests_and_failed_commands() {
+    use std::io::{BufRead, BufReader};
+    use std::net::TcpListener;
+
+    use laravel::testing::MakesConsoleRequests;
+
+    if let Some(socket) = std::env::var_os("LARAVEL_TEST_CLOUD_SOCKET") {
+        let socket = socket.to_string_lossy().into_owned();
+        let app = Application::configure()
+            .replace_env(Env::from_iter([
+                ("LOG_CHANNEL", "laravel-cloud-socket"),
+                ("LOG_FORMAT", "text"),
+                ("LARAVEL_CLOUD_LOG_SOCKET", socket.as_str()),
+            ]))
+            .with_routing(|routing, _| {
+                routing.routes(|route: &mut Router| {
+                    route.post("/orders/{order}", || async {
+                        laravel::context::add("tenant", "acme");
+                        tracing::info!(order_id = 7, "charging order");
+                        Err::<&str, laravel::Error>(
+                            laravel::Error::from(std::io::Error::other("gateway timed out")).context("charge failed"),
+                        )
+                    });
+                });
+            })
+            .create();
+        let guard = app.init_logging().unwrap();
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            app.post("/orders/7")
+                .header("Cloud-Request-ID", "0197d1b0-7e5c-7a1f-9c43-2b6f0e8d4a11")
+                .await
+                .assert_internal_server_error();
+            app.command("cache:clear missing-store").await.assert_exit_code(1);
+        });
+        drop(guard);
+        return;
+    }
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let socket = format!("tcp://{}", listener.local_addr().unwrap());
+    let received = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        BufReader::new(stream)
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(&line.unwrap()).unwrap())
+            .collect::<Vec<_>>()
+    });
+
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "logging::laravel_cloud_socket_sends_json_lines_for_requests_and_failed_commands",
+            "--nocapture",
+        ])
+        .env("LARAVEL_TEST_CLOUD_SOCKET", &socket)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+
+    let lines = received.join().unwrap();
+
+    let info = lines
+        .iter()
+        .find(|line| line["message"] == "charging order")
+        .unwrap_or_else(|| panic!("missing info line: {lines:#?}"));
+    assert!(info["time"].as_str().is_some_and(|time| time.ends_with('Z')), "{info}");
+    assert_eq!(info["level"], "info");
+    assert_eq!(info["fields"], serde_json::json!({ "order_id": 7 }));
+    assert_eq!(info["context"], serde_json::json!({ "tenant": "acme" }));
+    assert_eq!(
+        info["request"]["cloud_request_id"],
+        "0197d1b0-7e5c-7a1f-9c43-2b6f0e8d4a11"
+    );
+    assert_eq!(info["request"]["method"], "POST");
+    assert_eq!(info["request"]["path"], "/orders/7");
+    assert_eq!(info["request"]["route"], "/orders/{order}");
+    assert!(info["request"]["id"].is_string(), "{info}");
+
+    let request_error = lines
+        .iter()
+        .find(|line| line["target"] == "laravel::errors" && line.get("request").is_some())
+        .unwrap_or_else(|| panic!("missing request error line: {lines:#?}"));
+    assert_eq!(request_error["level"], "error");
+    assert_eq!(request_error["message"], "charge failed: gateway timed out");
+    assert_eq!(request_error["error"]["type"], std::any::type_name::<std::io::Error>());
+    assert!(request_error["error"]["location"].is_string(), "{request_error}");
+    assert_eq!(
+        request_error["error"]["causes"],
+        serde_json::json!(["gateway timed out"])
+    );
+    assert_eq!(
+        request_error["request"]["cloud_request_id"],
+        "0197d1b0-7e5c-7a1f-9c43-2b6f0e8d4a11"
+    );
+    assert_eq!(request_error["context"], serde_json::json!({ "tenant": "acme" }));
+
+    let command_error = lines
+        .iter()
+        .find(|line| line["target"] == "laravel::errors" && line.get("command").is_some())
+        .unwrap_or_else(|| panic!("missing command error line: {lines:#?}"));
+    assert_eq!(command_error["level"], "error");
+    assert_eq!(command_error["message"], "cache store `missing-store` isn't defined");
+    assert_eq!(command_error["command"], serde_json::json!({ "name": "cache:clear" }));
+    assert!(command_error["error"]["type"].is_string(), "{command_error}");
+}
+
+#[derive(laravel::queue::Queueable)]
+struct ShipOrder;
+
+#[laravel::workflow::workflow(name = "orders.ship")]
+impl ShipOrder {
+    async fn handle(self, run: &laravel::workflow::Run) -> laravel::Result<()> {
+        run.step("print label", async {
+            tracing::warn!("label printed");
+            Ok(())
+        })
+        .await
+    }
+}
+
+#[tokio::test]
+async fn a_sent_mails_line_is_in_its_send_span() {
+    let (lines, _guard) = Lines::capture();
+    let app = app(Env::default());
+
+    app.scope(async || {
+        laravel::mail::to("taylor@laravel.com")
+            .send(laravel::mail::Message::new().subject("Receipt").text("Paid"))
+            .await
+    })
+    .await
+    .unwrap();
+
+    let sent = lines.find("Mail sent");
+    assert_eq!(sent["span"]["otel.name"], "mail.send", "{sent}");
 }

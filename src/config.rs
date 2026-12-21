@@ -31,6 +31,9 @@
 //! application refuses to start. The startup error lists every invalid variable at once. To learn
 //! more, check out the [configuration guide](https://github.com/laravel/rust-framework/blob/0.x/docs/configuration.md).
 
+#[cfg(feature = "ai")]
+#[doc(inline)]
+pub use laravel_ai::ai::config as ai;
 #[cfg(feature = "database")]
 #[doc(inline)]
 pub use laravel_core::config::database;
@@ -46,6 +49,9 @@ pub use laravel_core::config::{__Builtin, __Minutes, __Registration, __Seconds, 
 #[doc(inline)]
 pub use laravel_core::config::{
     Config, DriverSettings, Env, InvalidEnv, Section, UnknownValue, app, broadcasting, cache, cloud, config, cors,
-    features, filesystems, hashing, logging, mail, queue, redis, section, server, session, slack, sms, social,
+    features, filesystems, hashing, logging, mail, queue, redis, reverb, section, server, session, slack, sms, social,
     workflow,
 };
+#[cfg(feature = "search")]
+#[doc(inline)]
+pub use laravel_search::search::config as search;

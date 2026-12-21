@@ -38,10 +38,8 @@ pub(super) const LIMIT: u64 = 25 * 1024 * 1024;
 /// private as its disk.
 #[derive(Clone)]
 pub struct Attachment {
-    #[doc(hidden)]
-    pub source: Source,
-    #[doc(hidden)]
-    pub name: Option<String>,
+    source: Source,
+    name: Option<String>,
     content_type: Option<String>,
     content_id: Option<String>,
 }
@@ -61,8 +59,7 @@ struct Wire {
 
 /// Serializes an email's attachments for its queued delivery job, without making `Attachment`
 /// itself serializable.
-#[doc(hidden)]
-pub mod list {
+pub(super) mod list {
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
     use super::{Attachment, Wire};
@@ -85,7 +82,7 @@ pub mod list {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "from", rename_all = "snake_case")]
-pub enum Source {
+enum Source {
     Bytes {
         #[serde(with = "base64_bytes")]
         data: Bytes,
@@ -154,12 +151,11 @@ impl Attachment {
     /// the file's bytes, not from the type the browser reported.
     ///
     /// ```no_run
-    /// use laravel::OrAbort;
-    /// use laravel::http::Request;
+    /// use laravel::http::UploadedFile;
     /// use laravel::mail::Attachment;
     ///
-    /// # async fn example(request: Request) -> laravel::Result<()> {
-    /// let screenshot = Attachment::from_upload(request.file("screenshot").or_abort(422)?).await?;
+    /// # async fn example(upload: &UploadedFile) -> laravel::Result<()> {
+    /// let screenshot = Attachment::from_upload(upload).await?;
     /// # Ok(()) }
     /// ```
     ///
@@ -324,8 +320,18 @@ impl Attachment {
         Ok(())
     }
 
-    #[doc(hidden)]
-    pub fn check(&self) -> Result<()> {
+    /// Read the storage and local files among `attachments` as a send would, within the email's
+    /// limit, without keeping their contents. The fake checks this before it records an email.
+    pub(super) async fn read_files(attachments: &[Self]) -> Result<()> {
+        let mut remaining = LIMIT;
+        for attachment in attachments.iter().filter(|attachment| attachment.url().is_none()) {
+            attachment.read_within(&mut remaining).await?;
+        }
+
+        Ok(())
+    }
+
+    pub(super) fn check(&self) -> Result<()> {
         super::check_line(self.file_name(), "an attachment's file name")?;
         super::check_line(self.mime_type(), "an attachment's content type")?;
         if let Some(content_id) = &self.content_id {
@@ -422,11 +428,9 @@ async fn download(url: &str, name: &str, limit: u64) -> Result<Bytes> {
     Ok(contents.freeze())
 }
 
+#[track_caller]
 fn unreadable(path: &std::path::Path, error: std::io::Error) -> Error {
-    Error::new(
-        500,
-        anyhow::Error::new(error).context(format!("couldn't read the attachment `{}`", path.display())),
-    )
+    Error::new(500, error).context(format!("couldn't read the attachment `{}`", path.display()))
 }
 
 pub(super) fn too_large(name: &str) -> Error {

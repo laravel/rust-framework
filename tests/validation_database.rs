@@ -1,12 +1,12 @@
 use laravel::auth::{Authenticatable, UserProvider};
 use laravel::config::database::ConnectionConfig;
-use laravel::db::{self, col, sqlx::AssertSqlSafe};
+use laravel::db::{self, AssertSqlSafe, col};
 use laravel::hash::PasswordHash;
 use laravel::http::{Json, Request};
 use laravel::model::model;
 use laravel::routing::Params;
 use laravel::testing::prelude::*;
-use laravel::validation::{DatabaseRules, Rule, Rules, Valid, Validate, ValidationError};
+use laravel::validation::{DatabaseRules, Rule, Rules, Valid, Validate, ValidatesRequest, ValidationError};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -84,14 +84,21 @@ struct LabelIssue {
 #[derive(Deserialize, Validate)]
 #[validate(anyone)]
 struct TagIssue {
-    #[validate(each(exists(Label::id, filter = Label::project_id.eq(route::<Project>("project")))))]
+    #[validate(each(exists(Label::id, filter = Label::project_id.eq(route::<Project>()))))]
     label_ids: Vec<i64>,
 }
 
 #[derive(Deserialize, Validate)]
 #[validate(anyone)]
 struct TeamSettings {
-    #[validate(required, unique(Team::name, ignore = route("team")))]
+    #[validate(required, unique(Team::name, ignore = route))]
+    name: String,
+}
+
+#[derive(Deserialize, Validate)]
+#[validate(anyone)]
+struct RenameOrganization {
+    #[validate(required, unique(Team::name, ignore = route("organization")))]
     name: String,
 }
 
@@ -105,11 +112,53 @@ struct Registration {
     #[validate(each(exists("tags", "id")))]
     tag_ids: Vec<i64>,
     #[validate(exists("users", "id"))]
-    #[expect(dead_code, reason = "only validated")]
     owner_id: Option<u64>,
     #[validate(exists("teams", "slug"))]
-    #[expect(dead_code, reason = "only validated")]
     team_slug: Option<String>,
+}
+
+#[derive(Deserialize, Validate)]
+#[validate(anyone)]
+struct PickTags {
+    #[validate(max_items(10), each(exists("tags", "id")))]
+    tag_ids: Vec<i64>,
+}
+
+#[derive(Deserialize, Validate)]
+struct PickOrder {
+    order: PickTags,
+}
+
+impl ValidatesRequest for PickOrder {
+    async fn authorize(_: &Request) -> laravel::Result<bool> {
+        Ok(true)
+    }
+
+    async fn rules(&self, _: &Request, rules: Rules) -> laravel::Result<Rules> {
+        Ok(rules.field("order.tag_ids", [Rule::max_items(2)]))
+    }
+}
+
+#[derive(Deserialize, Validate)]
+#[validate(anyone)]
+struct PickTagMap {
+    #[validate(max_items(3), each(exists("tags", "id")))]
+    tags: std::collections::BTreeMap<String, i64>,
+}
+
+#[derive(Deserialize, Validate)]
+struct PickTagItem {
+    #[validate(exists("tags", "id"))]
+    tag_id: i64,
+}
+
+#[derive(Deserialize, Validate)]
+#[validate(anyone)]
+struct PickTagItems {
+    #[validate(max_items(2))]
+    items: Vec<PickTagItem>,
+    #[validate(exists("tags", "id"))]
+    fallback_tag_id: Option<i64>,
 }
 
 #[derive(Deserialize, Validate)]
@@ -134,17 +183,42 @@ struct JoinTeam {
 }
 
 #[derive(Deserialize, Validate)]
-#[validate(anyone)]
 struct Invitation {
     #[validate(required, email)]
     email: String,
 }
 
+impl ValidatesRequest for Invitation {
+    async fn authorize(_: &Request) -> laravel::Result<bool> {
+        Ok(true)
+    }
+
+    async fn rules(&self, request: &Request, rules: Rules) -> laravel::Result<Rules> {
+        let team: i64 = request.route("team").unwrap_or_default().parse().unwrap_or_default();
+
+        Ok(rules.field(
+            "email",
+            [Rule::unique_in::<String>("users", "email").filter(col("team_id").eq(team))],
+        ))
+    }
+}
+
 #[derive(Deserialize, Validate)]
-#[validate(anyone)]
 struct RenameTeam {
-    #[validate(required, max_length = 10)]
+    #[validate(required, max_length(10))]
     name: String,
+}
+
+impl ValidatesRequest for RenameTeam {
+    async fn authorize(_: &Request) -> laravel::Result<bool> {
+        Ok(true)
+    }
+
+    async fn rules(&self, request: &Request, rules: Rules) -> laravel::Result<Rules> {
+        let team: i64 = request.route("team").unwrap_or_default().parse().unwrap_or_default();
+
+        Ok(rules.field("name", [Rule::unique_in::<String>("teams", "name").ignore(team)]))
+    }
 }
 
 async fn register(Valid(registration): Valid<Registration>) -> Json<Value> {
@@ -159,25 +233,12 @@ async fn join_team(Valid(form): Valid<JoinTeam>) -> String {
     form.team_id.to_string()
 }
 
-async fn invite(Params(team): Params<i64>, request: Request) -> laravel::Result<String> {
-    let form: Invitation = request
-        .validate_with(|rules| {
-            rules.field(
-                "email",
-                [Rule::unique_in::<String>("users", "email").filter(col("team_id").eq(team))],
-            )
-        })
-        .await?;
-
-    Ok(format!("{team}: {}", form.email))
+async fn invite(Params(team): Params<i64>, Valid(form): Valid<Invitation>) -> String {
+    format!("{team}: {}", form.email)
 }
 
-async fn rename_team(Params(team): Params<i64>, request: Request) -> laravel::Result<String> {
-    let form: RenameTeam = request
-        .validate_with(|rules| rules.field("name", [Rule::unique_in::<String>("teams", "name").ignore(team)]))
-        .await?;
-
-    Ok(form.name)
+async fn rename_team(Valid(form): Valid<RenameTeam>) -> String {
+    form.name
 }
 
 fn application(connection: ConnectionConfig) -> Application {
@@ -202,6 +263,23 @@ fn application(connection: ConnectionConfig) -> Application {
                 });
                 route.put("/teams/{team}/name", rename_team);
                 route.post("/teams/join", join_team);
+                route
+                    .post("/tags/pick", |Valid(form): Valid<PickTags>| async move {
+                        Json(form.tag_ids)
+                    })
+                    .precognitive();
+                route
+                    .post("/tags/order", |Valid(form): Valid<PickOrder>| async move {
+                        Json(form.order.tag_ids)
+                    })
+                    .precognitive();
+                route.post(
+                    "/tags/map",
+                    |Valid(form): Valid<PickTagMap>| async move { Json(form.tags) },
+                );
+                route.post("/tags/items", |Valid(form): Valid<PickTagItems>| async move {
+                    Json(form.items.len())
+                });
                 route.post("/teams/{team}/invitations", invite);
                 route.post(
                     "/projects/{project}/labels",
@@ -214,9 +292,10 @@ fn application(connection: ConnectionConfig) -> Application {
                     "/teams/{team}/settings",
                     |team: Team, Valid(form): Valid<TeamSettings>| async move { format!("{}: {}", team.id, form.name) },
                 );
-                route.put("/teams/{team}/rename", |Valid(form): Valid<TeamSettings>| async move {
-                    form.name
-                });
+                route.put(
+                    "/teams/{organization}/rename",
+                    |Valid(form): Valid<RenameOrganization>| async move { form.name },
+                );
             });
         })
         .create()
@@ -300,13 +379,13 @@ async fn check_database_rules(app: Application) -> laravel::Result<()> {
             db::Driver::Postgres => Ok(false),
             _ => {
                 db::table("teams")
-                    .filter(db::col("slug").eq("laravel\0"))
+                    .filter(db::col("slug").eq("lara\0vel"))
                     .exists()
                     .await
             }
         })
         .await?;
-    let response = app.post("/register").json(register(u64::MAX, "laravel\0")).await;
+    let response = app.post("/register").json(register(u64::MAX, "lara\0vel")).await;
     response.assert_status(422);
     let mut errors = json!({ "owner_id": ["The selected owner id is invalid."] });
     if !nul_matches {
@@ -438,20 +517,29 @@ async fn database_rules_look_up_submitted_values_as_the_fields_type() -> laravel
     check_database_rules(app.clone()).await?;
 
     let input = serde_json::from_value(json!({ "name": "Laravel" }))?;
-    let rules = Rules::new().field(
-        "name",
-        (
-            Rule::required(),
-            Rule::unique_in::<String>("teams", "name").ignore(None::<i64>),
+    for rules in [
+        Rules::new().field(
+            "name",
+            (
+                Rule::required(),
+                Rule::unique_in::<String>("teams", "name").ignore(None::<i64>),
+            ),
         ),
-    );
-    assert!(
-        matches!(
-            app.scope(async || rules.validate(&input).await).await,
-            Err(ValidationError::Invalid(_))
+        Rules::new().field(
+            "name",
+            [Rule::unique_in::<String>("teams", "name")
+                .ignore(None::<String>)
+                .ignore_column("archived_at")],
         ),
-        "a null ID skips no row"
-    );
+    ] {
+        assert!(
+            matches!(
+                app.scope(async || rules.validate(&input).await).await,
+                Err(ValidationError::Invalid(_))
+            ),
+            "a null ID skips no row, including rows whose ignored column is null"
+        );
+    }
 
     let rules = {
         let slug = "laravel".to_owned();
@@ -475,6 +563,33 @@ async fn database_rules_look_up_submitted_values_as_the_fields_type() -> laravel
     };
     let error = app.scope(async || rules.validate(&input).await).await.unwrap_err();
     assert_eq!(error.invalid().errors()["name"], ["The name has already been taken."]);
+
+    // Unparseable values must never silently pass `exists_in::<T>` or `unique_in::<T>`, even without struct decoding...
+    let exists_rules = Rules::new().field("team_id", [Rule::exists_in::<i64>("teams", "id")]);
+    let bad_id = serde_json::from_value(json!({ "team_id": "not-an-int" }))?;
+    let error = app
+        .scope(async || exists_rules.validate(&bad_id).await)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.invalid().errors()["team_id"],
+        ["The team id field must be an integer."]
+    );
+
+    let unique_rules = Rules::new().field("team_id", [Rule::unique_in::<i64>("teams", "id")]);
+    let error = app
+        .scope(async || unique_rules.validate(&bad_id).await)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.invalid().errors()["team_id"],
+        ["The team id field must be an integer."]
+    );
+
+    let good_id = serde_json::from_value(json!({ "team_id": "2" }))?;
+    app.scope(async || exists_rules.validate(&good_id).await).await?;
+    let unused_id = serde_json::from_value(json!({ "team_id": "999" }))?;
+    app.scope(async || unique_rules.validate(&unused_id).await).await?;
 
     Ok(())
 }
@@ -544,9 +659,8 @@ async fn misconfigured_database_rules_fail_validation_instead_of_rejecting_input
     Ok(())
 }
 
-const MISSING_TABLE_RULE: u32 = line!() + 4;
+const MISSING_TABLE_RULE: u32 = line!() + 3;
 #[derive(Deserialize, Validate)]
-#[expect(dead_code, reason = "only validated")]
 struct MissingTable {
     #[validate(exists("missing_table", "email"))]
     email: String,
@@ -558,7 +672,6 @@ struct Region {
 }
 
 #[derive(Deserialize, Validate)]
-#[expect(dead_code, reason = "only validated")]
 struct Office {
     #[validate(required, exists(Region::id))]
     region_id: i64,
@@ -603,6 +716,136 @@ async fn typed_database_rules_look_on_the_models_connection() -> laravel::Result
         app.scope(async || rules.validate(&unknown).await).await,
         Err(ValidationError::Invalid(_))
     ));
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_list_that_fails_its_own_rules_doesnt_look_up_each_item() -> laravel::Result<()> {
+    let mut connection = ConnectionConfig::new("sqlite::memory:");
+    connection.max_connections = 1;
+    connection.idle_timeout = None;
+    connection.max_lifetime = None;
+    let app = application(connection);
+    seed(&app).await?;
+
+    let lookups = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    app.scope({
+        let lookups = lookups.clone();
+        async move || {
+            db::listen(move |query| {
+                if query.sql.contains("tags") {
+                    lookups.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
+            });
+        }
+    })
+    .await;
+    let lookups = move || lookups.swap(0, std::sync::atomic::Ordering::Relaxed);
+
+    let response = app
+        .post("/tags/pick")
+        .json(json!({ "tag_ids": vec![1; 1_000] }))
+        .header("accept", "application/json")
+        .await;
+    response.assert_status(422);
+    assert_eq!(
+        response.json()["errors"],
+        json!({ "tag_ids": ["The tag ids field must not have more than 10 items."] })
+    );
+    assert_eq!(lookups(), 0, "a list over max_items isn't looked up item by item");
+
+    app.post("/tags/pick")
+        .precognitive()
+        .header("precognition-validate-only", "tag_ids.*")
+        .json(json!({ "tag_ids": vec![1; 11] }))
+        .await
+        .assert_status(204);
+    assert_eq!(lookups(), 0);
+
+    app.post("/tags/order")
+        .header("accept", "application/json")
+        .json(json!({ "order": { "tag_ids": [1, 1, 9] } }))
+        .await
+        .assert_status(422)
+        .assert_invalid(&["order.tag_ids"])
+        .assert_valid(&["order.tag_ids.2"]);
+    assert_eq!(lookups(), 0);
+
+    app.post("/tags/order")
+        .precognitive()
+        .header("precognition-validate-only", "order.tag_ids.*")
+        .json(json!({ "order": { "tag_ids": [1, 1, 9] } }))
+        .await
+        .assert_status(204);
+    assert_eq!(lookups(), 0);
+
+    app.post("/tags/order")
+        .precognitive()
+        .header("precognition-validate-only", "order.tag_ids.*")
+        .json(json!({ "order": { "tag_ids": [1, 9] } }))
+        .await
+        .assert_status(422)
+        .assert_invalid(&["order.tag_ids.1"]);
+    assert_eq!(lookups(), 2);
+
+    app.post("/tags/pick")
+        .json(json!({ "tag_ids": [1, 3, 1] }))
+        .await
+        .assert_ok()
+        .assert_exact_json(json!([1, 3, 1]));
+    assert_eq!(lookups(), 3, "a list within max_items looks up every item");
+
+    let response = app
+        .post("/tags/pick")
+        .json(json!({ "tag_ids": [1, 9] }))
+        .header("accept", "application/json")
+        .await;
+    response.assert_status(422);
+    assert_eq!(
+        response.json()["errors"],
+        json!({ "tag_ids.1": ["The selected tag_ids.1 is invalid."] })
+    );
+    assert_eq!(lookups(), 2);
+
+    // Sibling map keys whose names share a dot prefix must not suppress each other's lookups.
+    let response = app
+        .post("/tags/map")
+        .json(json!({ "tags": { "a": 999, "a.b": 888 } }))
+        .header("accept", "application/json")
+        .await;
+    response.assert_status(422);
+    assert_eq!(
+        response.json()["errors"],
+        json!({
+            "tags.a": ["The selected tags.a is invalid."],
+            "tags.a.b": ["The selected tags.a.b is invalid."],
+        })
+    );
+    assert_eq!(lookups(), 2, "sibling map keys with dots are each looked up");
+
+    // A nested struct list over max_items skips item lookups without affecting sibling fields.
+    let response = app
+        .post("/tags/items")
+        .json(json!({
+            "items": [{ "tag_id": 1 }, { "tag_id": 2 }, { "tag_id": 3 }],
+            "fallback_tag_id": 999,
+        }))
+        .header("accept", "application/json")
+        .await;
+    response.assert_status(422);
+    assert_eq!(
+        response.json()["errors"],
+        json!({
+            "items": ["The items field must not have more than 2 items."],
+            "fallback_tag_id": ["The selected fallback tag id is invalid."],
+        })
+    );
+    assert_eq!(
+        lookups(),
+        1,
+        "only the sibling field after the failed list queries the database"
+    );
 
     Ok(())
 }

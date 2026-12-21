@@ -12,11 +12,11 @@ use crate::support::Invalid;
 
 #[derive(Debug, Deserialize, Serialize, Validate)]
 struct Address {
-    #[validate(required, max_length = 5)]
+    #[validate(required, max_length(5))]
     city: String,
     #[serde(alias = "nation")]
     country: Option<String>,
-    #[validate(required_if("country", "US"), max_length = 5)]
+    #[validate(required_if(country, "US"), max_length(5))]
     postal_code: Option<String>,
 }
 
@@ -26,22 +26,22 @@ struct Shipment {
     #[serde(default)]
     quantity: u32,
     #[serde(alias = "destination")]
-    #[validate(required_if("delivery", "ship"), nested)]
+    #[validate(required_if(delivery, "ship"), nested)]
     address: Option<Address>,
-    #[validate(prohibited_if("delivery", "pickup"))]
+    #[validate(prohibited_if(delivery, "pickup"))]
     instructions: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Serialize, Validate)]
 #[validate(anyone)]
 struct Checkout {
-    #[validate(min_items = 1, max_items = 2, each)]
+    #[validate(min_items(1), max_items(2), each)]
     shipments: Vec<Shipment>,
-    #[validate(max_items = 3, distinct, each(required))]
+    #[validate(max_items(3), distinct, each(required))]
     tags: Vec<String>,
     phone: Option<String>,
     contact_name: Option<String>,
-    #[validate(required_with("phone", "contact_name"), max_length = 5)]
+    #[validate(required_with(phone, contact_name), max_length(5))]
     contact_code: Option<String>,
     #[validate(confirmed)]
     password: Option<String>,
@@ -160,7 +160,6 @@ async fn collection_boundaries_and_empty_lists_are_checked_without_required() {
 }
 
 #[derive(Debug, Deserialize, Validate)]
-#[expect(dead_code, reason = "only validation is exercised")]
 struct Generic<T> {
     #[validate]
     value: T,
@@ -173,7 +172,6 @@ impl<T: laravel::validation::Validate> laravel::validation::ValidatesRequest for
 }
 
 #[derive(Debug, Deserialize, Validate)]
-#[expect(dead_code, reason = "only validation is exercised")]
 struct Recursive {
     #[validate(required)]
     name: String,
@@ -220,11 +218,11 @@ struct BareProfile {
     delivery: String,
     #[serde(alias = "location")]
     #[validate]
-    #[validate(required_if("delivery", "ship"))]
+    #[validate(required_if(delivery, "ship"))]
     address: Option<Address>,
     #[serde(alias = "places")]
     #[validate]
-    #[validate(max_items = 2)]
+    #[validate(max_items(2))]
     previous_addresses: Option<Vec<Option<Address>>>,
 }
 
@@ -278,7 +276,6 @@ async fn bare_validation_combines_child_rules_with_parent_rules_aliases_and_null
 
 #[derive(Debug, Deserialize, Validate)]
 #[validate(anyone)]
-#[expect(dead_code, reason = "only validation is exercised")]
 struct RequiredNested {
     #[validate(required, nested)]
     address: Option<Address>,
@@ -310,11 +307,11 @@ async fn required_nested_empty_object_stops_child_rules() {
 struct ConditionalScalars {
     enabled: bool,
     count: u32,
-    #[validate(required_if("enabled", false))]
+    #[validate(required_if(enabled, false))]
     fallback: Option<String>,
-    #[validate(required_if("enabled", true))]
+    #[validate(required_if(enabled, true))]
     label: Option<String>,
-    #[validate(required_if("count", 2))]
+    #[validate(required_if(count, 2))]
     explanation: Option<String>,
 }
 
@@ -349,6 +346,46 @@ async fn conditional_scalar_values_use_request_form_conversions_without_recovery
         .assert_valid(&["label", "explanation", "fallback"]);
 }
 
+#[derive(Debug, Deserialize, Serialize, Validate)]
+#[validate(anyone)]
+struct CheckboxCheckout {
+    #[serde(default)]
+    same_as_shipping: bool,
+    #[validate(required_if(same_as_shipping, false))]
+    billing_address: Option<String>,
+    #[validate(prohibited_if(same_as_shipping, false))]
+    billing_note: Option<String>,
+    #[validate(required_if_declined(same_as_shipping))]
+    billing_zip: Option<String>,
+}
+
+#[tokio::test]
+async fn conditional_rules_read_an_unchecked_checkbox_as_its_default() {
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_routing(|routing, _| {
+            routing.api(|route: &mut Router| {
+                route.post("/checkout", |Valid(input): Valid<CheckboxCheckout>| async {
+                    Json(input)
+                });
+            });
+        })
+        .create();
+    // A browser leaves an unchecked checkbox out of the form, so `same_as_shipping` is `false`.
+    app.post("/api/checkout")
+        .form([("billing_note", "x")])
+        .await
+        .assert_invalid(&["billing_address", "billing_note", "billing_zip"]);
+    app.post("/api/checkout")
+        .form([("billing_address", "1 Main St"), ("billing_zip", "12345")])
+        .await
+        .assert_ok();
+    app.post("/api/checkout")
+        .form([("same_as_shipping", "on")])
+        .await
+        .assert_ok();
+}
+
 struct SameAsSibling;
 impl ValidationRule for SameAsSibling {
     async fn validate(&self, field: &Field<'_>) -> Result<(), RuleError> {
@@ -363,7 +400,6 @@ impl ValidationRule for SameAsSibling {
     }
 }
 #[derive(Debug, Deserialize, Validate)]
-#[expect(dead_code, reason = "only validation is exercised")]
 struct Siblings {
     #[validate(SameAsSibling)]
     actual: String,
@@ -371,7 +407,6 @@ struct Siblings {
 
 #[derive(Debug, Deserialize, Validate)]
 #[validate(anyone)]
-#[expect(dead_code, reason = "only validation is exercised")]
 struct Scoped {
     #[validate(nested)]
     object: Siblings,
@@ -419,6 +454,24 @@ async fn distinct_compares_original_json_values_strictly_and_ignores_object_key_
             .await
             .unwrap();
     }
+    #[derive(Deserialize, Validate)]
+    #[validate(anyone)]
+    struct DistinctItems {
+        #[validate(distinct)]
+        items: Vec<Box<serde_json::value::RawValue>>,
+    }
+
+    async fn validate_raw_items(items_json: &str) -> Result<DistinctItems, laravel::validation::ValidationError> {
+        let mut request = laravel::http::Request::from_http(
+            http::Request::post("/")
+                .header("content-type", "application/json")
+                .body(laravel::axum::body::Body::from(format!(r#"{{"items":{items_json}}}"#)))
+                .unwrap(),
+        );
+        request.load_input().await.unwrap();
+        request.validate().await
+    }
+
     for text in [r#"[1.0,1.00]"#, r#"[1.00,1e0]"#, r#"[{"n":0.00},{"n":-0.0}]"#] {
         let values: Value = serde_json::from_str(text).unwrap();
         assert!(
@@ -427,17 +480,14 @@ async fn distinct_compares_original_json_values_strictly_and_ignores_object_key_
                 .await
                 .is_err()
         );
+        assert!(validate_raw_items(text).await.is_err(), "{text}");
     }
     for text in [
         r#"[1,1.00]"#,
         r#"[0.0,1e-1000]"#,
         r#"[0.10000000000000001,0.10000000000000002]"#,
     ] {
-        let values: Value = serde_json::from_str(text).unwrap();
-        rules
-            .validate(json!({"items":values}).as_object().unwrap())
-            .await
-            .unwrap();
+        validate_raw_items(text).await.unwrap();
     }
     let input = json!({"items":(0..10_000).collect::<Vec<_>>()});
     rules.validate(input.as_object().unwrap()).await.unwrap();

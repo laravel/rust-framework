@@ -263,8 +263,8 @@ impl Relation {
                         ),
                     ));
                 }
-                // The intermediate model's hidden `__laravel_hop_<field>` function, at the path of
-                // the relation it describes.
+                // The intermediate model's hidden `__laravel_hop_<field>` function, at the path of...
+                // the relation it describes...
                 let leading = &second.leading_colon;
                 let init = second.segments.iter().take(second.segments.len().saturating_sub(1));
                 let last = second
@@ -539,19 +539,19 @@ impl Relation {
     /// The traits that mark the model as having a relation of this kind to the related model, such
     /// as `__BelongsTo<User>`, which factories' bounds check.
     pub(crate) fn markers(&self, model: &Ident) -> Vec<Marker> {
-        let markers = match self.kind {
-            Kind::BelongsTo => vec!["__BelongsTo"],
-            Kind::HasOne | Kind::MorphOne => vec!["__Has"],
-            Kind::HasMany | Kind::MorphMany => vec!["__Has", "__HasMany"],
+        let markers: &[&str] = match self.kind {
+            Kind::BelongsTo => &["__BelongsTo"],
+            Kind::HasOne | Kind::MorphOne => &["__Has"],
+            Kind::HasMany | Kind::MorphMany => &["__Has", "__HasMany"],
             Kind::BelongsToMany
             | Kind::MorphTo
             | Kind::MorphToMany
             | Kind::MorphedByMany
             | Kind::HasOneThrough
-            | Kind::HasManyThrough => vec![],
+            | Kind::HasManyThrough => return Vec::new(),
         };
         let related = &self.related;
-        // The path's segments without its leading `crate`, `self`, and `super`, so `User` and
+        // The path's segments without its leading `crate`, `self`, and `super`, so `User` and...
         // `crate::models::User` compare alike...
         let path: Vec<String> = related
             .to_string()
@@ -561,8 +561,8 @@ impl Relation {
             .map(|segment| if segment == "Self" { model.to_string() } else { segment })
             .collect();
         markers
-            .into_iter()
-            .map(|marker| {
+            .iter()
+            .map(|&marker| {
                 let trait_name = format_ident!("{marker}");
                 Marker {
                     marker,
@@ -628,7 +628,7 @@ impl Relation {
 
     /// The marker type of a `#[morph_to]` relation.
     fn marker(&self, model: &Ident) -> Ident {
-        format_ident!("__laravel_morph_{model}_{}", self.ident.unraw().to_string())
+        format_ident!("__laravel_morph_{model}_{}", self.ident.unraw())
     }
 
     /// A `#[morph_to]` relation's type and key columns, such as `commentable_type` and
@@ -670,7 +670,7 @@ impl Relation {
     }
 
     fn static_name(&self, model: &Ident) -> Ident {
-        format_ident!("__LARAVEL_{model}_{}", self.ident.unraw().to_string())
+        format_ident!("__LARAVEL_{model}_{}", self.ident.unraw())
     }
 
     /// The columns that a `#[belongs_to]` or `#[morph_to]` relation's setter sets.
@@ -871,79 +871,27 @@ impl Relation {
                     ::laravel::model::Definition::<#model, #related, _, #ty>::through(#name, &#first, #hop, #field)
                 }
             }
-            Kind::MorphToMany | Kind::MorphedByMany => {
-                let path = self.morph_to.as_ref().expect("`options` requires the path");
-                let model_trait = quote!(::laravel::model::Model);
+            Kind::MorphToMany | Kind::MorphedByMany | Kind::BelongsToMany => {
                 let option = |name: &str, default: String| {
                     let value = self.option(name).map_or(default, LitStr::value);
                     LitStr::new(&value, ident.span())
                 };
-                // The model whose morph name the rows hold: this one for `#[morph_to_many]`, the
-                // related one for `#[morphed_by_many]`.
-                let morphed = if self.kind == Kind::MorphToMany {
-                    quote!(#model)
-                } else {
-                    quote!(#related)
-                };
-                let join = self.join.as_ref().map_or_else(|| quote!(_), |join| quote!(#join));
-                let table = if self.kind == Kind::MorphToMany {
-                    let related_join_key = option("related_join_key", format!("{related_name}_id"));
-                    quote_spanned!(path.span()=> ::laravel::model::JoinTable::morph_to_many::<#join, #morphed, _>(#path, #related_join_key))
-                } else {
-                    let foreign_join_key = option("foreign_join_key", format!("{parent}_id"));
-                    quote_spanned!(path.span()=> ::laravel::model::JoinTable::morphed_by_many::<#join, #morphed, _>(#path, #foreign_join_key))
-                };
-                let key_ident = &key.ident;
-                quote! {
-                    ::laravel::model::Definition::<#model, #related, <#model as #model_trait>::Key, #ty>::belongs_to_many(
-                        #name,
-                        #table,
-                        <#model as #model_trait>::META.key.name(),
-                        |__laravel_model| ::core::option::Option::Some(&__laravel_model.#key_ident),
-                        <#related as #model_trait>::META.key.name(),
-                        #field,
-                    )
-                }
-            }
-            Kind::BelongsToMany => {
-                let option = |name: &str, default: String| {
-                    let value = self.option(name).map_or(default, LitStr::value);
-                    LitStr::new(&value, ident.span())
-                };
-                let mut names = [parent.clone(), related_name.clone()];
-                names.sort();
-                let model_trait = quote!(::laravel::model::Model);
                 let foreign_join_key = option("foreign_join_key", format!("{parent}_id"));
                 let related_join_key = option("related_join_key", format!("{related_name}_id"));
-                if foreign_join_key.value() == related_join_key.value() {
-                    return Err(syn::Error::new_spanned(
-                        ident,
-                        format!(
-                            "`{}` gives both of its join table's columns the name `{}`; name the related model's \
-                             column, such as `#[belongs_to_many(related_join_key = \"friend_id\")]`",
-                            ident.unraw(),
-                            foreign_join_key.value()
-                        ),
-                    ));
-                }
-                let table = match &self.join {
-                    Some(join) => {
-                        if let Some(table) = self.option("table") {
-                            return Err(syn::Error::new_spanned(
-                                table,
-                                format!(
-                                    "`{}` reads its join table from `#[join_row(table)]` on its join row; remove `table`",
-                                    ident.unraw()
-                                ),
-                            ));
-                        }
-                        quote!(::laravel::model::JoinTable::of::<#join>(#foreign_join_key, #related_join_key))
+                let join = self.join.as_ref().map_or_else(|| quote!(_), |join| quote!(#join));
+                let table = match self.kind {
+                    // The rows hold this model's morph name, and the related model's for `#[morphed_by_many]`...
+                    Kind::MorphToMany => {
+                        let path = self.morph_to.as_ref().expect("`options` requires the path");
+                        quote_spanned!(path.span()=> ::laravel::model::JoinTable::morph_to_many::<#join, #model, _>(#path, #related_join_key))
                     }
-                    None => {
-                        let table = option("table", names.join("_"));
-                        quote!(::laravel::model::JoinTable::new(#table, #foreign_join_key, #related_join_key))
+                    Kind::MorphedByMany => {
+                        let path = self.morph_to.as_ref().expect("`options` requires the path");
+                        quote_spanned!(path.span()=> ::laravel::model::JoinTable::morphed_by_many::<#join, #related, _>(#path, #foreign_join_key))
                     }
+                    _ => self.join_table(&foreign_join_key, &related_join_key, &parent, &related_name)?,
                 };
+                let model_trait = quote!(::laravel::model::Model);
                 let key_ident = &key.ident;
                 quote! {
                     ::laravel::model::Definition::<#model, #related, <#model as #model_trait>::Key, #ty>::belongs_to_many(
@@ -959,6 +907,47 @@ impl Relation {
         })
     }
 
+    /// The join table of a `#[belongs_to_many]` relation: its join row's table, or the `table`
+    /// option, or the two models' names in alphabetical order.
+    fn join_table(
+        &self,
+        foreign_join_key: &LitStr,
+        related_join_key: &LitStr,
+        parent: &str,
+        related_name: &str,
+    ) -> syn::Result<TokenStream> {
+        let ident = &self.ident;
+        if foreign_join_key.value() == related_join_key.value() {
+            return Err(syn::Error::new_spanned(
+                ident,
+                format!(
+                    "`{}` gives both of its join table's columns the name `{}`; name the related model's \
+                     column, such as `#[belongs_to_many(related_join_key = \"friend_id\")]`",
+                    ident.unraw(),
+                    foreign_join_key.value()
+                ),
+            ));
+        }
+        if let Some(join) = &self.join {
+            if let Some(table) = self.option("table") {
+                return Err(syn::Error::new_spanned(
+                    table,
+                    format!(
+                        "`{}` reads its join table from `#[join_row(table)]` on its join row; remove `table`",
+                        ident.unraw()
+                    ),
+                ));
+            }
+            return Ok(quote!(::laravel::model::JoinTable::of::<#join>(#foreign_join_key, #related_join_key)));
+        }
+        let mut names = [parent, related_name];
+        names.sort_unstable();
+        let table = self.option("table").map_or_else(|| names.join("_"), LitStr::value);
+        let table = LitStr::new(&table, ident.span());
+
+        Ok(quote!(::laravel::model::JoinTable::new(#table, #foreign_join_key, #related_join_key)))
+    }
+
     /// The hidden method that scopes a nested route binding through this relation, and the
     /// registration that lets the child's binding find it: the parent's query of its related rows,
     /// or, for a `#[belongs_to]`, the child's rows whose foreign key holds the parent's key.
@@ -967,7 +956,7 @@ impl Relation {
         model: &Ident,
         columns: &[Column],
     ) -> syn::Result<Option<(TokenStream, TokenStream)>> {
-        // A relation that picks one of many rows doesn't say which rows a parent owns.
+        // A relation that picks one of many rows doesn't say which rows a parent owns...
         if self.kind == Kind::MorphTo || self.of_many.is_some() {
             return Ok(None);
         }
@@ -1135,7 +1124,7 @@ impl Attribute {
             let is_option = kind.options().contains(&option.as_str());
             let leading = parsed.options.is_empty() && parsed.of_many.is_none() && parsed.filter.is_none();
             if leading && parsed.paths.len() < kind.paths() && !is_option && !meta.input.peek(Token![=]) {
-                parsed.paths.push(syn::parse2(meta.path.to_token_stream())?);
+                parsed.paths.push(meta.path);
                 return Ok(());
             }
             if kind.options().is_empty() {

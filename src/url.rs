@@ -22,6 +22,8 @@
 //! To learn more, check out the
 //! [URL generation guide](https://github.com/laravel/rust-framework/blob/0.x/docs/urls.md).
 
+#[doc(hidden)]
+pub use laravel_http::url::__private;
 #[doc(inline)]
 pub use laravel_http::url::{
     InvalidSignature, RouteParam, RouteParams, route, signed_route, temporary_signed_route, to, vendor_asset,

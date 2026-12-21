@@ -32,9 +32,9 @@ Most schema changes live inside [migrations](migrations.md). You may call `schem
 
 ```rust
 // database/migrations/2026_10_27_143000_create_posts_table.rs
-use laravel::db::AnyTransaction;
+use laravel::db::Transaction;
 
-pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
+pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     tx.schema()
         .create("posts", |table| {
             table.id();
@@ -143,9 +143,12 @@ The schema builder provides methods for adding every common column type to your 
 | `enumeration(name, ["draft", "published"])` | Text restricted to the listed allowed values |
 | `set(name, values)` | A MySQL and MariaDB `set` |
 | `json`, `jsonb` | A JSON document. Only PostgreSQL distinguishes `jsonb` |
-| `date`, `time`, `time_tz`, `date_time`, `date_time_tz`, `timestamp`, `timestamp_tz` | Dates and times. Time columns use the connection's [time precision](database.md#time-precision) (microseconds by default), and only PostgreSQL stores the time zone of the `_tz` types |
-| `timestamps()`, `timestamps_tz()` | Nullable `created_at` and `updated_at` columns |
-| `soft_deletes()`, `soft_deletes_tz()` | A nullable `deleted_at` column |
+| `date`, `time`, `time_tz` | A calendar date or a time of day. Only PostgreSQL stores the time zone of `time_tz` |
+| `date_time` | A wall-clock date and time without a time zone, such as an appointment at 9:00 wherever it takes place |
+| `timestamp` | A moment in time, which Laravel writes in UTC: `timestamp` on PostgreSQL, and `datetime` on MySQL, MariaDB, and SQLite |
+| `timestamps()` | Nullable `created_at` and `updated_at` timestamps |
+| `soft_deletes()` | A nullable `deleted_at` timestamp |
+| `timestamp_tz`, `timestamps_tz()`, `soft_deletes_tz()` | The same columns with a time zone: `timestamp with time zone` on PostgreSQL, and the same as `timestamp` on other databases |
 | `year` | A year |
 | `binary` | Binary data |
 | `uuid`, `ulid` | A UUID or ULID |
@@ -168,7 +171,7 @@ Each column decodes into the same Rust type across every supported database, whe
 | `json`, `jsonb` | `serde_json::Value`, or your own type in `db::Json<T>` |
 | `date` | `laravel::time::civil::Date` |
 | `time`, `time_tz` | `laravel::time::civil::Time` |
-| `timestamps()`, `soft_deletes()`, and the other date and time types | `laravel::time::Timestamp`, or `civil::DateTime` for a wall-clock time |
+| `timestamps()`, `soft_deletes()`, their `_tz` forms, and the other date and time types | `laravel::time::Timestamp`, or `civil::DateTime` for a wall-clock time |
 | `year` | `i32` |
 | `binary` | `Vec<u8>` |
 | `uuid`, `foreign_uuid` | `laravel::str::Uuid` |
@@ -299,7 +302,9 @@ tx.schema()
     .await?;
 ```
 
-`drop_column` accepts either a single column name or a list of names and automatically removes indexes associated with those columns. You may also use `drop_timestamps`, `drop_soft_deletes`, `drop_remember_token`, and `drop_morphs` to remove the columns created by their corresponding helper methods.
+`drop_column` accepts either a single column name or a list of names. When you drop a column from a composite index, MySQL and MariaDB can keep the index on the remaining columns. Drop the index first if you want to remove it on every database.
+
+You may also use `drop_timestamps`, `drop_soft_deletes`, `drop_remember_token`, and `drop_morphs` to remove the columns created by their corresponding helper methods.
 
 <a name="indexes"></a>
 ## Indexes
@@ -442,19 +447,25 @@ To remove an existing check constraint, call `table.drop_check("products_price_c
 <a name="vector-columns"></a>
 ## Vector columns
 
-Vector columns store fixed-length embeddings for [vector similarity](queries.md#vector-similarity) queries. They are supported on PostgreSQL (with the `pgvector` extension) and MariaDB 11.7 or later. Call `ensure_vector_extension` to install `pgvector` on PostgreSQL if it is not already enabled:
+Vector columns store fixed-length embeddings for [vector similarity](queries.md#vector-similarity) queries. They are supported on PostgreSQL (with the `pgvector` extension) and MariaDB 11.7 or later. On PostgreSQL, install `pgvector` on the server, then call `ensure_vector_extension` to enable it for your database. MariaDB has built-in vector support, so skip that call:
 
 ```rust
-tx.schema().ensure_vector_extension().await?;
+use laravel::db::Driver;
+
+if tx.driver() == Driver::Postgres {
+    tx.schema().ensure_vector_extension().await?;
+}
 
 tx.schema()
     .create("documents", |table| {
         table.id();
-        table.text("body");
-        table.vector("embedding", 1536).index();
+        table.string("title");
+        table.vector("embedding", 3).index();
     })
     .await?;
 ```
+
+Use the number of dimensions your embedding model returns. This example uses the three-dimensional embedding from the [vector similarity example](queries.md#vector-similarity).
 
 Chaining `.index()` directly on a `vector` column automatically creates a cosine-distance vector index (HNSW with `vector_cosine_ops` on PostgreSQL, or `VECTOR INDEX ... DISTANCE=cosine` on MariaDB). When adding a vector index to an existing column inside `alter`, call `table.vector_index("embedding")` instead of `table.index("embedding")`. MariaDB supports indexing at most one vector column per table, and the column must be `NOT NULL`.
 
@@ -463,12 +474,12 @@ Chaining `.index()` directly on a `vector` column automatically creates a cosine
 
 A change that completes instantly on a new table can block a busy production table for minutes if the database rewrites rows or locks writes. Each database engine provides specific options to keep tables available during alterations.
 
-On PostgreSQL, creating an index normally blocks writes to the table until the index finishes building. Chain `.online()` to emit `CREATE INDEX CONCURRENTLY` so writes can continue. Because PostgreSQL does not allow concurrent index creation inside a transaction, place it in a [non-transactional migration](migrations.md#running-a-migration-without-a-transaction) that accepts `&AnyConnection`. Other databases ignore `.online()`:
+On PostgreSQL, creating an index normally blocks writes to the table until the index finishes building. Chain `.online()` to emit `CREATE INDEX CONCURRENTLY` so writes can continue. Because PostgreSQL does not allow concurrent index creation inside a transaction, place it in a [non-transactional migration](migrations.md#running-a-migration-without-a-transaction) that accepts `&Connection`. Other databases ignore `.online()`:
 
 ```rust
-use laravel::db::AnyConnection;
+use laravel::db::Connection;
 
-pub async fn migrate(db: &AnyConnection) -> laravel::Result<()> {
+pub async fn migrate(db: &Connection) -> laravel::Result<()> {
     db.schema()
         .alter("users", |table| {
             table.index("last_seen_at").online();

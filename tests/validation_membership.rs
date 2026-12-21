@@ -12,6 +12,44 @@ use serde_json::{Value, json};
 use crate::validation::errors;
 
 #[tokio::test]
+async fn conditional_rules_match_any_alternative_and_report_one_error() {
+    #[derive(Deserialize, Validate)]
+    struct Order {
+        status: String,
+        #[validate(prohibited_unless(status, ["shipped", "delivered"]))]
+        tracking: Option<String>,
+        #[validate(required_if(status, ["shipped", "delivered"]))]
+        carrier: Option<String>,
+    }
+
+    let rules = Order::declared_rules();
+    for status in ["shipped", "delivered"] {
+        assert_eq!(
+            errors(&rules, json!({"status": status, "tracking": "123"})).await,
+            json!({"carrier": [format!("The carrier field is required when status is {status}.")]})
+        );
+    }
+    assert_eq!(
+        errors(&rules, json!({"status": "draft", "tracking": "123"})).await,
+        json!({"tracking": ["The tracking field is prohibited unless status is in shipped, delivered."]})
+    );
+}
+
+#[tokio::test]
+async fn conditional_alternatives_are_distinct_from_a_single_array_operand() {
+    let rules = Rules::new()
+        .field("one", [Rule::required_if("code", [1, 2])])
+        .field("both", [Rule::required_if("code", json!([1, 2]))]);
+    assert_eq!(
+        errors(&rules, json!({"code": "2"})).await,
+        json!({"one": ["The one field is required when code is 2."]})
+    );
+    let result = errors(&rules, json!({"code": [1, 2]})).await;
+    assert!(result.get("both").is_some());
+    assert!(result.get("one").is_none());
+}
+
+#[tokio::test]
 async fn borrowed_rule_operands_keep_their_json_types_and_snapshot_the_input() {
     let mut roles = vec!["editor".to_owned(), "reviewer".to_owned()];
     let ids = vec![7_i64, 19];
@@ -129,13 +167,13 @@ struct Roles {
     #[serde(alias = "permissions")]
     #[validate(
         required,
-        min_items = 2,
-        max_items = 3,
-        contains("editor", "reviewer"),
-        doesnt_contain("admin", "root"),
-        distinct,
+        min_items(2),
+        max_items(3),
+        contains(["editor", "reviewer"]),
+        doesnt_contain(["admin", "root"]),
+        distinct.message("Choose a different name for each role."),
         label = "roles",
-        each(required, max_length = 10, label = "role")
+        each(required, max_length(10)).label("role")
     )]
     roles: Vec<String>,
 }
@@ -143,9 +181,9 @@ struct Roles {
 #[derive(Deserialize, Serialize, Validate)]
 #[validate(anyone)]
 struct Codes {
-    #[validate(contains(1), doesnt_contain(2))]
+    #[validate(contains([1]), doesnt_contain([2]))]
     codes: Vec<u32>,
-    #[validate(contains(1), doesnt_contain(2))]
+    #[validate(contains([1]), doesnt_contain([2]))]
     options: Option<BTreeMap<String, u32>>,
 }
 
@@ -153,14 +191,10 @@ struct Codes {
 struct Group {
     #[serde(alias = "permissions")]
     #[validate(
-        contains("editor"),
-        doesnt_contain("admin"),
+        contains(["editor"]).message("Group :position needs an editor in its :attribute."),
+        doesnt_contain(["admin"]).message("Group :position cannot include :values."),
         label = "roles",
-        messages(
-            contains = "Group :position needs an editor in its :attribute.",
-            doesnt_contain = "Group :position cannot include :values."
-        ),
-        each(required, label = "role")
+        each(required).label("role")
     )]
     roles: Vec<Option<String>>,
 }
@@ -175,7 +209,7 @@ struct Groups {
 #[derive(Deserialize, Serialize, Validate)]
 #[validate(anyone)]
 struct Mixed {
-    #[validate(contains("editor", 1, -2, true, Value::Null, json!({"id": 7})), doesnt_contain(1.0))]
+    #[validate(contains(["editor", 1, -2, true, Value::Null, json!({"id": 7})]), doesnt_contain([1.0]))]
     values: Vec<Value>,
 }
 
@@ -183,13 +217,11 @@ struct Mixed {
 #[validate(anyone)]
 struct Buckets {
     #[validate(each(
-        min_items = 1,
-        max_items = 2,
-        contains("editor"),
-        doesnt_contain("admin"),
-        label = "bucket",
-        messages(contains = "Bucket :position needs an editor.")
-    ))]
+        min_items(1),
+        max_items(2),
+        contains(["editor"]).message("Bucket :position needs an editor."),
+        doesnt_contain(["admin"]),
+    ).label("bucket"))]
     buckets: Vec<Vec<String>>,
 }
 
@@ -230,7 +262,7 @@ async fn membership_composes_with_counts_distinct_and_entry_rules_in_json_and_sp
                 "The roles field must not have more than 3 items.",
                 "The roles field is missing a required value.",
                 "The roles field must not contain any of the following: admin, root.",
-                "The roles field has a duplicate value."
+                "Choose a different name for each role."
             ],
             "permissions.3": ["The role field must not be greater than 10 characters."]
         }}));
@@ -249,22 +281,33 @@ async fn membership_composes_with_counts_distinct_and_entry_rules_in_json_and_sp
 }
 
 #[tokio::test]
-async fn rules_compare_submitted_values_before_numeric_decoding_or_recovery() {
+async fn typed_collection_membership_matches_decoded_numeric_values_while_untyped_values_stay_raw() {
     let app = app();
     app.post("/api/codes")
         .json(json!({"codes": [1], "options": {"selected": 1}}))
         .await
         .assert_ok();
     app.post("/api/codes")
-        .json(json!({"codes": [1, "2"], "options": null}))
+        .json(json!({"codes": ["1", "03"], "options": {"selected": "+1"}}))
         .await
         .assert_ok()
-        .assert_json(json!({"codes": [1, 2], "options": null}));
+        .assert_json(json!({"codes": [1, 3], "options": {"selected": 1}}));
+    for forbidden in [json!([1, "2"]), json!([1, "02"]), json!([1, "+2"])] {
+        app.post("/api/codes")
+            .json(json!({"codes": forbidden, "options": null}))
+            .await
+            .assert_status(422)
+            .assert_json(json!({"errors": {
+                "codes": ["The codes field must not contain any of the following: 2."]
+            }}));
+    }
     app.post("/api/codes")
         .form([("codes[7]", "1"), ("codes[42]", "2")])
         .await
         .assert_status(422)
-        .assert_json(json!({"errors": {"codes": ["The codes field is missing a required value."]}}));
+        .assert_json(json!({"errors": {
+            "codes": ["The codes field must not contain any of the following: 2."]
+        }}));
     app.post("/api/codes")
         .json(json!({"codes": ["invalid", 2], "options": {"one": "1", "two": 2}}))
         .await
@@ -272,7 +315,7 @@ async fn rules_compare_submitted_values_before_numeric_decoding_or_recovery() {
         .assert_json(json!({"errors": {
             "codes": ["The codes field is missing a required value.", "The codes field must not contain any of the following: 2."],
             "codes.0": ["The codes.0 field must be an integer."],
-            "options": ["The options field is missing a required value.", "The options field must not contain any of the following: 2."]
+            "options": ["The options field must not contain any of the following: 2."]
         }}));
     app.post("/api/mixed")
         .json(json!({"values": ["editor", 1, -2, true, null, {"id": 7}]}))

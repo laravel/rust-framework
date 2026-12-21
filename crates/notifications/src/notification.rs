@@ -380,7 +380,7 @@ pub trait ToChannel<C: Channel, N> {
 /// ```
 pub use laravel_rust_queue_macros::notification_channel as channel;
 
-/// The queued job that sends one message on a package channel...
+/// The queued job that sends one message on a package channel.
 #[doc(hidden)]
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(bound = "")]
@@ -630,7 +630,7 @@ impl<'a, N: Sync, T: Notification<N>> IntoFuture for PendingSend<'a, N, T> {
             let context = Context::expect_for("laravel::notification::send()", self.caller);
             let deliveries = prepare(&context, &self.notification, &self.notifiables)?;
 
-            if let Some(recording) = Fakes::of(&context).active() {
+            if let Some(recording) = context.part::<Fakes>().active() {
                 recording.record(self.notification, with_routes::<N, T>(deliveries), false);
                 return Ok(());
             }
@@ -699,7 +699,7 @@ impl<'a, N: Sync, T: Notification<N>> IntoFuture for PendingQueue<'a, N, T> {
             let context = Context::expect_for("laravel::notification::queue()", self.caller);
             let deliveries = prepare(&context, &self.notification, &self.notifiables)?;
 
-            if let Some(recording) = Fakes::of(&context).active() {
+            if let Some(recording) = context.part::<Fakes>().active() {
                 for (_, messages) in &deliveries {
                     for message in messages {
                         message.queue_placement(&context, &self.placement)?;
@@ -711,7 +711,7 @@ impl<'a, N: Sync, T: Notification<N>> IntoFuture for PendingQueue<'a, N, T> {
                     recording.record(notification, deliveries, true);
                     Ok(())
                 };
-                return delivery::record(record).await;
+                return crate::queue::after_commit(record).await;
             }
             for message in deliveries.into_iter().flat_map(|(_, messages)| messages) {
                 message.queue(&context, &self.placement, type_name::<T>()).await?;
@@ -733,7 +733,7 @@ impl<N, T> fmt::Debug for PendingQueue<'_, N, T> {
 }
 
 /// Pick each notifiable's channels and build their messages, leaving out notifiables that
-/// receive none...
+/// receive none.
 fn prepare<'n, N, T: Notification<N>>(
     context: &Context,
     notification: &T,
@@ -768,7 +768,7 @@ fn with_routes<N, T: Notification<N>>(deliveries: Vec<(&N, Vec<sealed::Prepared>
 }
 
 /// What a channel does: `Mail` and `Sms` implement it directly, and package channels through
-/// [`Channel`](super::Channel)...
+/// [`Channel`](super::Channel).
 mod sealed {
     use std::any::Any;
     use std::fmt;
@@ -827,7 +827,7 @@ mod sealed {
         }
     }
 
-    /// A package channel's message with its route, which hides the channel's types...
+    /// A package channel's message with its route, which hides the channel's types.
     pub trait Outgoing: fmt::Debug + Send {
         fn channel(&self) -> &'static str;
 

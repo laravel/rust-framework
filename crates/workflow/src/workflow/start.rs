@@ -6,13 +6,14 @@ use std::panic::Location;
 use futures_util::future::BoxFuture;
 
 use super::advance::{self, encode_context};
-use super::store::NewRun;
+use super::store::{Created, NewRun};
 use super::{Fakes, Manager, RunId, Workflow};
 use crate::Result;
 use crate::context::{Context, Internals};
 use crate::queue::__queueable::ModelRows;
 use crate::queue::{QueueManager, QueueManagerInternals as _};
 use crate::time::Moment;
+use crate::time::MomentInternals as _;
 
 /// A run that hasn't been saved yet, built by [`Workflow::start`](super::Workflow::start).
 ///
@@ -49,6 +50,7 @@ pub struct PendingStart<W, S = RunId> {
     attributes: BTreeMap<String, String>,
     unique: Option<String>,
     purge: bool,
+    tokens: Vec<String>,
     caller: &'static Location<'static>,
     started: PhantomData<fn() -> S>,
 }
@@ -89,6 +91,7 @@ impl<W: Workflow> PendingStart<W> {
             attributes: BTreeMap::new(),
             unique: None,
             purge: false,
+            tokens: Vec::new(),
             caller: Location::caller(),
             started: PhantomData,
         }
@@ -127,6 +130,7 @@ impl<W: Workflow> PendingStart<W> {
             attributes: self.attributes,
             unique: Some(key.into()),
             purge: self.purge,
+            tokens: self.tokens,
             caller: self.caller,
             started: PhantomData,
         }
@@ -161,6 +165,34 @@ impl<W: Workflow, S> PendingStart<W, S> {
         self
     }
 
+    /// Make the run own `token` from its start, so the values that
+    /// [`workflow::resume`](super::resume) gives the token before the run reaches its wait are
+    /// kept for the run.
+    ///
+    /// For example, a step might ask a payment gateway to charge a card, and the gateway's webhook
+    /// might arrive before the step returns. Without the claim, no run owns the token until the
+    /// run reaches [`wait_for`](super::Run::wait_for), so the webhook's resume finds no run:
+    ///
+    /// ```no_run
+    /// # #[derive(laravel::queue::Queueable)]
+    /// # pub struct ChargeOrder { pub order_id: i64 }
+    /// # #[laravel::workflow::workflow]
+    /// # impl ChargeOrder { async fn handle(self, run: &laravel::workflow::Run) -> laravel::Result<()> { Ok(()) } }
+    /// # async fn example(order_id: i64) -> laravel::Result<()> {
+    /// let run_id = ChargeOrder { order_id }
+    ///     .start()
+    ///     .claim(format!("orders.{order_id}.charged"))
+    ///     .await?;
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// Awaiting the start fails if an unfinished run already owns the token, with an error that
+    /// names that run. You may call `claim` once for each token.
+    pub fn claim(mut self, token: impl AsRef<str>) -> Self {
+        self.tokens.push(token.as_ref().to_owned());
+        self
+    }
+
     /// Delete the run's data when it completes, fails, or is cancelled.
     ///
     /// The store deletes the run's input, output, and error, and its steps' outputs and errors.
@@ -179,8 +211,12 @@ impl<W: Workflow, S> PendingStart<W, S> {
         let mut rows = ModelRows::new();
         let input = crate::queue::store_queueable("workflow", W::NAME, &self.workflow, &mut rows)?;
         let id = RunId::generate();
-        if Fakes::of(&context).record(W::NAME, &input, rows, &connection, &queue) {
-            return Ok(Started::New(id));
+        if let Some(recording) = Fakes::of(&context).active() {
+            return start_after_commit(id, async move {
+                recording.record(W::NAME, input, rows, connection, queue);
+                Ok(None)
+            })
+            .await;
         }
 
         let created_at = advance::now();
@@ -200,26 +236,66 @@ impl<W: Workflow, S> PendingStart<W, S> {
             attributes: self.attributes,
             unique: self.unique,
             purge: self.purge,
+            tokens: self.tokens,
         };
         let store = Manager::of(context.services()).store()?;
-        let start = move || async move {
+        start_after_commit(id, async move {
             let (connection, queue) = (run.connection.clone(), run.queue.clone());
-            if let Some(existing) = store.create(run).await? {
-                return Ok(Started::Existing(existing));
+            match store.create(run).await? {
+                Created::Saved => {}
+                Created::Existing(existing) => return Ok(Some(existing)),
+                Created::Taken { token, owner } => {
+                    return Err(crate::error::fail(format!(
+                        "the workflow `{}` can't claim the token `{token}`, which the unfinished run `{owner}` owns",
+                        W::NAME
+                    )));
+                }
             }
             advance::schedule(id, W::NAME, &connection, &queue, Some(wake_at)).await?;
 
-            Ok(Started::New(id))
-        };
-
-        #[cfg(feature = "database")]
-        if crate::db::callbacks::current().is_some() {
-            crate::db::after_commit(move || async move { start().await.map(drop) }).await?;
-            return Ok(Started::Pending(id));
-        }
-
-        start().await
+            Ok(None)
+        })
+        .await
     }
+}
+
+/// Build a new run that starts now, with no attributes, for in-process workflow tests.
+#[must_use]
+pub fn starting_run(
+    workflow: String,
+    input: String,
+    context: &Context,
+    (connection, queue): (String, String),
+    tokens: Vec<String>,
+) -> NewRun {
+    let now = advance::now();
+    NewRun {
+        id: RunId::generate(),
+        workflow,
+        input,
+        context: encode_context(context).unwrap_or_default(),
+        connection,
+        queue,
+        created_at: now,
+        wake_at: now,
+        attributes: BTreeMap::new(),
+        unique: None,
+        purge: false,
+        tokens,
+    }
+}
+
+async fn start_after_commit(
+    id: RunId,
+    start: impl Future<Output = Result<Option<RunId>>> + Send + 'static,
+) -> Result<Started> {
+    #[cfg(feature = "database")]
+    if crate::db::callbacks::current().is_some() {
+        crate::db::after_commit(move || async move { start.await.map(drop) }).await?;
+        return Ok(Started::Pending(id));
+    }
+
+    Ok(start.await?.map_or(Started::New(id), Started::Existing))
 }
 
 impl<W: Workflow> IntoFuture for PendingStart<W> {

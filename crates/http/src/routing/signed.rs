@@ -1,3 +1,4 @@
+use std::fmt::Write;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::handler::{HandlerId, RouteHandler};
@@ -8,6 +9,7 @@ use crate::context::{Context, Internals};
 use crate::crypt::hmac;
 use crate::error::Result;
 use crate::time::Moment;
+use crate::time::MomentInternals as _;
 
 const SIGNATURE: &str = "signature";
 const EXPIRES: &str = "expires";
@@ -25,7 +27,7 @@ const EXPIRES: &str = "expires";
 /// ```no_run
 /// # mod newsletter { pub async fn unsubscribe() {} }
 /// # fn handler() -> laravel::Result<()> {
-/// // An absolute URL ending in /unsubscribe/1?signature=…...
+/// // An absolute URL ending in /unsubscribe/1?signature=...
 /// let url = laravel::url::signed_route(newsletter::unsubscribe, 1)?;
 /// # Ok(())
 /// # }
@@ -105,7 +107,7 @@ fn sign_route(
     parameters: impl RouteParams,
     expires: Option<SystemTime>,
 ) -> Result<String> {
-    let mut params = parameters.into_params();
+    let params = parameters.into_params();
 
     if let Some((name, _)) = params
         .named
@@ -117,14 +119,14 @@ fn sign_route(
         )));
     }
 
-    if let Some(expires) = expires {
-        params.named.push((EXPIRES.to_owned(), Box::new(unix_seconds(expires))));
-    }
-
-    let Destination { origin, path } =
+    let Destination { origin, mut path } =
         context
             .part::<crate::routing::RouteTable>()
             .destination(handler, params, context.origin())?;
+    if let Some(expires) = expires {
+        let separator = if path.contains('?') { '&' } else { '?' };
+        let _ = write!(path, "{separator}{EXPIRES}={}", unix_seconds(expires));
+    }
     sign_path(&context.config().app, &origin, &path)
 }
 

@@ -6,7 +6,9 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-publish.workspace = true
+homepage.workspace = true
+documentation.workspace = true
+readme.workspace = true
 
 [features]
 # For the macro crates' tests: `columns`, which reads where an expansion's tokens are spanned.

@@ -32,6 +32,12 @@
 //! event listener fails, `schedule:run` exits with status `1`. On `SIGINT` or `SIGTERM`, it stops
 //! starting new tasks and sub-minute repeats, and waits for the tasks that are already running.
 //!
+//! `schedule:interrupt` stops the sub-minute repeats of every `schedule:run` in progress that
+//! uses the same cache store, and those runs exit once their running tasks finish. A run notices
+//! the signal within a second, and a run that starts after the signal ignores it. With the
+//! `memory` store, `schedule:interrupt` warns that other processes won't see the signal. With the
+//! `discard` store, it fails.
+//!
 //! A sub-minute task's repeats count from when `schedule:run` started. For example, when
 //! `schedule:run` starts at `12:00:23`, it runs an `every_ten_seconds` task right away, then
 //! around `:33`, `:43`, and `:53`. Each repeat checks the task's constraints again. When a repeat

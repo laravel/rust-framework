@@ -1,11 +1,12 @@
 use laravel::Application;
-use laravel::config::Config;
-use laravel::config::Env;
+use laravel::config::{Config, Env};
 use laravel::crypt::{Cipher, Encrypter};
 use laravel::foundation::{ApplicationBuilder, StartupError};
 use laravel::http::Request;
 use laravel::routing::Router;
 use laravel::testing::MakesHttpRequests;
+
+use crate::support::TempDir;
 
 struct Billing {
     currency: String,
@@ -20,27 +21,89 @@ fn billing(env: Env) -> ApplicationBuilder {
 }
 
 #[tokio::test]
-async fn testing_applications_read_a_fixed_environment_with_their_own_key() {
+async fn testing_applications_fill_unset_defaults_with_their_own_key() {
+    let dir = TempDir::new("config-empty");
+
     let configure = || {
-        Application::configure()
-            .for_testing("/srv/bookings")
-            .with_routing(|routing, _| {
-                routing.web(|route: &mut Router| {
-                    route.get("/remember", |request: Request| async move {
-                        request.session()?.put("name", "Taylor");
-                        Ok::<_, laravel::Error>(())
-                    });
+        Application::configure().for_testing(&dir).with_routing(|routing, _| {
+            routing.web(|route: &mut Router| {
+                route.get("/remember", |request: Request| async move {
+                    request.session()?.put("name", "Taylor");
+                    Ok::<_, laravel::Error>(())
                 });
-            })
+            });
+        })
     };
     let app = configure().create();
     let other = configure().create();
 
     assert!(app.config().app.debug);
-    assert_eq!(app.config().app.base_path, std::path::Path::new("/srv/bookings"));
+    assert_eq!(app.config().app.base_path, *dir);
     assert_eq!(app.config().hashing.rounds, 4);
     assert_ne!(app.config().app.key, other.config().app.key);
     app.get("/remember").await.assert_ok();
+}
+
+#[test]
+fn testing_applications_read_dotenv_and_prefer_env_testing_with_code_overrides() {
+    let dir = TempDir::new("config-dotenv");
+
+    let key = Encrypter::generate_key(Cipher::Aes256Cbc);
+    std::fs::write(
+        dir.join(".env"),
+        format!(
+            "APP_NAME=Acme\n\
+             APP_ENV=local\n\
+             APP_KEY={key}\n\
+             BCRYPT_ROUNDS=12\n\
+             CACHE_STORE=database\n\
+             BILLING_CURRENCY=eur\n"
+        ),
+    )
+    .unwrap();
+
+    let app = Application::configure()
+        .for_testing(&dir)
+        .with_envs([("CACHE_STORE", "memory"), ("BCRYPT_ROUNDS", "4")])
+        .with_config(|config, env| {
+            config.set(Billing {
+                currency: env.get("BILLING_CURRENCY").unwrap_or_else(|| "usd".to_owned()),
+            });
+        })
+        .create();
+
+    assert_eq!(app.config().app.name, "Acme");
+    assert_eq!(app.config().app.env, laravel::config::app::Environment::Testing);
+    assert_eq!(app.config().app.key.as_deref(), Some(key.as_str()));
+    assert_eq!(app.config().cache.default, "memory");
+    assert_eq!(app.config().hashing.rounds, 4);
+    assert_eq!(app.config().section::<Billing>().currency, "eur");
+
+    // Removing a code override lets the `.env` value take effect...
+    let from_dotenv = Application::configure().for_testing(&dir).create();
+    assert_eq!(from_dotenv.config().cache.default, "database");
+    assert_eq!(from_dotenv.config().hashing.rounds, 12);
+
+    // `.env.testing` replaces `.env` when present, and blank `APP_KEY=` falls back to a fresh key...
+    std::fs::write(
+        dir.join(".env.testing"),
+        "APP_NAME=\"Acme Testing\"\nAPP_KEY=\nBILLING_CURRENCY=gbp\n",
+    )
+    .unwrap();
+    let from_env_testing = Application::configure()
+        .for_testing(&dir)
+        .with_config(|config, env| {
+            config.set(Billing {
+                currency: env.get("BILLING_CURRENCY").unwrap_or_else(|| "usd".to_owned()),
+            });
+        })
+        .create();
+
+    assert_eq!(from_env_testing.config().app.name, "Acme Testing");
+    assert_eq!(from_env_testing.config().section::<Billing>().currency, "gbp");
+    assert!(from_env_testing.config().app.key.is_some());
+    assert_ne!(from_env_testing.config().app.key.as_deref(), Some(key.as_str()));
+    assert_eq!(from_env_testing.config().hashing.rounds, 4);
 }
 
 #[test]
@@ -151,14 +214,16 @@ async fn quotes_a_container_passes_along_are_removed() {
 
     let response = app.get("/remember").await;
     response.assert_ok();
-    let session = response
-        .headers()
-        .get_all("set-cookie")
-        .iter()
-        .filter_map(|cookie| cookie.to_str().ok())
-        .find(|cookie| cookie.starts_with("my_app_session="))
-        .expect("the session cookie is set");
-    assert!(session.contains("; Secure"), "{session}");
+    for name in ["my_app_session=", "XSRF-TOKEN="] {
+        let cookie = response
+            .headers()
+            .get_all("set-cookie")
+            .iter()
+            .filter_map(|cookie| cookie.to_str().ok())
+            .find(|cookie| cookie.starts_with(name))
+            .unwrap_or_else(|| panic!("missing cookie: {name}"));
+        assert!(cookie.contains("; Secure"), "{cookie}");
+    }
 }
 
 #[test]
@@ -168,11 +233,4 @@ fn invalid_keys_dont_stop_the_application() {
         .expect("key:generate can repair the key");
 
     assert!(app.encrypter().is_err());
-}
-
-#[test]
-fn obsolete_timezone_settings_do_not_affect_startup() {
-    billing(Env::from_iter([("APP_TIMEZONE", "Mars/Olympus_Mons")]))
-        .try_create()
-        .expect("APP_TIMEZONE is no longer a configuration option");
 }

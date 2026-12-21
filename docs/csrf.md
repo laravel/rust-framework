@@ -33,11 +33,11 @@ Laravel protects your application from these requests by default. The `web` [mid
 The `PreventRequestForgery` middleware in the `web` group checks each request in two steps:
 
 1. If the browser's `Sec-Fetch-Site` header says the request comes from your application's own origin, the middleware lets it through. Modern browsers send this header over HTTPS, so this step covers nearly every request from your own pages.
-2. Otherwise, the request must carry the CSRF token stored in the user's [session](session.md). If the token is missing or doesn't match, the middleware rejects the request with a `419` response.
+2. Otherwise, the request must carry the CSRF token stored in the user's [session](session.md). If the token is missing or doesn't match, the middleware rejects the request with a `403` response carrying an `X-CSRF-Error: token-mismatch` header.
 
 Another site can't read your user's token, so it can't forge a request that carries it. Laravel also changes the token each time the user logs in or out.
 
-If your application uses [Inertia](inertia.md), you may send users back to their form with a message instead of showing them the `419` page. To learn more, check out the Inertia guide's section on [expired pages](inertia.md#expired-pages).
+If your application uses [Inertia](inertia.md), you may send users back to their form with a message instead of showing them the `403` page. To learn more, check out the Inertia guide's section on [expired pages](inertia.md#expired-pages).
 
 <a name="sending-the-token"></a>
 ## Sending the token
@@ -60,7 +60,7 @@ An HTML form sends the token in a hidden `_token` field. You don't need to write
 <a name="javascript-and-inertia"></a>
 ### JavaScript and Inertia
 
-JavaScript requests usually need no extra work. On every response from a route in the `web` group, the `PreventRequestForgery` middleware puts the CSRF token in an `XSRF-TOKEN` cookie. HTTP clients such as Axios, and the [Inertia](inertia.md) client, read that cookie and automatically send its value back in an `X-XSRF-TOKEN` header.
+The `PreventRequestForgery` middleware in the `web` group puts the CSRF token in an `XSRF-TOKEN` cookie. Axios and [Inertia](inertia.md) read that cookie and automatically send its value back in an `X-XSRF-TOKEN` header.
 
 Some clients, such as the browser's built-in `fetch`, don't read the cookie. For those, send the token in an `X-CSRF-TOKEN` header instead. First, render the token in a `<meta>` tag in your layout view with `csrf_token()`:
 

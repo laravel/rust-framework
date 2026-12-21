@@ -10,11 +10,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::stream::{FuturesUnordered, StreamExt};
+use tokio::task::JoinHandle;
 use tokio::time::Instant;
 use tracing::Instrument;
 
 use self::control::{Next, Signals};
 use super::QueueManager;
+use super::driver::stopped;
 use super::events::JobOutcome;
 use super::worker::{Processed, Worker};
 use crate::console::markup::clean;
@@ -73,14 +75,7 @@ impl Work {
         } else {
             self.queue.clone()
         };
-        console.info(format!(
-            "Processing jobs from {}. Press Ctrl+C to stop.",
-            queues
-                .iter()
-                .map(|queue| format!("`{connection}:{queue}`"))
-                .collect::<Vec<_>>()
-                .join(", "),
-        ));
+        announce(&connection, &queues, console);
 
         let deadline = self
             .max_time
@@ -102,7 +97,7 @@ impl Work {
             if running.len() >= usize::from(self.concurrency) {
                 tokio::select! {
                     biased;
-                    Ok(()) = stop.changed() => {}
+                    () = stopped(&mut stop) => {}
                     Some(finished) = running.next() => lost = lost.or(write(finished, console)),
                 }
                 continue;
@@ -118,11 +113,7 @@ impl Work {
             let reserved = if unpaused.is_empty() {
                 Ok(None)
             } else {
-                tokio::select! {
-                    biased;
-                    Ok(()) = stop.changed() => continue,
-                    reserved = worker.reserve(&unpaused).instrument(untraced()) => reserved,
-                }
+                worker.reserve(&unpaused, &mut stop).instrument(untraced()).await
             };
             let wait = match reserved {
                 Ok(Some(job)) => {
@@ -132,15 +123,13 @@ impl Work {
                     running.push(crate::task::spawn(async move { worker.process(job).await }));
                     continue;
                 }
-                Ok(None) if self.stop_when_empty && running.is_empty() => break,
+                Ok(None) if *stop.borrow() || (self.stop_when_empty && running.is_empty()) => break,
                 Ok(None) => {
                     error_wait = None;
                     (!self.stop_when_empty).then_some(sleep)
                 }
                 Err(error) if self.stop_when_empty || stops_worker(&error) => {
-                    while let Some(finished) = running.next().await {
-                        let _ = write(finished, console);
-                    }
+                    drain(&mut running, console).await;
                     return Err(error);
                 }
                 Err(error) => {
@@ -158,9 +147,12 @@ impl Work {
                 }
             };
 
+            if *stop.borrow() {
+                break;
+            }
             tokio::select! {
                 biased;
-                Ok(()) = stop.changed() => {}
+                () = stopped(&mut stop) => {}
                 Some(finished) = running.next(), if !running.is_empty() => lost = lost.or(write(finished, console)),
                 () = tokio::time::sleep(wait.unwrap_or_default()), if wait.is_some() => {}
             }
@@ -171,12 +163,39 @@ impl Work {
             1 => console.info("Waiting for 1 running job to finish."),
             running => console.info(format!("Waiting for {running} running jobs to finish.")),
         }
-        while let Some(finished) = running.next().await {
-            lost = lost.or(write(finished, console));
-        }
-
-        lost.map_or(Ok(()), Err)
+        lost.or(drain(&mut running, console).await).map_or(Ok(()), Err)
     }
+}
+
+/// Start the worker's ticks and say which queues it works.
+fn announce(connection: &str, queues: &[String], console: &mut Console) {
+    // Tests run the worker with a captured console, and run ticks themselves...
+    if !console.is_captured() {
+        let context = Context::expect("queue:work");
+        crate::task::ticks::start(
+            &context,
+            crate::foundation::Host::Worker {
+                connection: connection.to_owned(),
+                queues: queues.to_vec(),
+            },
+        );
+    }
+    let queues: Vec<_> = queues.iter().map(|queue| format!("`{connection}:{queue}`")).collect();
+
+    console.info(format!(
+        "Processing jobs from {}. Press Ctrl+C to stop.",
+        queues.join(", ")
+    ));
+}
+
+/// Wait for every running job, and return the first error that stops the worker.
+async fn drain(running: &mut FuturesUnordered<JoinHandle<Result<Processed>>>, console: &mut Console) -> Option<Error> {
+    let mut lost = None;
+    while let Some(finished) = running.next().await {
+        lost = lost.or(write(finished, console));
+    }
+
+    lost
 }
 
 fn stops_worker(error: &Error) -> bool {
@@ -208,6 +227,10 @@ fn write(
 
 /// One line per attempt: the job's name, how it ended, and how long it ran, with the error below.
 fn report(processed: &Processed, console: &mut Console) {
+    // Failures are reported to the logs, so `--quiet` hides every job line...
+    if console.is_quiet() {
+        return;
+    }
     let duration = console.muted(&elapsed(processed.duration));
     let name = type_label(&processed.name);
     let mut line = match processed.outcome {
@@ -220,10 +243,20 @@ fn report(processed: &Processed, console: &mut Console) {
     }
     match processed.outcome {
         JobOutcome::Succeeded => console.success(line),
-        JobOutcome::Released | JobOutcome::Deleted | JobOutcome::Debounced => console.info(line),
+        JobOutcome::Released | JobOutcome::Deleted | JobOutcome::Debounced | JobOutcome::MissingModels => {
+            console.info(line);
+        }
         JobOutcome::Retrying => console.warn(line),
         JobOutcome::Failed => console.error(line),
     }
+}
+
+/// The time `hours` ago, which `queue:flush` and `queue:prune-batches` delete records from before.
+#[cfg(feature = "database")]
+fn hours_ago(hours: u32) -> jiff::Timestamp {
+    crate::clock::system_timestamp()
+        .checked_sub(Duration::from_secs(u64::from(hours) * 3600))
+        .unwrap_or(jiff::Timestamp::MIN)
 }
 
 /// Delete all jobs on a queue.
@@ -233,14 +266,20 @@ struct Clear {
     /// The queue connection to clear.
     connection: Option<String>,
     /// The queue to clear, instead of the connection's.
-    #[arg(long)]
+    #[arg(long, value_name = "QUEUE")]
     queue: Option<String>,
+    /// Clear without asking for confirmation in production.
+    #[arg(long)]
+    force: bool,
 }
 
 #[crate::console::command]
 impl Clear {
-    async fn handle(self, manager: Inject<QueueManager>, console: &mut Console) -> Result<()> {
+    async fn handle(self, manager: Inject<QueueManager>, console: &mut Console) -> Result<u8> {
         let (connection, queue) = manager.route(self.connection.as_deref(), self.queue.as_deref())?;
+        if !console.confirm_to_proceed(self.force).await? {
+            return Ok(1);
+        }
         let deleted = manager.driver(&connection).await?.clear(&queue).await?;
 
         match deleted {
@@ -248,6 +287,6 @@ impl Clear {
             1 => console.success(format!("1 job cleared from `{connection}:{queue}`.")),
             deleted => console.success(format!("{deleted} jobs cleared from `{connection}:{queue}`.")),
         }
-        Ok(())
+        Ok(0)
     }
 }

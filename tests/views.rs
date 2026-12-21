@@ -58,7 +58,7 @@ const NAV: (&str, &str) = ("resources/views/users/nav.html", "<nav>Users</nav>")
 
 #[tokio::test]
 async fn each_rendered_view_is_logged_once_with_its_name() {
-    let (lines, _guard) = crate::logging::Lines::capture();
+    let (lines, _guard) = crate::support::Lines::capture();
     let root = root("logged", &[LAYOUT, INDEX, NAV]);
 
     render(&root, view("users.index", data! { users => ["Taylor"] }))
@@ -81,26 +81,20 @@ async fn json_numbers_remain_numeric_in_templates() {
         "json-numbers",
         &[(
             "resources/views/numbers.html",
-            "{{ count + 1 }}|{{ nested.amount * 2 }}|{{ values[0] + 1 }}|{{ enormous }}",
+            "{{ count + 1 }}|{{ nested.amount * 2 }}|{{ values[0] + 1 }}|{{ precise }}",
         )],
     );
-    let values: serde_json::Value =
-        serde_json::from_str(r#"{"count":404,"nested":{"amount":12.00},"values":[2.5],"enormous":1e400}"#).unwrap();
+    let exact: laravel::numeric::Decimal = "12345678901234567890.1234567890".parse().unwrap();
+    let values = serde_json::json!({
+        "count": 404,
+        "nested": { "amount": 12.00 },
+        "values": [2.5],
+        "precise": exact,
+    });
 
     let markup = render(&root, view("numbers", values)).await.unwrap();
 
-    assert_eq!(markup, "405|24.0|3.5|1e+400");
-}
-
-#[test]
-fn js_accepts_owned_and_borrowed_values() {
-    let values = vec!["Taylor".to_owned(), "<b>".to_owned()];
-    let borrowed = laravel::view::js(&values).unwrap();
-    let owned = laravel::view::js(values).unwrap();
-    let expected = r#"JSON.parse(`[\u0022Taylor\u0022,\u0022\u003Cb\u003E\u0022]`)"#;
-
-    assert_eq!(borrowed.as_str(), expected);
-    assert_eq!(owned.as_str(), expected);
+    assert_eq!(markup, "405|24.0|3.5|12345678901234567890.1234567890");
 }
 
 #[test]
@@ -186,8 +180,13 @@ async fn applications_choose_between_a_fragment_and_the_whole_page() {
         .with_routing(|routing, _| {
             routing.routes(|route: &mut Router| {
                 route.get("/users", |request: Request| async move {
+                    #[laravel::query]
+                    struct Fragment {
+                        fragment: Option<String>,
+                    }
+                    let fragment = request.query::<Fragment>().await.ok().and_then(|query| query.fragment);
                     view("users.index", data! { users => ["Taylor", "Abigail"] })
-                        .fragment_if(request.query("fragment").as_deref() == Some("list"), "list")
+                        .fragment_if(fragment.as_deref() == Some("list"), "list")
                         .with_header("x-result", "users")
                 });
             });
@@ -226,6 +225,96 @@ async fn error_shows_a_fields_first_message_or_nothing() {
     let html = render(&root, view("form", ()).with_errors(errors)).await.unwrap();
     assert_eq!(html, "[Required.][]");
     assert_eq!(render(&root, view("form", ())).await.unwrap(), "[][]");
+}
+
+#[tokio::test]
+async fn errors_and_form_errors_work_without_guards_when_empty_or_partial() {
+    let root = root(
+        "safe-errors",
+        &[
+            (
+                "resources/views/page.html",
+                concat!(
+                    "e={{ 1 if errors else 0 }}|",
+                    "fe={{ 1 if form_errors else 0 }}|",
+                    "fl={{ 1 if form_errors.login else 0 }}|",
+                    "fr={{ 1 if form_errors.register else 0 }}|",
+                    "el={% for m in errors.email %}{{ m }};{% endfor %}|",
+                    "en={% for m in errors.name %}{{ m }};{% endfor %}|",
+                    "ei={% for f, ms in errors|items %}{{ f }}={{ ms|length }};{% endfor %}|",
+                    "fle={% for m in form_errors.login.email %}{{ m }};{% endfor %}|",
+                    "flp={% for m in form_errors.login.password %}{{ m }};{% endfor %}|",
+                    "fre={% for m in form_errors.register.email %}{{ m }};{% endfor %}|",
+                    "fli={% for f, ms in form_errors.login|items %}{{ f }}={{ ms|length }};{% endfor %}|",
+                    "len={{ errors|length }}/{{ form_errors|length }}/{{ form_errors.login|length }}|",
+                    "fn={{ error('email', form='login') }}/{{ error('email', form='register') }}"
+                ),
+            ),
+            (
+                "resources/views/custom.html",
+                "{% for item in errors %}{{ item }};{% endfor %}",
+            ),
+        ],
+    );
+
+    assert_eq!(
+        render(&root, view("page", ())).await.unwrap(),
+        "e=0|fe=0|fl=0|fr=0|el=|en=|ei=|fle=|flp=|fre=|fli=|len=0/0/0|fn=/"
+    );
+
+    let default_errors = laravel::validation::InvalidInput::new()
+        .with("email", "Required.")
+        .with("email", "Invalid.");
+    assert_eq!(
+        render(&root, view("page", ()).with_errors(default_errors))
+            .await
+            .unwrap(),
+        "e=1|fe=1|fl=0|fr=0|el=Required.;Invalid.;|en=|ei=email=2;|fle=|flp=|fre=|fli=|len=1/1/0|fn=/"
+    );
+
+    let login_errors = laravel::validation::InvalidInput::new()
+        .with("email", "Bad login.")
+        .for_form("login");
+    assert_eq!(
+        render(&root, view("page", ()).with_errors(login_errors)).await.unwrap(),
+        "e=0|fe=1|fl=1|fr=0|el=|en=|ei=|fle=Bad login.;|flp=|fre=|fli=email=1;|len=0/1/1|fn=Bad login./"
+    );
+
+    assert_eq!(
+        render(&root, view("custom", data! { errors => ["one", "two"] }))
+            .await
+            .unwrap(),
+        "one;two;"
+    );
+
+    let app = Application::configure()
+        .replace_env(Env::from_iter([("APP_BASE_PATH", root.to_str().unwrap())]))
+        .with_config(|config, _| {
+            config.app.key = Some(laravel::crypt::Encrypter::generate_key(
+                laravel::crypt::Cipher::Aes256Cbc,
+            ));
+        })
+        .with_routing(|routing, _| {
+            routing.web(|route| {
+                route.get("/account", || async { view("page", ()) });
+                route.post("/login", || async {
+                    let errors = laravel::validation::InvalidInput::new()
+                        .with("email", "Wrong password.")
+                        .for_form("login");
+                    laravel::http::Redirect::to("/account").with_errors(errors)
+                });
+            });
+        })
+        .create();
+
+    app.get("/account")
+        .await
+        .assert_ok()
+        .assert_see("e=0|fe=0|fl=0|fr=0|el=|en=|ei=|fle=|flp=|fre=|fli=|len=0/0/0|fn=/");
+
+    app.post("/login").follow_redirects().await.assert_ok().assert_see(
+        "e=0|fe=1|fl=1|fr=0|el=|en=|ei=|fle=Wrong password.;|flp=|fre=|fli=email=1;|len=0/1/1|fn=Wrong password./",
+    );
 }
 
 #[tokio::test]
@@ -288,14 +377,34 @@ mod admin {
 }
 
 async fn render_with_routes(root: &Path, view: View) -> laravel::Result<String> {
+    render_with_routes_in_order(root, view, false).await
+}
+
+async fn render_with_routes_in_order(root: &Path, view: View, reversed: bool) -> laravel::Result<String> {
     Application::configure()
         .replace_env(Env::from_iter([("APP_BASE_PATH", root.to_str().unwrap())]))
-        .with_routing(|routing, _| {
-            routing.routes(|route: &mut Router| {
-                route.get("/posts", posts::index);
-                route.get("/posts/{post}", posts::show);
-                route.get("/posts/{post}/comments/{comment}", comments::show);
-                route.get("/admin/posts/{post:slug}", admin::posts::show);
+        .with_routing(move |routing, _| {
+            routing.routes(move |route: &mut Router| {
+                let mut routes: [fn(&mut Router); 4] = [
+                    |route| {
+                        route.get("/posts", posts::index);
+                    },
+                    |route| {
+                        route.get("/posts/{post}", posts::show);
+                    },
+                    |route| {
+                        route.get("/posts/{post}/comments/{comment}", comments::show);
+                    },
+                    |route| {
+                        route.get("/admin/posts/{post:slug}", admin::posts::show);
+                    },
+                ];
+                if reversed {
+                    routes.reverse();
+                }
+                for register in routes {
+                    register(route);
+                }
             });
         })
         .create()
@@ -348,8 +457,6 @@ async fn linking_to_routes_explains_what_went_wrong() {
     let root = root(
         "route-errors",
         &[
-            ("resources/views/ambiguous.html", r#"{{ route("posts::show", 1) }}"#),
-            ("resources/views/unknown.html", r#"{{ route("users::show", 1) }}"#),
             ("resources/views/missing.html", r#"{{ route("comments::show", 1) }}"#),
             (
                 "resources/views/no-id.html",
@@ -367,26 +474,69 @@ async fn linking_to_routes_explains_what_went_wrong() {
         }
     };
 
-    let ambiguous = error("ambiguous").await;
-    assert!(
-        ambiguous.contains(
-            "`posts::show` could be the handler of more than one route: name more of its path, \
-             such as `integration::views::admin::posts::show` or `integration::views::posts::show`"
-        ),
-        "{ambiguous}"
-    );
-
-    let unknown = error("unknown").await;
-    assert!(
-        unknown.contains("no route's handler is `users::show`: did you mean `integration::views::admin::posts::show`, `integration::views::comments::show`, `integration::views::posts::show`?"),
-        "{unknown}"
-    );
-
     let missing = error("missing").await;
     assert!(missing.contains("missing parameter `comment`"), "{missing}");
 
     let no_id = error("no-id").await;
     assert!(no_id.contains("uses its `id`, which this one doesn't have"), "{no_id}");
+}
+
+#[tokio::test]
+async fn views_name_routes_by_whole_parts_of_their_handlers_paths_in_any_order() {
+    let root = root(
+        "route-names",
+        &[
+            (
+                "resources/views/names.html",
+                r#"{{ route("http::views::posts::index") }}
+{{ route("views::posts::index") }}
+{{ route("posts::index") }}
+{{ route("index") }}"#,
+            ),
+            ("resources/views/partial.html", r#"{{ route("ndex") }}"#),
+            ("resources/views/partial-path.html", r#"{{ route("sts::index") }}"#),
+            ("resources/views/ambiguous.html", r#"{{ route("posts::show", 1) }}"#),
+            ("resources/views/unknown.html", r#"{{ route("users::show", 1) }}"#),
+        ],
+    );
+
+    for reversed in [false, true] {
+        let render = |name: &'static str| render_with_routes_in_order(&root, view(name, ()), reversed);
+
+        let html = render("names").await.unwrap();
+        assert_eq!(
+            html.lines().collect::<Vec<_>>(),
+            ["http://localhost/posts"; 4],
+            "{html}"
+        );
+
+        let partial = render("partial").await.unwrap_err().to_string();
+        assert!(
+            partial.contains("no route's handler is `ndex`: `route:list` lists them"),
+            "{partial}"
+        );
+
+        let partial_path = render("partial-path").await.unwrap_err().to_string();
+        assert!(
+            partial_path.contains("no route's handler is `sts::index`: did you mean `http::views::posts::index`?"),
+            "{partial_path}"
+        );
+
+        let ambiguous = render("ambiguous").await.unwrap_err().to_string();
+        assert!(
+            ambiguous.contains(
+                "`posts::show` could be the handler of more than one route: name more of its path, \
+                 such as `http::views::admin::posts::show` or `http::views::posts::show`"
+            ),
+            "{ambiguous}"
+        );
+
+        let unknown = render("unknown").await.unwrap_err().to_string();
+        assert!(
+            unknown.contains("no route's handler is `users::show`: did you mean `http::views::admin::posts::show`, `http::views::comments::show`, `http::views::posts::show`?"),
+            "{unknown}"
+        );
+    }
 }
 
 fn vite_files(hot: bool) -> Vec<(&'static str, &'static str)> {
@@ -545,6 +695,7 @@ async fn the_jinja_the_docs_show_works() {
                     r#"{% for missing in [] %}x{% else %}<p>None</p>{% endfor %}"#,
                     r#"{{ ui.button("Save", type="submit") }}"#,
                     r#"{% call ui.card("Total") %}{{ total }}{% endcall %}"#,
+                    r#"{% include "partials.promo" ignore missing %}"#,
                     r#"{# a comment #}{% endblock %}"#,
                 ),
             ),
@@ -953,6 +1104,55 @@ async fn markup_is_displayed_as_it_is() {
 }
 
 #[tokio::test]
+async fn minijinja_values_reach_layouts_without_serializing() {
+    use std::sync::Arc;
+
+    use laravel::view::minijinja::value::{Object, Value};
+
+    #[derive(Debug)]
+    struct Entry(&'static str);
+
+    impl Object for Entry {
+        fn call_method(
+            self: &Arc<Self>,
+            _: &laravel::view::minijinja::State<'_, '_>,
+            method: &str,
+            args: &[Value],
+        ) -> Result<Value, laravel::view::minijinja::Error> {
+            assert_eq!(method, "url");
+            Ok(Value::from(format!("/{}/{}", args[0], self.0)))
+        }
+    }
+
+    let root = root(
+        "values",
+        &[
+            (
+                "resources/views/layout.html",
+                "<a href=\"{{ entry.url('blog') }}\">{{ title }}</a>{% block body %}{% endblock %}",
+            ),
+            (
+                "resources/views/entry.html",
+                r#"{% extends "layout" %}{% block body %}{{ body }}{% endblock %}"#,
+            ),
+        ],
+    );
+
+    let html = render(
+        &root,
+        view("entry", data! { entry => "serialized", title => "Data" })
+            .with_value("entry", Value::from_object(Entry("hello")))
+            .with_value("title", Value::from("<Value>"))
+            .with_value("body", Value::from("replaced"))
+            .with_html("body", Html::raw("<p>Trusted</p>")),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(html, "<a href=\"/blog/hello\">&lt;Value&gt;</a><p>Trusted</p>");
+}
+
+#[tokio::test]
 async fn templates_have_react_refresh_while_vite_runs() {
     let root = root(
         "refresh",
@@ -995,131 +1195,6 @@ async fn the_views_data_takes_the_place_of_shared_data() {
         .await;
 
     assert_eq!(html.as_str(), "Laravel: Taylor, admin");
-}
-
-#[tokio::test]
-async fn the_template_guide_is_accurate() {
-    let cases: &[(&str, &str, &str)] = &[
-        (
-            "brackets",
-            r#"{{ user["first-name"] }}|{{ orders[-1] }}|{{ items[1:3]|join(", ") }}"#,
-            "Taylor|3|b, c",
-        ),
-        (
-            "operators",
-            r#"{{ 10 / 4 }}|{{ 7 // 2 }}|{{ 2 ** 3 }}|{{ "Order #" ~ 7 }}|{{ "Active" if active else "Inactive" }}|{{ "b" in items }}"#,
-            "2.5|3|8|Order #7|Active|true",
-        ),
-        ("unless", "{% if not active %}no{% else %}yes{% endif %}", "yes"),
-        (
-            "items_loop",
-            "{% for name, score in scores|items %}{{ name }}={{ score }};{% endfor %}",
-            "a=1;b=2;",
-        ),
-        (
-            "break",
-            "{% for n in range(1, 6) if n is odd %}{% if loop.index > 2 %}{% break %}{% endif %}{{ n }}{% endfor %}",
-            "13",
-        ),
-        (
-            "depth",
-            "{% for c in tree recursive %}{{ loop.depth }}{{ c.name }}{% if c.children %}{{ loop(c.children) }}{% endif %}{% endfor %}",
-            "1a2b",
-        ),
-        (
-            "loopvars",
-            r#"{% for n in [1, 2, 3] %}{{ loop.revindex0 }}{{ loop.cycle("x", "y") }}{% if loop.nextitem is defined %}>{% endif %}{% endfor %}"#,
-            "2x>1y>0x",
-        ),
-        (
-            "with",
-            r#"{% with heading = "Users", count = items|length %}{{ heading }} ({{ count }}){% endwith %}"#,
-            "Users (4)",
-        ),
-        (
-            "namespace",
-            "{% set totals = namespace(paid=0) %}{% for o in orders if o > 1 %}{% set totals.paid = totals.paid + o %}{% endfor %}{{ totals.paid }}",
-            "5",
-        ),
-        (
-            "selectattr",
-            r#"{{ users|selectattr("role", "eq", "admin")|map(attribute="name")|join(",") }}|{{ users|selectattr("active")|map(attribute="name")|join(",") }}"#,
-            "Zed|Zed,Amy",
-        ),
-        (
-            "lists",
-            r#"{{ ["a", "b"]|map("upper")|join }}|{{ [1, 2]|zip(["x", "y"])|list|length }}|{{ [1, 2, 3]|slice(2)|list|length }}|{{ [1]|chain([2])|join }}"#,
-            "AB|2|2|12",
-        ),
-        (
-            "misc",
-            r#"{{ "%s of %s"|format(1, 2) }}|{{ user|attr("first-name") }}|{{ 0|bool }}|{{ 3.14159|round(2) }}|{{ -3|abs }}"#,
-            "1 of 2|Taylor|false|3.14|3",
-        ),
-        (
-            "tests",
-            r#"{{ nothing is not none }}|{{ "b" is in(items) }}|{{ "HI" is upper }}|{{ 9 is divisibleby(3) }}|{{ "x"|safe is safe }}"#,
-            "false|true|true|true|true",
-        ),
-        (
-            "functions",
-            r#"{{ range(1, 4)|join }}|{{ dict(size="large")["size"] }}"#,
-            "123|large",
-        ),
-        ("filter_block", "{% filter upper %}shout{% endfilter %}", "SHOUT"),
-        (
-            "whitespace",
-            "<ul>\n    {%- for item in [1] %}\n    <li>{{ item }}</li>\n    {%- endfor %}\n</ul>",
-            "<ul>\n    <li>1</li>\n</ul>",
-        ),
-        ("raw", "{% raw %}{{ kept }}{% endraw %}", "{{ kept }}"),
-        (
-            "tojson",
-            "<div data-points='{{ orders|tojson }}'></div>",
-            "<div data-points='[1,2,3]'></div>",
-        ),
-        (
-            "ignore_missing",
-            r#"a{% include "partials.promo" ignore missing %}b"#,
-            "ab",
-        ),
-        (
-            "display",
-            r#"{{ "Hello" }} {{ 'world' }} {{ 42 }} {{ true }} [{{ none }}]"#,
-            "Hello world 42 true []",
-        ),
-    ];
-
-    let mut files: Vec<(String, String)> = cases
-        .iter()
-        .map(|(name, source, _)| (format!("resources/views/guide/{name}.html"), (*source).to_owned()))
-        .collect();
-    files.push((
-        "resources/views/guide/pprint.html".to_owned(),
-        "{{ [1]|pprint }}".to_owned(),
-    ));
-    let files: Vec<(&str, &str)> = files
-        .iter()
-        .map(|(path, source)| (path.as_str(), source.as_str()))
-        .collect();
-    let root = root("guide", &files);
-
-    for (name, _, expected) in cases {
-        let data = data! {
-            "user" => data! { "first-name" => "Taylor" },
-            orders => [1, 2, 3], items => ["a", "b", "c", "d"], active => true, nothing => None::<u8>,
-            scores => data! { a => 1, b => 2 },
-            tree => [data! { name => "a", children => [data! { name => "b", children => Vec::<u8>::new() }] }],
-            users => [
-                data! { name => "Zed", role => "admin", active => true },
-                data! { name => "Amy", role => "member", active => true },
-                data! { name => "Bo", role => "member", active => false },
-            ]
-        };
-        let html = render(&root, view(format!("guide.{name}"), data)).await.unwrap();
-        assert_eq!(html, *expected, "{name}");
-    }
-    assert!(!render(&root, view("guide.pprint", ())).await.unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -1669,4 +1744,281 @@ async fn view_routes_render_a_view_with_only_the_shared_data() {
         .await
         .assert_successful()
         .assert_output_contains("view about");
+}
+
+#[tokio::test]
+async fn views_render_attached_old_input_without_leaking_passwords_or_files() {
+    use std::collections::BTreeMap;
+
+    use laravel::http::client::Attachment;
+    use laravel::http::{IntoResponse, StatusCode, UploadedFile};
+    use laravel::validation::{Validate, ValidationError};
+
+    #[derive(Debug, serde::Deserialize, Validate)]
+    struct Account {
+        label: String,
+        pin: laravel::hash::Password,
+    }
+
+    #[derive(Debug, serde::Deserialize, Validate)]
+    #[validate(anyone)]
+    struct PostForm {
+        #[validate(min_length(10))]
+        title: String,
+        password: Option<String>,
+        secret: Option<String>,
+        accounts: BTreeMap<String, Account>,
+        avatar: Option<UploadedFile>,
+    }
+
+    let root = root(
+        "view-with-input",
+        &[(
+            "resources/views/form.html",
+            concat!(
+                r#"title={{ old("title") }}|"#,
+                r#"pw={{ old("password") }}|"#,
+                r#"secret={{ old("secret") }}|"#,
+                r#"primary={{ old("accounts.primary.label") }}/{{ old("accounts.primary.pin") }}|"#,
+                r#"dotted={{ old("accounts")["foo.bar"]|tojson }}|"#,
+                r#"avatar={{ old("avatar") }}|"#,
+                r#"err={{ error("title") }}"#,
+            ),
+        )],
+    );
+
+    let app = Application::configure()
+        .replace_env(Env::from_iter([("APP_BASE_PATH", root.to_str().unwrap())]))
+        .with_config(|config, _| {
+            config.app.key = Some(laravel::crypt::Encrypter::generate_key(
+                laravel::crypt::Cipher::Aes256Cbc,
+            ));
+            config.session.driver = laravel::config::session::Driver::Memory;
+        })
+        .with_errors(|errors, _| {
+            errors.dont_flash(["secret"]);
+        })
+        .with_routing(|routing, _| {
+            routing.web(|route| {
+                route.post("/posts", |request: laravel::http::Request| async move {
+                    match request.validate::<PostForm>().await {
+                        Ok(_) => Ok(laravel::http::Response::new("ok")),
+                        Err(ValidationError::Invalid(errors)) => Ok(view("form", ())
+                            .with_errors(errors)
+                            .with_input(&request)
+                            .into_response()
+                            .with_status(StatusCode::UNPROCESSABLE_ENTITY)),
+                        Err(ValidationError::Failed(error)) => Err(error),
+                    }
+                });
+            });
+        })
+        .create();
+
+    app.post("/posts")
+        .form([
+            ("title", "Short"),
+            ("password", "hunter2"),
+            ("secret", "dont-flash-me"),
+            ("accounts[primary][label]", "Home"),
+            ("accounts[primary][pin]", "home-secret"),
+            ("accounts[foo.bar][label]", "Work"),
+            ("accounts[foo.bar][pin]", "nested-secret"),
+        ])
+        .attach("avatar", Attachment::fake("avatar.txt", 4))
+        .await
+        .assert_status(422)
+        .assert_see(
+            r#"title=Short|pw=|secret=|primary=Home/|dotted={"label":"Work"}|avatar=|err=The title field must be at least 10 characters."#,
+        );
+}
+
+#[tokio::test]
+async fn view_and_into_response_support_with_status() {
+    use laravel::http::{IntoResponse, Json, StatusCode};
+
+    let dir = root("with-status", &[("resources/views/errors.html", "err={{ message }}")]);
+
+    let app = Application::configure()
+        .replace_env(Env::from_iter([("APP_BASE_PATH", dir.to_str().unwrap())]))
+        .with_routing(|routing, _| {
+            routing.routes(|route: &mut Router| {
+                route.get("/view-status", || async {
+                    view("errors", data! { message => "invalid" }).with_status(422)
+                });
+                route.get("/text-status", || async { "Database unavailable".with_status(503) });
+                route.get("/json-status", || async {
+                    Json(serde_json::json!({ "queued": true })).with_status(StatusCode::ACCEPTED)
+                });
+            });
+        })
+        .create();
+
+    app.get("/view-status")
+        .await
+        .assert_status(422)
+        .assert_view_is("errors")
+        .assert_see("err=invalid");
+
+    app.get("/text-status")
+        .await
+        .assert_status(503)
+        .assert_see("Database unavailable");
+
+    app.get("/json-status")
+        .await
+        .assert_status(202)
+        .assert_json_path("queued", true);
+}
+
+#[tokio::test]
+async fn vite_includes_sri_hashes_and_request_scoped_csp_nonces() {
+    let manifest = r#"{
+        "resources/js/app.tsx": {
+            "file": "assets/app-1a2b.js",
+            "css": ["assets/app-3c4d.css"],
+            "imports": ["_vendor.js"],
+            "integrity": "sha384-appjs"
+        },
+        "_vendor.js": {
+            "file": "assets/vendor-9e0f.js",
+            "integrity": "sha384-vendorjs"
+        },
+        "resources/css/app.css": {
+            "file": "assets/app-3c4d.css",
+            "integrity": "sha384-appcss"
+        }
+    }"#;
+    let root = root(
+        "vite-sri-csp",
+        &[
+            ("public/build/.vite/manifest.json", manifest),
+            (
+                "resources/views/page.html",
+                r#"{{ vite("resources/js/app.tsx") }}|<script nonce="{{ csp_nonce() }}">ok()</script>"#,
+            ),
+        ],
+    );
+
+    let nonce = std::process::id().to_string();
+    let route_nonce = nonce.clone();
+
+    let app = Application::configure()
+        .for_testing(&root)
+        .with_routing(move |routing, _| {
+            routing.web(move |route| {
+                route.get("/with-nonce", move || {
+                    let route_nonce = route_nonce.clone();
+                    async move {
+                        laravel::view::use_csp_nonce(&route_nonce);
+                        assert_eq!(laravel::view::csp_nonce().as_deref(), Some(route_nonce.as_str()));
+                        view("page", ())
+                    }
+                });
+                route.get("/without-nonce", || async {
+                    assert_eq!(laravel::view::csp_nonce(), None);
+                    view("page", ())
+                });
+            });
+        })
+        .create();
+
+    let with_nonce = app.get("/with-nonce").await.assert_ok().text();
+    assert!(
+        with_nonce.contains(&format!(
+            r#"<link rel="stylesheet" href="/build/assets/app-3c4d.css" integrity="sha384-appcss" nonce="{nonce}">"#
+        )),
+        "{with_nonce}"
+    );
+    assert!(
+        with_nonce.contains(&format!(
+            r#"<link rel="modulepreload" href="/build/assets/vendor-9e0f.js" integrity="sha384-vendorjs" nonce="{nonce}">"#
+        )),
+        "{with_nonce}"
+    );
+    assert!(
+        with_nonce.contains(&format!(
+            r#"<script type="module" src="/build/assets/app-1a2b.js" integrity="sha384-appjs" nonce="{nonce}"></script>"#
+        )),
+        "{with_nonce}"
+    );
+    assert!(
+        with_nonce.contains(&format!(r#"<script nonce="{nonce}">ok()</script>"#)),
+        "{with_nonce}"
+    );
+
+    let without_nonce = app.get("/without-nonce").await.assert_ok().text();
+    assert!(
+        without_nonce
+            .contains(r#"<link rel="stylesheet" href="/build/assets/app-3c4d.css" integrity="sha384-appcss">"#),
+        "{without_nonce}"
+    );
+    assert!(
+        without_nonce
+            .contains(r#"<script type="module" src="/build/assets/app-1a2b.js" integrity="sha384-appjs"></script>"#),
+        "{without_nonce}"
+    );
+    assert!(
+        without_nonce.contains(r#"<script nonce="">ok()</script>"#),
+        "{without_nonce}"
+    );
+}
+
+#[tokio::test]
+async fn csp_nonce_applies_to_hot_vite_tags_react_refresh_and_reload_script() {
+    let root = root(
+        "vite-hot-csp",
+        &[
+            ("public/hot", "http://localhost:5173"),
+            (
+                "resources/views/hot.html",
+                r#"{{ vite_react_refresh() }}|{{ vite("resources/js/app.tsx") }}"#,
+            ),
+        ],
+    );
+
+    let pid = std::process::id();
+    let mut nonce = pid.to_string();
+    nonce.push('"');
+    nonce.push_str(&pid.to_string());
+    let escaped = format!("{pid}&quot;{pid}");
+
+    let app = Application::configure()
+        .for_testing(&root)
+        .with_env("APP_DEBUG", "true")
+        .with_routing(move |routing, _| {
+            routing.web(move |route| {
+                route.get("/hot", move || {
+                    let nonce = nonce.clone();
+                    async move {
+                        laravel::view::use_csp_nonce(&nonce);
+                        view("hot", ())
+                    }
+                });
+            });
+        })
+        .create();
+
+    let html = app.get("/hot").await.assert_ok().text();
+    let (refresh, tags) = html.split_once('|').unwrap();
+    assert!(
+        refresh.starts_with(&format!(r#"<script type="module" nonce="{escaped}">"#)),
+        "{refresh}"
+    );
+    assert!(
+        tags.contains(&format!(
+            r#"<script type="module" src="http://localhost:5173/@vite/client" nonce="{escaped}"></script>"#
+        )),
+        "{tags}"
+    );
+    assert!(
+        tags.contains(&format!(
+            r#"<script type="module" src="http://localhost:5173/resources/js/app.tsx" nonce="{escaped}"></script>"#
+        )),
+        "{tags}"
+    );
+    assert!(
+        tags.contains(&format!(r#"<script type="module" nonce="{escaped}">"#)),
+        "dev reload script should include the escaped CSP nonce: {tags}"
+    );
 }

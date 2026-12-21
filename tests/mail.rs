@@ -20,7 +20,7 @@ use laravel::view::{data, view};
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::support::TempDir;
+use crate::support::{Lines, TempDir};
 
 struct OrderShipped {
     order_id: u64,
@@ -139,7 +139,9 @@ async fn the_fake_records_rendered_email_with_merged_recipients_and_the_configur
 
         assert_eq!(sent, SentMessage::default());
         mail.assert_sent_times::<OrderShipped>(2)
-            .assert_queued_times::<Welcome>(1);
+            .assert_sent_to::<OrderShipped>(&user)
+            .assert_queued_times::<Welcome>(1)
+            .assert_queued_to::<Welcome>("ADMIN@example.com");
         mail.assert_sent_where::<OrderShipped>(|sent| sent.mailable().order_id == 7 && sent.has_to("ops@acme.test"));
         let shipped: Vec<_> = mail
             .sent::<OrderShipped>()
@@ -164,6 +166,25 @@ async fn the_fake_records_rendered_email_with_merged_recipients_and_the_configur
         mail.assert_not_sent::<Message>();
     })
     .await;
+}
+
+#[tokio::test]
+#[should_panic(expected = "was sent to ops@acme.test")]
+async fn a_copy_does_not_count_as_sending_to_the_recipient() {
+    let root = views();
+    configure(&root)
+        .create()
+        .scope(async || {
+            let mail = mail::fake();
+            mail::to("customer@acme.test")
+                .cc("ops@acme.test")
+                .send(Welcome)
+                .await
+                .unwrap();
+
+            mail.assert_sent_to::<Welcome>("ops@acme.test");
+        })
+        .await;
 }
 
 #[derive(Serialize)]
@@ -714,7 +735,7 @@ async fn a_missing_resend_key_fails_the_send_not_the_startup() {
             .await
             .unwrap_err();
 
-        assert!(error.to_string().contains("set `RESEND_KEY`"));
+        assert!(error.to_string().contains("set `RESEND_API_KEY`"));
         http.assert_sent_count(0);
     })
     .await;
@@ -964,9 +985,15 @@ async fn uploads_attach_their_detected_content_type_and_client_name() {
     let app = configure(&root)
         .with_routing(|routing, _| {
             routing.api(|route: &mut Router| {
+                #[derive(serde::Deserialize, laravel::validation::Validate)]
+                #[validate(anyone)]
+                struct Feedback {
+                    #[validate(required)]
+                    screenshot: laravel::http::UploadedFile,
+                }
                 route.post("/feedback", |request: laravel::http::Request| async move {
-                    let upload = request.file("screenshot").expect("the upload");
-                    let screenshot = Attachment::from_upload(upload).await?;
+                    let feedback: Feedback = request.validate().await?;
+                    let screenshot = Attachment::from_upload(&feedback.screenshot).await?;
                     mail::to("support@acme.test")
                         .send(Message::new().text("New feedback").attach(screenshot))
                         .await?;
@@ -1053,6 +1080,51 @@ async fn attachments_over_25_mib_fail_the_send() {
 
         assert!(error.to_string().contains("over 25 MiB"), "{error}");
         http.assert_sent_count(0);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_fake_fails_sends_and_queues_whose_attachment_files_are_missing() {
+    let root = views();
+    root.write("resources/terms.pdf", "terms");
+    let app = configure(&root).create();
+    app.scope(async || {
+        let disk = laravel::storage::fake("local").unwrap();
+        disk.put("invoices/42.pdf", "invoice").await.unwrap();
+        let mail = mail::fake();
+        let message = |attachment: Attachment| Message::new().text("Hi").attach(attachment);
+
+        for (attachment, missing) in [
+            (
+                Attachment::from_path("resources/does-not-exist.pdf"),
+                "does-not-exist.pdf",
+            ),
+            (Attachment::from_storage("invoices/43.pdf"), "invoices/43.pdf"),
+        ] {
+            let sent = mail::to("taylor@laravel.com")
+                .send(message(attachment.clone()))
+                .await
+                .unwrap_err();
+            let queued = mail::to("taylor@laravel.com")
+                .queue(message(attachment))
+                .await
+                .unwrap_err();
+            assert!(sent.to_string().contains(missing), "{sent}");
+            assert_eq!(sent.to_string(), queued.to_string());
+        }
+        mail.assert_nothing_sent();
+
+        mail::to("taylor@laravel.com")
+            .send(message(Attachment::from_path("resources/terms.pdf")))
+            .await
+            .unwrap();
+        mail::to("taylor@laravel.com")
+            .queue(message(Attachment::from_storage("invoices/42.pdf")))
+            .await
+            .unwrap();
+        mail.assert_sent_times::<Message>(1);
+        mail.assert_queued_times::<Message>(1);
     })
     .await;
 }
@@ -1212,7 +1284,8 @@ async fn ses_sends_raw_mime_with_every_recipient_in_the_envelope() {
     assert_eq!(sent.id(), Some("ses-message-1"));
     let (path, body) = received.lock().unwrap()[0].clone();
     assert_eq!(path, "/v2/email/outbound-emails");
-    assert_eq!(body["FromEmailAddress"], "orders@acme.test");
+    // SES would put a `FromEmailAddress` over the raw `From` header and drop the display name...
+    assert_eq!(body.get("FromEmailAddress"), None);
     assert_eq!(
         body["Destination"],
         json!({
@@ -1230,6 +1303,11 @@ async fn ses_sends_raw_mime_with_every_recipient_in_the_envelope() {
     )
     .unwrap();
     assert!(raw.contains("Subject: Hi") && raw.contains("Hello"), "{raw}");
+    // "Café Zoë", encoded...
+    assert!(
+        raw.contains("From: =?utf-8?B?Q2Fmw6kgWm/Dqw==?= <orders@acme.test>"),
+        "{raw}"
+    );
     assert!(!raw.contains("audit@acme.test"), "{raw}");
     assert!(raw.contains("xn--bcher-kva.de") && !raw.contains("bücher"), "{raw}");
 }
@@ -1238,10 +1316,10 @@ async fn ses_sends_raw_mime_with_every_recipient_in_the_envelope() {
 #[tokio::test]
 async fn queued_and_background_email_waits_for_the_commit_and_rollbacks_discard_it() {
     use laravel::config::database::ConnectionConfig;
-    use laravel::db::{self, sqlx::Sqlite};
+    use laravel::db;
 
     async fn transaction(work: impl AsyncFnOnce() -> laravel::Result<()>, commit: bool) {
-        let result = db::default_connection_for::<Sqlite>()
+        let result = db::default_connection()
             .unwrap()
             .transaction(async |_| {
                 work().await?;
@@ -1419,6 +1497,7 @@ async fn mailables_messages_and_rendered_emails_preview_as_http_responses() {
     app.get("/preview/manual").await.assert_ok().assert_see("Hi");
 }
 
+#[cfg(feature = "database-sqlite")]
 #[laravel::model::model]
 struct MailTeam {
     pub id: i64,
@@ -1427,6 +1506,7 @@ struct MailTeam {
     pub members: laravel::model::HasMany<MailMember>,
 }
 
+#[cfg(feature = "database-sqlite")]
 #[laravel::model::model]
 struct MailMember {
     pub id: i64,
@@ -1436,6 +1516,7 @@ struct MailMember {
     pub team: laravel::model::BelongsTo<MailTeam>,
 }
 
+#[cfg(feature = "database-sqlite")]
 #[laravel::model::model]
 struct MailOrder {
     pub id: i64,
@@ -1444,12 +1525,14 @@ struct MailOrder {
     pub member: laravel::model::BelongsTo<MailMember>,
 }
 
+#[cfg(feature = "database-sqlite")]
 impl From<&MailMember> for Address {
     fn from(member: &MailMember) -> Self {
         Address::new(&member.email)
     }
 }
 
+#[cfg(feature = "database-sqlite")]
 #[tokio::test]
 async fn loaded_relationships_work_directly_as_mail_recipients() -> laravel::Result<()> {
     let root = views();
@@ -1528,4 +1611,36 @@ async fn loaded_relationships_work_directly_as_mail_recipients() -> laravel::Res
         Ok(())
     })
     .await
+}
+
+#[tokio::test]
+async fn log_mailer_logs_text_body_at_info() -> laravel::Result<()> {
+    let app = Application::configure().create();
+    let (lines, _guard) = Lines::capture();
+
+    app.scope(async || {
+        mail::to("taylor@laravel.com")
+            .send(
+                Message::new()
+                    .subject("Reset password")
+                    .html("<p>Click https://example.test/reset</p>")
+                    .text("Visit https://example.test/reset to reset your password."),
+            )
+            .await
+    })
+    .await?;
+
+    let info_line = lines.find("Mail logged");
+    assert_eq!(info_line["level"], "INFO");
+    assert_eq!(
+        info_line["fields"]["text"],
+        "Visit https://example.test/reset to reset your password."
+    );
+    assert!(info_line["fields"].get("html").is_none());
+
+    let html_line = lines.find("Mail logged HTML");
+    assert_eq!(html_line["level"], "DEBUG");
+    assert_eq!(html_line["fields"]["html"], "<p>Click https://example.test/reset</p>");
+
+    Ok(())
 }

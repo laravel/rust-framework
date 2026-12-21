@@ -14,6 +14,9 @@
 <a name="meet-laravel"></a>
 ## Meet Laravel
 
+> [!WARNING]
+> Laravel for Rust is currently in beta. Releases before 1.0 may include breaking changes to APIs and configuration.
+
 Laravel for Rust is a full-stack web application framework. It includes the routing, middleware, sessions, database tools, queues, and testing helpers that every web application needs, so you can spend your time on what your application does.
 
 Laravel is built on [Axum](https://docs.rs/axum) and [Tokio](https://tokio.rs), which give it a solid, fully asynchronous foundation: a handful of threads can serve thousands of concurrent requests, and a request waiting on the database or another service never holds up the rest. On that foundation, Laravel adds a variety of full-stack features for building ambitious applications, from authentication and validation to queues, mail, notifications, and broadcasting.
@@ -50,8 +53,17 @@ powershell -ExecutionPolicy Bypass -c "irm https://laravel.com/install.ps1 | iex
 
 The installer puts the `laravel` command in `~/.laravel/bin` and adds that directory to your `PATH`, so open a new terminal before you use it. When a newer version of the CLI comes out, `laravel new` tells you and offers to update it for you.
 
-> [!NOTE]
-> [Laravel Herd](https://herd.laravel.com) also provides a `laravel` command. If you use Herd, run `laravel --version` in your new terminal and check that it prints `Laravel CLI`. If it doesn't, Herd's directory comes before `~/.laravel/bin` on your `PATH`. On macOS and Linux, move the line the installer added to your shell profile, such as `~/.zshrc`, below Herd's lines. On Windows, move `%USERPROFILE%\.laravel\bin` above Herd's directory in your user `Path` environment variable. Then open a new terminal.
+#### Resolving PATH conflicts
+
+[Laravel Herd](https://herd.laravel.com) and the older Composer-based Laravel installer also provide a `laravel` command. If you have either installed, open a new terminal and check which binary your shell finds first:
+
+```shell
+laravel --version
+```
+
+The output should start with `Laravel CLI`. If it prints a different installer's version, another directory appears ahead of `~/.laravel/bin` on your `PATH`. You can inspect every `laravel` binary on your `PATH` by running `which -a laravel` on macOS and Linux, or `Get-Command laravel -All` in PowerShell on Windows.
+
+To put the new Laravel CLI first on macOS and Linux, move the `PATH` line the installer added to your shell profile (such as `~/.zshrc` or `~/.bashrc`) below any Herd or Composer `PATH` entries. If you installed the older installer with Composer and no longer need it, you may also remove it with `composer global remove laravel/installer`. On Windows, move `%USERPROFILE%\.laravel\bin` above Herd's or Composer's directory in your user `Path` environment variable. Then open a new terminal and run `laravel --version` again to confirm.
 
 <a name="creating-your-application"></a>
 ### Creating your application
@@ -75,12 +87,15 @@ Your `.env` file holds the settings that change between your machine and your se
 <a name="databases-and-migrations"></a>
 ### Databases and migrations
 
-Your application stores its users, queued jobs, and other data in a database, so set one up before you start the application. By default, your application uses a PostgreSQL database named `laravel` on your machine. Your `.env` file holds the database settings:
+Your application stores its users, queued jobs, and other data in a database, so set one up before you start the application. New applications default to PostgreSQL, and we recommend developing against the same database you plan to run in production so your queries, migrations, and tests behave the same way. By default, your `.env` file connects to a local PostgreSQL database named `laravel`:
 
 ```ini
 DB_CONNECTION=postgres
 DATABASE_URL=postgres://postgres@127.0.0.1/laravel
 ```
+
+> [!NOTE]
+> If you don't have PostgreSQL installed locally yet, [DBngin](https://dbngin.com/) (macOS and Windows) and [Postgres.app](https://postgresapp.com/) (macOS) let you start a local PostgreSQL server in a few clicks.
 
 You may change these defaults to suit your database. The [database guide](database.md#configuration) covers these settings in detail. Then run your [migrations](migrations.md) from your application's directory to create the `users`, `sessions`, and queue tables:
 
@@ -132,7 +147,7 @@ npm run build
 cargo run --release
 ```
 
-If you use Inertia [server-side rendering](https://inertiajs.com/docs/v3/advanced/server-side-rendering), set `INERTIA_SSR=true` and build with `npm run build:ssr` instead. Then run `node bootstrap/ssr/app.js` alongside your application.
+If you use Inertia [server-side rendering](https://laravel.com/inertia/docs/server-side-rendering), set `INERTIA_SSR=true` and build with `npm run build:ssr` instead. Then run `node bootstrap/ssr/app.js` alongside your application.
 
 When you're ready to put your application on a server, the [deployment guide](deployment.md) walks you through building, configuring, and running it in production.
 
@@ -174,6 +189,7 @@ To deploy your application, [get started with Laravel Cloud](https://laravel.com
 
 Now that your application is running, you may be wondering what to learn next. Start with these guides to see how a Laravel application fits together:
 
+- [Development](development.md)
 - [Configuration](configuration.md)
 - [Directory structure](structure.md)
 - [Request lifecycle](lifecycle.md)

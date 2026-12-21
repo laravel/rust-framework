@@ -151,8 +151,8 @@ async fn a_resume_gives_the_wait_its_value() {
         .unwrap();
     assert_eq!(
         resumed,
-        workflow::Resumed::Kept,
-        "a run that took its value doesn't take another"
+        workflow::Resumed::NotFound,
+        "a run that finished gives up its token"
     );
 
     run.assert_completed_with("pro").assert_step_not_ran("end trial");
@@ -224,14 +224,24 @@ async fn a_started_run_advances_on_the_queue_and_keeps_its_context() {
 }
 
 #[tokio::test]
-async fn a_resume_before_the_wait_is_kept_for_the_run() {
+async fn a_resume_before_the_wait_finds_no_run_unless_the_start_claims_the_token() {
     let app = app();
-    let run = app.workflow(Onboard { user_id: 10 }).await;
+    let unclaimed = app.workflow(Onboard { user_id: 10 }).await;
     let resumed = app
         .scope(async || workflow::resume("users.10.subscribed", Subscribed { plan: "early".into() }).await)
         .await
         .unwrap();
-    assert_eq!(resumed, workflow::Resumed::Kept);
+    assert_eq!(resumed, workflow::Resumed::NotFound);
+    app.scope(async || workflow::cancel(unclaimed.id()).await)
+        .await
+        .unwrap();
+
+    let run = app.workflow(Onboard { user_id: 10 }).claim("users.10.subscribed").await;
+    let resumed = app
+        .scope(async || workflow::resume("users.10.subscribed", Subscribed { plan: "early".into() }).await)
+        .await
+        .unwrap();
+    assert_eq!(resumed, workflow::Resumed::Delivered);
 
     // A daily prune keeps the value for the run that will wait for it...
     app.travel(25.hours());
@@ -241,6 +251,103 @@ async fn a_resume_before_the_wait_is_kept_for_the_run() {
     run.advance().await;
 
     run.assert_completed_with("early");
+}
+
+#[tokio::test]
+async fn a_stale_decision_never_decides_a_later_run_of_the_same_record() {
+    let app = app();
+    let token = "expenses.5.decision";
+    let resume = |value: &'static str| app.scope(async move || workflow::resume(token, value).await);
+
+    // A double click, before a worker advances the run, queues both values on that run...
+    let first = app.workflow(AwaitCallback { token: token.into() }).await;
+    let clicks = app
+        .scope(async || {
+            let _queue = laravel::queue::fake();
+            Ok::<_, laravel::Error>((
+                workflow::resume(token, "approved").await?,
+                workflow::resume(token, "approved twice").await?,
+            ))
+        })
+        .await
+        .unwrap();
+    assert_eq!(clicks, (workflow::Resumed::Delivered, workflow::Resumed::Delivered));
+    first.advance().await.assert_completed_with("approved");
+
+    // ...and one after the run finished finds no run...
+    assert_eq!(resume("approved again").await.unwrap(), workflow::Resumed::NotFound);
+
+    // ...so a later run of the same record waits for a decision of its own...
+    let second = app.workflow(AwaitCallback { token: token.into() }).await;
+    second.assert_waiting_for(token);
+    second.resume(token, "rejected").await.assert_completed_with("rejected");
+}
+
+#[tokio::test]
+async fn one_unfinished_run_owns_a_token() {
+    let app = app();
+    let token = "expenses.6.decision";
+    let owner = app.workflow(AwaitCallback { token: token.into() }).await;
+
+    let rival = app.workflow(AwaitCallback { token: token.into() }).await;
+    rival.assert_failed_with(&format!("which the unfinished run `{}` owns", owner.id()));
+
+    let started = app
+        .scope(async || AwaitCallback { token: token.into() }.start().claim(token).await)
+        .await;
+    let error = started.unwrap_err().to_string();
+    assert!(
+        error.contains(&format!("the unfinished run `{}` owns", owner.id())),
+        "{error}"
+    );
+
+    owner.resume(token, "approved").await.assert_completed_with("approved");
+}
+
+#[tokio::test]
+async fn concurrent_resumes_all_reach_the_run() {
+    let app = app();
+    concurrent_resumes_reach_the_inbox(&app, "expenses.8.votes").await;
+}
+
+async fn concurrent_resumes_reach_the_inbox(app: &Application, token: &'static str) {
+    let run = app
+        .workflow(CollectAll {
+            token: token.into(),
+            count: 8,
+        })
+        .await;
+    run.assert_waiting_for(token);
+
+    let resumed = app
+        .scope(async || futures_util::future::try_join_all((1..=8).map(|vote| workflow::resume(token, vote))).await)
+        .await
+        .unwrap();
+    assert!(resumed.iter().all(|resumed| *resumed == workflow::Resumed::Delivered));
+
+    run.advance().await.assert_completed();
+    let mut votes: Vec<i64> = run.info().unwrap().output().unwrap().unwrap();
+    votes.sort_unstable();
+    assert_eq!(votes, (1..=8).collect::<Vec<_>>(), "no value is lost or read twice");
+}
+
+#[derive(Queueable)]
+struct CollectAll {
+    token: String,
+    count: usize,
+}
+
+#[workflow(name = "votes.collect")]
+impl CollectAll {
+    async fn handle(self, run: &Run) -> laravel::Result<Vec<i64>> {
+        let mut inbox = run.inbox_for::<i64>(self.token);
+        let mut values = Vec::new();
+        while values.len() < self.count {
+            values.push(inbox.next().await?);
+        }
+
+        Ok(values)
+    }
 }
 
 #[tokio::test]
@@ -335,7 +442,8 @@ async fn a_resume_url_resumes_the_wait_with_its_value_on_any_request() {
     app.get(path(&url)).await.assert_status(202);
     assert_eq!(output(&app, run.id()).await, Some("approved".into()));
 
-    app.post(path(&expiring)).await.assert_status(202);
+    // The run has finished, so a resume finds no run, and a webhook sender would retry...
+    app.post(path(&expiring)).await.assert_not_found();
     app.travel(2.hours());
     app.get(path(&expiring)).await.assert_forbidden();
 }
@@ -376,7 +484,7 @@ async fn a_resume_url_answers_with_the_response_of_the_handler_it_names() {
     app.get(path(&url))
         .await
         .assert_ok()
-        .assert_see("expense 7 approved: Kept");
+        .assert_see("expense 7 approved: NotFound");
 }
 
 #[tokio::test]
@@ -522,12 +630,12 @@ async fn an_inbox_reads_every_value_in_the_order_it_arrived() {
     let app = app();
     let token = "expenses.7.votes";
 
-    // A vote sent before the run reaches its inbox is read first...
+    // A vote sent before any run owns the token finds no run...
     let early = app
-        .scope(async || workflow::resume(token, vote(1)).await)
+        .scope(async || workflow::resume(token, vote(2)).await)
         .await
         .unwrap();
-    assert_eq!(early, workflow::Resumed::Kept);
+    assert_eq!(early, workflow::Resumed::NotFound);
     let run = app
         .workflow(CollectVotes {
             token: Some(token.into()),
@@ -535,8 +643,9 @@ async fn an_inbox_reads_every_value_in_the_order_it_arrived() {
         .await;
     run.assert_waiting_for(token);
 
-    // The emailed link sends approver 1 again, which the loop counts once...
+    // The emailed link sends approver 1 twice, which the loop counts once...
     let emailed = records(&app).await.remove(0);
+    app.get(path(&emailed)).await.assert_status(202);
     app.get(path(&emailed)).await.assert_status(202);
     run.advance().await.assert_waiting_for(token);
 
@@ -770,6 +879,29 @@ async fn a_test_may_replace_a_step_with_its_output() {
 }
 
 #[tokio::test]
+async fn retry_reuses_completed_steps_and_only_accepts_failed_runs() {
+    let app = app();
+    let run = app.workflow(BookTrip { trip_id: 4 }).await;
+    run.assert_failed();
+    let id = run.id();
+    let records = app.resolve::<Records>().await;
+    records.clear();
+    records.push("rooms available");
+
+    app.scope(async || {
+        assert!(workflow::retry(id).await.unwrap());
+        let info = workflow::find(id).await.unwrap().unwrap();
+        assert_eq!(info.status(), workflow::Status::Completed);
+        assert_eq!(records.all(), ["rooms available", "book hotel"]);
+
+        assert!(!workflow::retry(id).await.unwrap());
+        let missing = "0198c3a0-7d6e-7c41-9a55-2f1f6f2f7a10".parse().unwrap();
+        assert!(!workflow::retry(missing).await.unwrap());
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn commands_list_show_retry_and_prune_runs() {
     let app = app();
     let run = app.workflow(BookTrip { trip_id: 3 }).await;
@@ -823,13 +955,11 @@ async fn commands_list_show_retry_and_prune_runs() {
     app.command("workflow:prune")
         .await
         .assert_error_output_contains("1 workflow run deleted.");
-    app.scope(async || workflow::resume("trips.3.stale", true).await)
+    let stale = app
+        .scope(async || workflow::resume("trips.3.stale", true).await)
         .await
         .unwrap();
-    app.command("workflow:prune --resumes=0")
-        .await
-        .assert_error_output_contains("No finished workflow runs found.")
-        .assert_error_output_contains("1 unclaimed resume deleted.");
+    assert_eq!(stale, workflow::Resumed::NotFound);
     assert!(app.scope(async || workflow::find(id).await).await.unwrap().is_none());
 }
 
@@ -850,6 +980,101 @@ async fn a_cancelled_run_doesnt_advance_again() {
     let info = run.info().unwrap();
     assert_eq!(info.status(), workflow::Status::Cancelled);
     assert!(!app.scope(async || workflow::cancel(run.id()).await).await.unwrap());
+}
+
+#[derive(Queueable)]
+struct EncodesVideo;
+
+#[workflow]
+impl EncodesVideo {
+    async fn handle(self, run: &Run, records: Inject<Records>) -> laravel::Result<()> {
+        let id = run.id();
+        let encoded = run
+            .step("encode", async {
+                workflow::cancel(id).await?;
+                // Longer than the lease renewal period, so renewing sees the cancel...
+                tokio::time::sleep(std::time::Duration::from_secs(90)).await;
+                records.push("encoded");
+                Ok(())
+            })
+            .await;
+        records.push("after encode");
+        if encoded.is_ok() {
+            return Ok(());
+        }
+
+        run.step("publish", async {
+            records.push("published");
+            Ok(())
+        })
+        .await
+    }
+}
+
+#[derive(Queueable)]
+struct EncodesInParallel;
+
+#[workflow]
+impl EncodesInParallel {
+    async fn handle(self, run: &Run, records: Inject<Records>) -> laravel::Result<()> {
+        let id = run.id();
+        task::try_join!(
+            run.step("thumbnail", async {
+                workflow::cancel(id).await?;
+                tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                records.push("thumbnail");
+                Ok(())
+            }),
+            run.step("encode", async {
+                tokio::time::sleep(std::time::Duration::from_secs(90)).await;
+                records.push("encoded");
+                Ok(())
+            }),
+        )?;
+
+        run.step("publish", async {
+            records.push("published");
+            Ok(())
+        })
+        .await
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_step_running_when_its_run_is_cancelled_finishes() {
+    let app = app();
+    let run = app.workflow(EncodesVideo).await;
+
+    assert_eq!(run.info().unwrap().status(), workflow::Status::Cancelled);
+    assert_eq!(records(&app).await, ["encoded"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn parallel_steps_running_when_their_run_is_cancelled_all_finish() {
+    let app = app();
+    let run = app.workflow(EncodesInParallel).await;
+
+    assert_eq!(run.info().unwrap().status(), workflow::Status::Cancelled);
+    assert_eq!(records(&app).await, ["thumbnail", "encoded"]);
+}
+
+#[derive(Queueable)]
+struct PanicsAfterStep;
+
+#[workflow]
+impl PanicsAfterStep {
+    async fn handle(self, run: &Run) -> laravel::Result<()> {
+        run.step("first", async { Ok(()) }).await?;
+        panic!("unexpected workflow state");
+    }
+}
+
+#[tokio::test]
+async fn a_panic_between_steps_fails_the_run() {
+    app()
+        .workflow(PanicsAfterStep)
+        .await
+        .assert_failed_with("unexpected workflow state");
 }
 
 #[derive(Queueable)]
@@ -1001,10 +1226,11 @@ async fn a_unique_start_starts_one_run_per_key_until_it_finishes() {
     let waiting = app
         .scope(async || workflow::waiting_for(shipped(1)).await)
         .await
+        .unwrap()
         .unwrap();
-    assert_eq!(waiting.iter().map(|run| run.id()).collect::<Vec<_>>(), [first]);
+    assert_eq!(waiting.id(), first);
     assert_eq!(
-        waiting[0].attributes().iter().collect::<Vec<_>>(),
+        waiting.attributes().iter().collect::<Vec<_>>(),
         [
             (&"phase".to_owned(), &"shipping".to_owned()),
             (&"tenant".to_owned(), &"acme".to_owned())
@@ -1021,12 +1247,42 @@ async fn a_unique_start_starts_one_run_per_key_until_it_finishes() {
         app.scope(async || workflow::waiting_for(shipped(1)).await)
             .await
             .unwrap()
-            .is_empty()
+            .is_none()
     );
     assert!(
         matches!(start_charge(&app, 1).await, workflow::Started::New(id) if id != first),
         "a finished run gives up its key"
     );
+}
+
+#[tokio::test]
+async fn runs_returns_matching_summaries_newest_first() {
+    let app = app();
+    app.scope(async || {
+        let first = Charge { order_id: 1 }.start().attribute("tenant", "acme").await?;
+        // Run IDs use the system clock and have random suffixes within a millisecond...
+        task::sleep(1.milliseconds()).await;
+        let second = Charge { order_id: 2 }.start().attribute("tenant", "acme").await?;
+        Charge { order_id: 3 }.start().attribute("tenant", "globex").await?;
+        task::sleep(1.milliseconds()).await;
+        let cancelled = Charge { order_id: 4 }.start().attribute("tenant", "acme").await?;
+        workflow::cancel(cancelled).await?;
+
+        let runs = workflow::runs()
+            .status(workflow::Status::Waiting)
+            .attribute("tenant", "acme")
+            .await?;
+        assert_eq!(runs.iter().map(|run| run.id).collect::<Vec<_>>(), [second, first]);
+        assert!(workflow::runs().workflow("users.onboard").await?.is_empty());
+        let latest = workflow::runs().workflow("orders.charge").limit(1).await?;
+        assert_eq!(latest.len(), 1);
+        assert_eq!(latest[0].id, cancelled);
+        assert_eq!(latest[0].wake_at, None);
+
+        Ok::<_, laravel::Error>(())
+    })
+    .await
+    .unwrap();
 }
 
 #[tokio::test]
@@ -1047,17 +1303,32 @@ async fn commands_filter_by_attribute_print_json_and_cancel_in_bulk_with_a_reaso
     assert_eq!(runs[0]["id"], acme.to_string());
     assert_eq!(runs[0]["status"], "waiting");
     assert_eq!(runs[0]["attributes"]["phase"], "shipping");
+    let summaries = app
+        .scope(async || workflow::runs().attribute("tenant", "acme").await)
+        .await
+        .unwrap();
+    assert_eq!(serde_json::to_value(summaries).unwrap(), runs);
+    assert!(runs[0].get("steps").is_none());
 
     let shown = app.command(&format!("workflow:show {acme} --json")).await;
     let run: serde_json::Value = serde_json::from_str(shown.output().trim()).unwrap();
     assert_eq!(run["steps"][0]["name"], "charge card");
     assert_eq!(run["attributes"]["tenant"], "acme");
 
-    app.command("workflow:cancel").await.assert_exit_code(1);
+    app.command("workflow:cancel")
+        .await
+        .assert_exit_code(2)
+        .assert_error_output_contains("give the IDs of the runs to cancel")
+        .assert_error_output_contains("Usage: ")
+        .assert_error_output_contains("workflow:cancel [OPTIONS] [IDS]...");
     app.command("workflow:cancel --status=completed")
         .await
-        .assert_exit_code(1)
+        .assert_exit_code(2)
         .assert_error_output_contains("can't be cancelled");
+    app.command(&format!("workflow:cancel {acme} --name=orders"))
+        .await
+        .assert_exit_code(2)
+        .assert_error_output_contains("give either the IDs of the runs to cancel or filters, not both");
     app.command("workflow:cancel --attribute tenant=acme")
         .expects_confirmation("Cancel 1 workflow run?", false)
         .await
@@ -1097,6 +1368,24 @@ async fn commands_filter_by_attribute_print_json_and_cancel_in_bulk_with_a_reaso
     );
 }
 
+#[tokio::test]
+async fn cancelling_by_filter_limits_the_unfinished_runs_it_selects() {
+    let app = app();
+    let workflow::Started::New(waiting) = start_charge(&app, 21).await else {
+        panic!("the start saves a run");
+    };
+    std::thread::sleep(std::time::Duration::from_millis(2));
+    start_charge(&app, 22).await;
+    app.scope(async || workflow::resume(shipped(22), Shipped { carrier: "ups".into() }).await)
+        .await
+        .unwrap();
+
+    app.command("workflow:cancel --attribute tenant=acme --limit=1 --force")
+        .await
+        .assert_successful()
+        .assert_error_output_contains(&format!("Workflow run `{waiting}` cancelled."));
+}
+
 #[derive(Queueable)]
 struct ReadBankDetails;
 
@@ -1130,17 +1419,21 @@ mod database {
     use laravel::Application;
     use laravel::config::database::ConnectionConfig as DatabaseConnection;
     use laravel::config::queue::DatabaseQueue;
-    use laravel::db::{self, AnyConnection};
+    use laravel::db::{self, Connection};
     use laravel::testing::{MakesConsoleRequests, RunsWorkflows};
     use laravel::time::ToSpan;
     use laravel::workflow;
 
-    use super::{BookTrip, CollectVotes, Onboard, ReadBankDetails, Subscribed, Vote, start_charge};
+    use super::{AwaitCallback, BookTrip, CollectVotes, Onboard, ReadBankDetails, Subscribed, Vote, start_charge};
     use crate::queue::Records;
     use crate::queue::database::{create_failed_table, create_table};
 
-    /// The migration the Workflows guide shows.
-    pub(crate) async fn migrate(connection: &AnyConnection) -> laravel::Result<()> {
+    mod schema {
+        laravel::workflow::tables!();
+    }
+
+    /// Create the workflow tables using the framework's migration macro.
+    pub(crate) async fn migrate(connection: &Connection) -> laravel::Result<()> {
         for table in [
             "workflow_attributes",
             "workflow_resumes",
@@ -1150,82 +1443,18 @@ mod database {
         ] {
             connection.schema().drop_if_exists(table).await?;
         }
-        connection
-            .schema()
-            .create("workflow_runs", |table| {
-                table.string("id").length(36).primary();
-                table.string("workflow");
-                table.long_text("input");
-                table.long_text("context");
-                table.string("connection");
-                table.string("queue");
-                table.string("status").length(16);
-                table.long_text("output").nullable();
-                table.text("error").nullable();
-                table.big_integer("wake_at").nullable();
-                table.big_integer("leased_until").nullable();
-                table.big_integer("created_at");
-                table.big_integer("finished_at").nullable();
-                table.string("unique_key").nullable().unique();
-                table.boolean("purge_data").default(false);
+        connection.transaction(schema::migrate).await
+    }
 
-                table.index(["status", "wake_at"]);
-                table.index(["workflow", "id"]);
-                table.index("finished_at");
-            })
+    async fn migrate_queue(connection: &Connection) -> laravel::Result<()> {
+        migrate(connection).await?;
+        connection.query(create_table(connection.driver())).statement().await?;
+        connection
+            .query(create_failed_table(connection.driver()))
+            .statement()
             .await?;
-        connection
-            .schema()
-            .create("workflow_steps", |table| {
-                table.id();
-                table.string("run_id").length(36);
-                table.string("kind").length(8);
-                table.string("name");
-                table.string("status").length(16);
-                table.integer("tries");
-                table.long_text("output").nullable();
-                table.text("error").nullable();
-                table.big_integer("wake_at").nullable();
-                table.big_integer("started_at");
-                table.big_integer("finished_at").nullable();
 
-                table.unique(["run_id", "kind", "name"]);
-            })
-            .await?;
-        connection
-            .schema()
-            .create("workflow_waits", |table| {
-                table.string("token");
-                table.string("run_id").length(36);
-                table.integer("number").nullable();
-                table.big_integer("resumed_at").nullable();
-
-                table.primary(["token", "run_id"]);
-                table.index("run_id");
-            })
-            .await?;
-        connection
-            .schema()
-            .create("workflow_resumes", |table| {
-                table.string("token");
-                table.big_integer("number");
-                table.long_text("value");
-                table.big_integer("created_at");
-
-                table.primary(["token", "number"]);
-            })
-            .await?;
-        connection
-            .schema()
-            .create("workflow_attributes", |table| {
-                table.string("run_id").length(36);
-                table.string("name");
-                table.string("value");
-
-                table.primary(["run_id", "name"]);
-                table.index(["name", "value"]);
-            })
-            .await
+        Ok(())
     }
 
     async fn application(url: String) -> Application {
@@ -1271,13 +1500,7 @@ mod database {
             })
             .create();
         app.scope(async || {
-            let connection = db::default_connection()?;
-            migrate(&connection).await?;
-            connection.query(create_table(connection.driver())).statement().await?;
-            connection
-                .query(create_failed_table(connection.driver()))
-                .statement()
-                .await?;
+            migrate_queue(&db::default_connection()?).await?;
 
             Onboard { user_id: 3 }.start().await?;
             BookTrip { trip_id: 4 }.start().await
@@ -1321,8 +1544,8 @@ mod database {
             .await;
         run.assert_completed_with("pro");
 
-        // A resume that arrives first is kept, and a rolled-back one is never made...
-        let early = app.workflow(Onboard { user_id: 2 }).await;
+        // A claimed token keeps an early resume, and a rolled-back resume is never made...
+        let early = app.workflow(Onboard { user_id: 2 }).claim("users.2.subscribed").await;
         app.scope(async || {
             let rolled_back: laravel::Result<()> = db::transaction(async |_| {
                 workflow::resume(
@@ -1352,6 +1575,34 @@ mod database {
         app.travel(3.days());
         early.advance().await;
         early.assert_completed_with("committed");
+
+        // A stale decision finds no run, and a later run of the same record waits for its own...
+        let token = "expenses.2.decision";
+        let resume = |value: &'static str| app.scope(async move || workflow::resume(token, value).await);
+        let first = app.workflow(AwaitCallback { token: token.into() }).await;
+        let clicks = app
+            .scope(async || {
+                let _queue = laravel::queue::fake();
+                Ok::<_, laravel::Error>((
+                    workflow::resume(token, "approved").await?,
+                    workflow::resume(token, "approved twice").await?,
+                ))
+            })
+            .await
+            .unwrap();
+        assert_eq!(clicks, (workflow::Resumed::Delivered, workflow::Resumed::Delivered));
+        first.advance().await.assert_completed_with("approved");
+        assert_eq!(resume("approved again").await.unwrap(), workflow::Resumed::NotFound);
+        let second = app.workflow(AwaitCallback { token: token.into() }).await;
+        second.assert_waiting_for(token);
+
+        // ...and owns the token, so another run that waits for it fails...
+        let rival = app.workflow(AwaitCallback { token: token.into() }).await;
+        rival.assert_failed_with(&format!("which the unfinished run `{}` owns", second.id()));
+        second.resume(token, "rejected").await.assert_completed_with("rejected");
+
+        // Resumes that arrive at once all queue on the run...
+        super::concurrent_resumes_reach_the_inbox(&app, "expenses.3.votes").await;
 
         let listed = app
             .scope(async || laravel::workflow::find(run.id()).await)
@@ -1409,6 +1660,33 @@ mod database {
     }
 
     #[tokio::test]
+    async fn a_workflow_fake_records_only_committed_starts() {
+        let app = application("sqlite::memory:".into()).await;
+        app.scope(async || {
+            let fake = workflow::fake();
+            let rolled_back: laravel::Result<()> = db::transaction(async |_| {
+                Onboard { user_id: 1 }.start().await?;
+                Err(laravel::abort_with(409, "Roll back"))
+            })
+            .await;
+            assert!(rolled_back.is_err());
+            fake.assert_nothing_started();
+
+            db::transaction(async |_| {
+                let started = Onboard { user_id: 2 }.start().unique("onboard.2").await?;
+                assert_eq!(started, workflow::Started::Pending(started.id()));
+                fake.assert_nothing_started();
+                Ok(())
+            })
+            .await
+            .unwrap();
+            fake.assert_started_times::<Onboard>(1)
+                .assert_started_where::<Onboard>(|run| run.user_id == 2);
+        })
+        .await;
+    }
+
+    #[tokio::test]
     async fn sqlite_keeps_runs() {
         let directory = crate::support::TempDir::new("workflows");
         let url = format!("sqlite://{}?mode=rwc", directory.join("workflows.sqlite").display());
@@ -1416,12 +1694,382 @@ mod database {
         the_database_store_keeps_runs(application(url).await).await;
     }
 
+    #[derive(Default)]
+    struct TakeoverGate {
+        attempts: std::sync::atomic::AtomicU32,
+        first_entered: tokio::sync::Notify,
+        first_continue: tokio::sync::Notify,
+        second_entered: tokio::sync::Notify,
+        second_continue: tokio::sync::Notify,
+    }
+
+    #[derive(laravel::queue::Queueable)]
+    struct FencedRun;
+
+    #[laravel::workflow::workflow(name = "fenced.run")]
+    impl FencedRun {
+        async fn handle(
+            self,
+            run: &laravel::workflow::Run,
+            gate: laravel::container::Inject<TakeoverGate>,
+        ) -> laravel::Result<String> {
+            let label = run
+                .step("work", async {
+                    let attempt = gate.attempts.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                    if attempt == 1 {
+                        gate.first_entered.notify_one();
+                        gate.first_continue.notified().await;
+                        Ok("stale".to_owned())
+                    } else {
+                        gate.second_entered.notify_one();
+                        gate.second_continue.notified().await;
+                        Ok("current".to_owned())
+                    }
+                })
+                .await?;
+            run.set_attribute("writer", label.clone());
+
+            Ok(label)
+        }
+    }
+
+    async fn start_fenced_run(directory: &crate::support::TempDir) -> (Application, workflow::RunId) {
+        let url = format!("sqlite://{}?mode=rwc", directory.join("workflows.sqlite").display());
+        let app = Application::configure()
+            .for_testing(env!("CARGO_MANIFEST_DIR"))
+            .with_env("WORKFLOW_STORE", "database")
+            .with_config(move |config, _| {
+                config.database.default = "primary".into();
+                config
+                    .database
+                    .connections
+                    .insert("primary".into(), DatabaseConnection::new(url));
+                config.queue.add_connection("database", DatabaseQueue::new());
+                config.queue.default = "database".into();
+            })
+            .with_services(|services| {
+                services.instance(TakeoverGate::default());
+            })
+            .create();
+
+        let id = app
+            .scope(async || {
+                migrate_queue(&db::default_connection()?).await?;
+
+                FencedRun.start().await
+            })
+            .await
+            .unwrap();
+        (app, id)
+    }
+
+    async fn take_over_lease(
+        app: &Application,
+        id: workflow::RunId,
+        gate: &TakeoverGate,
+    ) -> (tokio::task::JoinHandle<()>, tokio::task::JoinHandle<()>) {
+        let spawn_worker = || {
+            let app = app.clone();
+            tokio::spawn(async move {
+                app.command("queue:work --max-jobs=1 --stop-when-empty")
+                    .await
+                    .assert_successful();
+            })
+        };
+        let first_worker = spawn_worker();
+        gate.first_entered.notified().await;
+
+        // Simulate the first worker stalling past its lease, so recovery queues another advance...
+        app.scope(async || {
+            let expired = laravel::time::Timestamp::from_second(1_000_000_000).unwrap();
+            db::table("workflow_runs")
+                .filter(db::col("id").eq(id.to_string()))
+                .update(db::values! { leased_until: expired })
+                .await
+        })
+        .await
+        .unwrap();
+        app.command("workflow:recover").await.assert_successful();
+
+        let second_worker = spawn_worker();
+        gate.second_entered.notified().await;
+        (first_worker, second_worker)
+    }
+
+    #[tokio::test]
+    async fn a_stale_advance_whose_lease_was_taken_over_cannot_overwrite_the_run() {
+        let directory = crate::support::TempDir::new("workflows-fenced");
+        let (app, id) = start_fenced_run(&directory).await;
+        let gate = app.resolve::<TakeoverGate>().await;
+        let events = app.scope(async || laravel::event::fake()).await;
+        let (first_worker, second_worker) = take_over_lease(&app, id, &gate).await;
+
+        // Release the stale worker while the second worker still holds the run as Running...
+        gate.first_continue.notify_one();
+        first_worker.await.unwrap();
+
+        let during = app.scope(async || workflow::find(id).await).await.unwrap().unwrap();
+        assert_eq!(during.status(), workflow::Status::Running);
+        assert!(during.steps().is_empty(), "the stale worker must not record a step");
+        assert!(
+            during.attributes().is_empty(),
+            "the stale worker must not write attributes"
+        );
+
+        gate.second_continue.notify_one();
+        second_worker.await.unwrap();
+
+        let finished = app.scope(async || workflow::find(id).await).await.unwrap().unwrap();
+        assert_eq!(finished.status(), workflow::Status::Completed);
+        assert_eq!(finished.output::<String>().unwrap().as_deref(), Some("current"));
+        assert_eq!(finished.attributes().get("writer").map(String::as_str), Some("current"));
+        assert_eq!(finished.steps().len(), 1);
+        let step_output: Option<String> = app
+            .scope(async || {
+                db::table("workflow_steps")
+                    .filter(db::col("run_id").eq(id.to_string()) & db::col("name").eq("work"))
+                    .value("output")
+                    .await
+            })
+            .await
+            .unwrap();
+        assert_eq!(step_output.as_deref(), Some("\"current\""));
+        events.assert_dispatched_times::<super::RunCompleted>(1);
+    }
+
+    #[derive(laravel::queue::Queueable)]
+    struct SleepOnce;
+
+    #[workflow::workflow]
+    impl SleepOnce {
+        async fn handle(self, run: &super::Run) -> laravel::Result<()> {
+            run.sleep(1.hours()).await
+        }
+    }
+
+    #[derive(laravel::queue::Queueable)]
+    struct WaitThenSleep {
+        token: String,
+    }
+
+    #[workflow::workflow]
+    impl WaitThenSleep {
+        async fn handle(self, run: &super::Run) -> laravel::Result<()> {
+            let _ = run.wait_for::<String>(&self.token).timeout(1.hours()).await?;
+            run.sleep(2.hours()).named("later").await
+        }
+    }
+
+    const EARLY_WAKEUP_JOBS_TABLE: &str = "workflow_early_wakeup_jobs";
+
+    async fn queued_application(url: String) -> Application {
+        let app = Application::configure()
+            .for_testing(env!("CARGO_MANIFEST_DIR"))
+            .with_env("WORKFLOW_STORE", "database")
+            .with_config(move |config, _| {
+                config.database.default = "primary".into();
+                config
+                    .database
+                    .connections
+                    .insert("primary".into(), DatabaseConnection::new(url));
+                config
+                    .queue
+                    .add_connection("database", DatabaseQueue::new().table(EARLY_WAKEUP_JOBS_TABLE));
+                config.queue.default = "database".into();
+            })
+            .with_services(|services| {
+                services.instance(Records::default());
+            })
+            .create();
+        app.scope(async || {
+            let connection = db::default_connection()?;
+            migrate(&connection).await?;
+            connection.schema().drop_if_exists(EARLY_WAKEUP_JOBS_TABLE).await?;
+            connection
+                .schema()
+                .create(EARLY_WAKEUP_JOBS_TABLE, |table| {
+                    table.id();
+                    table.string("queue");
+                    table.long_text("payload");
+                    table.integer("attempts").default(0);
+                    table.timestamp("reserved_at").nullable();
+                    table.timestamp("available_at");
+                    table.timestamp("created_at");
+                })
+                .await
+        })
+        .await
+        .unwrap();
+
+        app
+    }
+
+    async fn job_count(app: &Application) -> u64 {
+        app.scope(async || db::table(EARLY_WAKEUP_JOBS_TABLE).count().await)
+            .await
+            .unwrap()
+    }
+
+    async fn early_wake_up_reschedules_instead_of_hanging(app: Application) {
+        let base = laravel::time::Timestamp::new(1_796_644_800, 800_123_456).unwrap();
+
+        // Early delivery with sub-microsecond truncation reschedules instead of hanging...
+        app.travel_to(base);
+        let id = app.scope(async || SleepOnce.start().await).await.unwrap();
+        app.command("queue:work --stop-when-empty").await.assert_successful();
+        let info = app.scope(async || workflow::find(id).await).await.unwrap().unwrap();
+        assert_eq!(info.status(), workflow::Status::Waiting);
+        assert_eq!(job_count(&app).await, 1);
+
+        let wake_at = info.wake_at().unwrap();
+        let early = wake_at.checked_sub(std::time::Duration::from_millis(500)).unwrap();
+        app.scope(async || {
+            db::table(EARLY_WAKEUP_JOBS_TABLE)
+                .update(db::values! { available_at: early })
+                .await
+        })
+        .await
+        .unwrap();
+        app.travel_to(early);
+        app.command("queue:work --stop-when-empty").await.assert_successful();
+        let info = app.scope(async || workflow::find(id).await).await.unwrap().unwrap();
+        assert_eq!(info.status(), workflow::Status::Waiting);
+        assert_eq!(job_count(&app).await, 1);
+
+        app.travel_to(wake_at);
+        app.command("queue:work --stop-when-empty").await.assert_successful();
+        let info = app.scope(async || workflow::find(id).await).await.unwrap().unwrap();
+        assert_eq!(info.status(), workflow::Status::Completed);
+        assert_eq!(job_count(&app).await, 0);
+
+        // A stale earlier wake-up does not duplicate the current wake-up...
+        app.travel_to(base);
+        let token = format!("early-wakeup.{}", laravel::str::uuid7());
+        let id = app
+            .scope(async || WaitThenSleep { token: token.clone() }.start().await)
+            .await
+            .unwrap();
+        app.command("queue:work --stop-when-empty").await.assert_successful();
+        assert_eq!(job_count(&app).await, 1);
+
+        app.travel_to(base.checked_add(std::time::Duration::from_secs(60)).unwrap());
+        let resumed = app.scope(async || workflow::resume(&token, "ok").await).await.unwrap();
+        assert_eq!(resumed, workflow::Resumed::Delivered);
+        app.command("queue:work --stop-when-empty").await.assert_successful();
+        assert_eq!(job_count(&app).await, 2);
+
+        app.travel_to(base.checked_add(std::time::Duration::from_secs(3600)).unwrap());
+        app.command("queue:work --stop-when-empty").await.assert_successful();
+        let info = app.scope(async || workflow::find(id).await).await.unwrap().unwrap();
+        assert_eq!(info.status(), workflow::Status::Waiting);
+        assert_eq!(job_count(&app).await, 1);
+
+        app.travel_to(base.checked_add(std::time::Duration::from_secs(2 * 3600 + 60)).unwrap());
+        app.command("queue:work --stop-when-empty").await.assert_successful();
+        let info = app.scope(async || workflow::find(id).await).await.unwrap().unwrap();
+        assert_eq!(info.status(), workflow::Status::Completed);
+        assert_eq!(job_count(&app).await, 0);
+
+        // Held retry preserves wake_at when an early wake-up hits an active lease...
+        app.travel_to(base);
+        let id = app.scope(async || SleepOnce.start().await).await.unwrap();
+        app.command("queue:work --stop-when-empty").await.assert_successful();
+        let info = app.scope(async || workflow::find(id).await).await.unwrap().unwrap();
+        let wake_at = info.wake_at().unwrap();
+
+        let leased_until = laravel::time::Timestamp::now()
+            .checked_add(std::time::Duration::from_secs(3600))
+            .unwrap();
+        app.scope(async || {
+            db::table("workflow_runs")
+                .filter(db::col("id").eq(id.to_string()))
+                .update(db::values! {
+                    status: "running",
+                    leased_until: leased_until,
+                    lease_token: "other",
+                })
+                .await
+        })
+        .await
+        .unwrap();
+
+        let early = wake_at.checked_sub(std::time::Duration::from_secs(20)).unwrap();
+        app.scope(async || {
+            db::table(EARLY_WAKEUP_JOBS_TABLE)
+                .update(db::values! { available_at: early })
+                .await
+        })
+        .await
+        .unwrap();
+        app.travel_to(early);
+        app.command("queue:work --stop-when-empty").await.assert_successful();
+
+        app.scope(async || {
+            db::table("workflow_runs")
+                .filter(db::col("id").eq(id.to_string()))
+                .update(db::values! {
+                    status: "waiting",
+                    leased_until: None::<laravel::time::Timestamp>,
+                    lease_token: None::<String>,
+                })
+                .await
+        })
+        .await
+        .unwrap();
+
+        app.travel_to(early.checked_add(std::time::Duration::from_secs(10)).unwrap());
+        app.command("queue:work --stop-when-empty").await.assert_successful();
+        let info = app.scope(async || workflow::find(id).await).await.unwrap().unwrap();
+        assert_eq!(info.status(), workflow::Status::Waiting);
+        assert_eq!(job_count(&app).await, 1);
+
+        app.travel_to(wake_at);
+        app.command("queue:work --stop-when-empty").await.assert_successful();
+        let info = app.scope(async || workflow::find(id).await).await.unwrap().unwrap();
+        assert_eq!(info.status(), workflow::Status::Completed);
+        assert_eq!(job_count(&app).await, 0);
+    }
+
+    #[tokio::test]
+    async fn an_early_wake_up_reschedules_instead_of_hanging_the_run() {
+        let directory = crate::support::TempDir::new("workflows-early-wakeup");
+        let url = format!("sqlite://{}?mode=rwc", directory.join("workflows.sqlite").display());
+
+        early_wake_up_reschedules_instead_of_hanging(queued_application(url).await).await;
+    }
+
+    #[tokio::test]
+    async fn a_stale_advance_whose_lease_was_taken_over_stops_at_renewal() {
+        let directory = crate::support::TempDir::new("workflows-fenced-renewal");
+        let (app, id) = start_fenced_run(&directory).await;
+        let gate = app.resolve::<TakeoverGate>().await;
+        let (first_worker, second_worker) = take_over_lease(&app, id, &gate).await;
+
+        // Jump past the 20s renewal period, then resume real time so SQLite queries don't time out...
+        tokio::time::pause();
+        tokio::time::advance(std::time::Duration::from_secs(21)).await;
+        tokio::time::resume();
+
+        tokio::time::timeout(std::time::Duration::from_secs(5), first_worker)
+            .await
+            .expect("the stale worker should stop at its renewal tick")
+            .unwrap();
+
+        gate.second_continue.notify_one();
+        second_worker.await.unwrap();
+
+        let finished = app.scope(async || workflow::find(id).await).await.unwrap().unwrap();
+        assert_eq!(finished.status(), workflow::Status::Completed);
+        assert_eq!(finished.output::<String>().unwrap().as_deref(), Some("current"));
+    }
+
     #[tokio::test]
     #[ignore = "requires LARAVEL_TEST_POSTGRES_URL pointing to a disposable database"]
     async fn postgres_keeps_runs() {
         let url = std::env::var("LARAVEL_TEST_POSTGRES_URL").unwrap();
 
-        the_database_store_keeps_runs(application(url).await).await;
+        the_database_store_keeps_runs(application(url.clone()).await).await;
+        early_wake_up_reschedules_instead_of_hanging(queued_application(url).await).await;
     }
 
     #[tokio::test]
@@ -1429,6 +2077,7 @@ mod database {
     async fn mysql_keeps_runs() {
         let url = std::env::var("LARAVEL_TEST_MYSQL_URL").unwrap();
 
-        the_database_store_keeps_runs(application(url).await).await;
+        the_database_store_keeps_runs(application(url.clone()).await).await;
+        early_wake_up_reschedules_instead_of_hanging(queued_application(url).await).await;
     }
 }

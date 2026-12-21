@@ -7,7 +7,7 @@ use crate::cache::Repository;
 use crate::config::cache::StoreConfig;
 use crate::console::{Commands, Console, clap};
 use crate::container::Inject;
-use crate::queue::QueueManager;
+use crate::queue::{QueueManager, QueueManagerInternals as _};
 use crate::{Error, Result};
 
 pub(super) fn register(commands: &mut Commands) {
@@ -22,10 +22,6 @@ const KEPT_FOR: Duration = Duration::from_secs(10 * 365 * 24 * 60 * 60);
 
 fn paused_key(connection: &str, queue: &str) -> String {
     format!("laravel:queue-paused:{connection}:{queue}")
-}
-
-fn store() -> Result<Repository> {
-    crate::cache::manager().default_store()
 }
 
 /// Restart the queue workers.
@@ -113,15 +109,13 @@ impl Paused {
         let Some(argument) = argument.filter(|_| !all) else {
             return Ok(Self::All);
         };
-        let (connection, queue) = argument
-            .split_once(':')
-            .unwrap_or((manager.default_connection(), &argument));
-        let config = manager.connection(connection)?;
+        let (connection, queue) = match argument.split_once(':') {
+            Some((connection, queue)) => (Some(connection), queue),
+            None => (None, argument.as_str()),
+        };
+        let (connection, queue) = manager.route(connection, (!queue.is_empty()).then_some(queue))?;
 
-        Ok(Self::Queue {
-            connection: connection.to_owned(),
-            queue: if queue.is_empty() { config.queue() } else { queue }.to_owned(),
-        })
+        Ok(Self::Queue { connection, queue })
     }
 
     fn key(&self) -> String {
@@ -152,13 +146,13 @@ fn shared_store(console: &mut Console) -> Result<Repository> {
             )));
         }
         Some(StoreConfig::Memory) => console.warn(format!(
-            "The `{}` cache store only reaches this process. Set `CACHE_STORE` to a shared store, such as `database`.",
+            "Cache store `{}` only reaches this process. Set `CACHE_STORE` to a shared store, such as `database`.",
             cache.default
         )),
         _ => {}
     }
 
-    store()
+    crate::cache::manager().default_store()
 }
 
 pub(super) struct Signals {
@@ -179,12 +173,10 @@ impl Signals {
             .into_iter()
             .chain(queues.iter().map(|queue| paused_key(connection, queue)))
             .collect();
-        let started_with = async { store()?.get::<Value>(RESTART).await }
-            .await
-            .unwrap_or_else(|error| {
-                unreadable(&error);
-                None
-            });
+        let started_with = crate::cache::get::<Value>(RESTART).await.unwrap_or_else(|error| {
+            unreadable(&error);
+            None
+        });
 
         Self {
             queues: queues.to_vec(),
@@ -195,7 +187,7 @@ impl Signals {
     }
 
     pub(super) async fn check(&mut self, console: &mut Console) -> Next {
-        match async { store()?.many::<Value>(&self.keys).await }.await {
+        match crate::cache::many::<Value>(&self.keys).await {
             Ok(values) => {
                 let mut values = values.into_iter();
                 if values.next().flatten() != self.started_with {
@@ -228,9 +220,11 @@ impl Signals {
 }
 
 fn unreadable(error: &Error) {
-    tracing::warn!(
-        target: "laravel::queue",
-        %error,
-        "The worker couldn't read the restart signal and paused queues from the cache"
-    );
+    crate::foundation::telemetry::logging(error, || {
+        tracing::warn!(
+            target: "laravel::queue",
+            %error,
+            "The worker couldn't read the restart signal and paused queues from the cache"
+        )
+    });
 }

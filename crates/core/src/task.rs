@@ -7,18 +7,102 @@ use std::fmt;
 use std::future::{Future, IntoFuture};
 use std::time::Duration;
 
+use futures_util::StreamExt;
+use futures_util::stream::FuturesUnordered;
 use jiff::ZonedDateTimeArithmetic;
 use tokio::runtime::Handle;
 use tokio::task::JoinHandle;
 use tracing::Instrument;
 
 use crate::context::{Context, Internals};
-use crate::exceptions::panic;
+use crate::errors::panic;
 use crate::foundation::shutdown::Background;
 use crate::{Error, Result};
 
 pub use self::ticks::{Tick, Ticks};
 pub use tokio::{join, select, try_join};
+
+/// Runs `operation` for each item in `items`, with at most `limit` operations in flight at once,
+/// and returns their results in the order of `items`.
+///
+/// The operations run concurrently within the calling task, so `operation` may borrow local
+/// variables and shares the caller's application context and tracing span. As soon as one
+/// operation finishes, the next item starts.
+///
+/// If an operation returns `Err`, `map` stops starting new items, drops the other in-flight
+/// futures to cancel them, and returns that error.
+///
+/// ```no_run
+/// use laravel::http::client;
+/// use laravel::task;
+/// use serde_json::Value;
+///
+/// # async fn example() -> laravel::Result<Vec<Value>> {
+/// let orgs = ["laravel", "rust-lang", "tokio-rs"];
+///
+/// let profiles = task::map(orgs, 5, async |org| {
+///     client::get("https://api.github.com/orgs/{org}")
+///         .url_parameters([("org", org)])
+///         .await?
+///         .json::<Value>()
+/// })
+/// .await?;
+/// # Ok(profiles) }
+/// ```
+///
+/// # Errors
+///
+/// Returns the first error returned by `operation`.
+///
+/// # Panics
+///
+/// Panics if `limit` is `0`.
+#[track_caller]
+pub fn map<I, T, R, E, F, Fut>(
+    items: I,
+    limit: usize,
+    mut operation: F,
+) -> impl Future<Output = std::result::Result<Vec<R>, E>>
+where
+    I: IntoIterator<Item = T>,
+    F: FnMut(T) -> Fut,
+    Fut: Future<Output = std::result::Result<R, E>>,
+{
+    assert!(
+        limit >= 1,
+        "task::map: the limit is 0, but it must be at least 1, such as 5"
+    );
+
+    async move {
+        async fn indexed<Fut: Future>(index: usize, future: Fut) -> (usize, Fut::Output) {
+            (index, future.await)
+        }
+
+        let mut iter = items.into_iter().enumerate();
+        let mut in_flight = FuturesUnordered::new();
+        let mut results: Vec<Option<R>> = Vec::new();
+
+        for (index, item) in iter.by_ref().take(limit) {
+            results.push(None);
+            in_flight.push(indexed(index, operation(item)));
+        }
+
+        while let Some((index, outcome)) = in_flight.next().await {
+            let value = outcome?;
+            results[index] = Some(value);
+
+            if let Some((next_index, item)) = iter.next() {
+                results.push(None);
+                in_flight.push(indexed(next_index, operation(item)));
+            }
+        }
+
+        Ok(results
+            .into_iter()
+            .map(|slot| slot.expect("every started future completed"))
+            .collect())
+    }
+}
 
 /// Runs `future` with a time limit, such as `3.seconds()`, and returns its output.
 ///
@@ -163,7 +247,7 @@ where
 /// Starts best-effort async work and reports its errors and unwind panics.
 ///
 /// The work starts right away and shares the caller's context and tracing span. `Ok` means that
-/// the work started, not that it finished. The exception handler reports the work's error or
+/// the work started, not that it finished. The error handler reports the work's error or
 /// panic.
 ///
 /// During graceful shutdown, the server waits for work that has started, and
@@ -206,7 +290,9 @@ pub fn background(future: impl Future<Output = Result<()>> + Send + 'static) -> 
 }
 
 /// Find the runtime and admit background work with `admission`: `Context::background` for work
-/// that starts now, or `Context::committed_work` for work held until its transaction commits.
+/// that starts now, or `Context::committed_work` for cleanup or follow-up work that must finish
+/// after what it follows already happened (such as committed-transaction callbacks or releasing a
+/// dropped cache lock).
 ///
 /// # Errors
 ///
@@ -234,26 +320,41 @@ pub fn run_background(
     work: Background,
     future: impl Future<Output = Result<()>> + Send + 'static,
 ) {
-    // Nothing awaits background work, so it belongs to no factory and no transaction...
-    let context = context.without_factory();
+    // Nothing awaits background work, so it belongs to no factory, no transaction, and its own
+    // finish queue...
+    let context = context.without_factory().with_own_finish();
     #[cfg(feature = "database")]
     let context = context.without_database_transaction();
     let cut_off = context.cutting_off();
+    let span = tracing::info_span!("background", otel.status_code = tracing::field::Empty);
     runtime.spawn(
         context
             .clone()
             .scope(async move {
                 let _work = work;
+                tokio::pin!(cut_off);
                 let result = tokio::select! {
                     biased;
-                    () = cut_off => return,
+                    () = &mut cut_off => {
+                        context.close_finish();
+                        return;
+                    }
                     result = panic::catch(future) => result,
                 };
 
                 if let Err(error) = result {
+                    crate::foundation::telemetry::fail(&tracing::Span::current(), &error);
                     context.report(error);
                 }
+
+                if let Some(finish) = context.finish() {
+                    tokio::select! {
+                        biased;
+                        () = &mut cut_off => {}
+                        () = finish => {}
+                    }
+                }
             })
-            .instrument(tracing::Span::current()),
+            .instrument(span),
     );
 }

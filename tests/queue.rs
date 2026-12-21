@@ -119,6 +119,34 @@ async fn records(app: &Application) -> Vec<String> {
     app.resolve::<Records>().await.all()
 }
 
+#[derive(Queueable)]
+struct Flush;
+
+#[job]
+impl Flush {
+    async fn handle(self, records: Inject<Records>) {
+        laravel::context::on_finish(move || async move {
+            records.push("job");
+            Ok(())
+        });
+    }
+}
+
+#[tokio::test]
+async fn on_finish_callbacks_for_a_job_run_separately_from_the_callers_callbacks() {
+    let app = configure("sync").create();
+    app.scope(async || {
+        laravel::context::on_finish(|| async {
+            laravel::resolve::<Records>().await?.push("scope");
+            Ok(())
+        });
+        Flush.dispatch_sync().await.unwrap();
+        assert_eq!(records(&app).await, ["job"]);
+    })
+    .await;
+    assert_eq!(records(&app).await, ["job", "scope"]);
+}
+
 #[tokio::test]
 async fn the_sync_connection_runs_jobs_in_a_fresh_context_with_the_dispatching_contexts_values() {
     let app = configure("sync").create();
@@ -244,7 +272,7 @@ async fn fakes_record_jobs_with_where_they_were_sent() {
             .assert_not_pushed::<Renamed>();
 
         let pushed = queue.pushed::<ProcessPodcast>();
-        assert_eq!(pushed[0].id(), id);
+        assert_eq!(Some(pushed[0].id()), id);
         assert_eq!(pushed[0].connection(), "database");
         assert_eq!(pushed[0].delay(), 5.minutes());
         assert_eq!(pushed[0].delay(), std::time::Duration::from_secs(300));
@@ -313,12 +341,15 @@ async fn bulk_dispatches_push_each_job_where_it_goes_in_order() {
             .unwrap();
 
         let podcasts = queue.pushed::<ProcessPodcast>();
-        assert_eq!([podcasts[0].id(), podcasts[1].id()], [ids[0], ids[2]]);
+        assert_eq!([Some(podcasts[0].id()), Some(podcasts[1].id())], [ids[0], ids[2]]);
         assert_eq!(
             podcasts.iter().map(|job| job.podcast_id).collect::<Vec<_>>(),
             [1, 2, 3, 5]
         );
-        assert_eq!([podcasts[2].id(), podcasts[3].id()], iterator_ids.as_slice());
+        assert_eq!(
+            [Some(podcasts[2].id()), Some(podcasts[3].id())],
+            iterator_ids.as_slice()
+        );
         assert!(podcasts[2..].iter().all(|job| job.queue() == "imports"));
         assert!(
             podcasts[..2]
@@ -331,7 +362,7 @@ async fn bulk_dispatches_push_each_job_where_it_goes_in_order() {
             .map(|job| job.queue().to_owned())
             .collect();
         assert_eq!(pings, ["default", "urgent"]);
-        assert_eq!(queue.pushed::<Ping>()[0].id(), ids[1]);
+        assert_eq!(Some(queue.pushed::<Ping>()[0].id()), ids[1]);
 
         let batch = queue::bulk(queue::batch([Ping])).await.unwrap_err();
         assert!(batch.to_string().contains("not batches"), "{batch}");
@@ -396,7 +427,7 @@ async fn selective_fakes_let_other_jobs_run_and_dropping_a_fake_restores_dispatc
 
 #[tokio::test]
 #[should_panic(
-    expected = "expected job `integration::queue::Ping` to be pushed at least once; recorded jobs: [\"podcasts.renamed\"]"
+    expected = "expected job `queue::queue::Ping` to be pushed at least once; recorded jobs: [\"podcasts.renamed\"]"
 )]
 async fn failed_fake_assertions_name_the_recorded_jobs() {
     let app = configure("sync").create();
@@ -468,7 +499,7 @@ async fn test_jobs_report_how_an_attempt_ended() {
 
 #[tokio::test]
 #[should_panic(
-    expected = "expected job `integration::queue::ProcessPodcast` to be released for 60s, but it was released for 30s"
+    expected = "expected job `queue::queue::ProcessPodcast` to be released for 60s, but it was released for 30s"
 )]
 async fn failed_test_job_assertions_say_how_the_job_ended() {
     let app = configure("discard").create();
@@ -491,7 +522,7 @@ async fn missing_services_fail_the_job_naming_it() {
     let result = app.job(NeedsMailer).await;
     let error = result.assert_failed().error().unwrap().to_string();
     assert!(
-        error.contains("injecting `integration::queue::NeedsMailer` failed"),
+        error.contains("injecting `queue::queue::NeedsMailer` failed"),
         "{error}"
     );
 }
@@ -499,49 +530,12 @@ async fn missing_services_fail_the_job_naming_it() {
 #[cfg(feature = "database")]
 pub(crate) mod database {
     use laravel::config::database::ConnectionConfig;
-    use laravel::db::{self, AnyConnection, Driver};
+    use laravel::db::{self, Connection};
     use serde_json::Value;
 
     use super::*;
 
-    pub(crate) fn create_table(driver: Driver) -> &'static str {
-        match driver {
-            Driver::Postgres => {
-                "CREATE TABLE jobs (
-                    id BIGSERIAL PRIMARY KEY,
-                    queue VARCHAR(255) NOT NULL,
-                    payload TEXT NOT NULL,
-                    attempts INTEGER NOT NULL DEFAULT 0,
-                    reserved_at BIGINT,
-                    available_at BIGINT NOT NULL,
-                    created_at BIGINT NOT NULL
-                )"
-            }
-            Driver::MySql | Driver::MariaDb => {
-                "CREATE TABLE jobs (
-                    id BIGINT AUTO_INCREMENT PRIMARY KEY,
-                    queue VARCHAR(255) NOT NULL,
-                    payload LONGTEXT NOT NULL,
-                    attempts INT NOT NULL DEFAULT 0,
-                    reserved_at BIGINT NULL,
-                    available_at BIGINT NOT NULL,
-                    created_at BIGINT NOT NULL,
-                    INDEX jobs_queue_index (queue)
-                )"
-            }
-            _ => {
-                "CREATE TABLE jobs (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    queue VARCHAR(255) NOT NULL,
-                    payload TEXT NOT NULL,
-                    attempts INTEGER NOT NULL DEFAULT 0,
-                    reserved_at BIGINT,
-                    available_at BIGINT NOT NULL,
-                    created_at BIGINT NOT NULL
-                )"
-            }
-        }
-    }
+    pub(crate) use crate::support::queue::{create_failed_table, create_table};
 
     pub(crate) async fn application(url: impl Into<String>) -> Application {
         let url = url.into();
@@ -570,55 +564,17 @@ pub(crate) mod database {
         queue: String,
         payload: String,
         attempts: i64,
-        reserved_at: Option<i64>,
-        available_at: i64,
-        created_at: i64,
+        reserved_at: Option<laravel::time::Timestamp>,
+        available_at: laravel::time::Timestamp,
+        created_at: laravel::time::Timestamp,
     }
 
-    async fn rows(connection: &AnyConnection) -> Vec<Row> {
+    async fn rows(connection: &Connection) -> Vec<Row> {
         connection
             .query("SELECT queue, payload, attempts, reserved_at, available_at, created_at FROM jobs ORDER BY id")
             .select_as()
             .await
             .unwrap()
-    }
-
-    pub(crate) fn create_failed_table(driver: Driver) -> &'static str {
-        match driver {
-            Driver::Postgres => {
-                "CREATE TABLE failed_jobs (
-                    id BIGSERIAL PRIMARY KEY,
-                    job_id VARCHAR(36) NOT NULL UNIQUE,
-                    connection VARCHAR(255) NOT NULL,
-                    queue VARCHAR(255) NOT NULL,
-                    payload TEXT NOT NULL,
-                    error TEXT NOT NULL,
-                    failed_at BIGINT NOT NULL
-                )"
-            }
-            Driver::MySql | Driver::MariaDb => {
-                "CREATE TABLE failed_jobs (
-                    id BIGINT AUTO_INCREMENT PRIMARY KEY,
-                    job_id VARCHAR(36) NOT NULL UNIQUE,
-                    connection VARCHAR(255) NOT NULL,
-                    queue VARCHAR(255) NOT NULL,
-                    payload LONGTEXT NOT NULL,
-                    error LONGTEXT NOT NULL,
-                    failed_at BIGINT NOT NULL
-                )"
-            }
-            _ => {
-                "CREATE TABLE failed_jobs (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    job_id VARCHAR(36) NOT NULL UNIQUE,
-                    connection VARCHAR(255) NOT NULL,
-                    queue VARCHAR(255) NOT NULL,
-                    payload TEXT NOT NULL,
-                    error TEXT NOT NULL,
-                    failed_at BIGINT NOT NULL
-                )"
-            }
-        }
     }
 
     #[tokio::test]
@@ -662,12 +618,12 @@ pub(crate) mod database {
         assert!(records(app).await.is_empty(), "nothing runs until a worker takes it");
         let queues: Vec<_> = rows
             .iter()
-            .map(|row| (row.queue.as_str(), row.available_at - now))
+            .map(|row| (row.queue.as_str(), row.available_at.as_second() - now))
             .collect();
         assert_eq!(queues, [("podcasts", 0), ("default", 90), ("later", 3600)]);
         assert!(
             rows.iter()
-                .all(|row| row.attempts == 0 && row.reserved_at.is_none() && row.created_at == now)
+                .all(|row| row.attempts == 0 && row.reserved_at.is_none() && row.created_at.as_second() == now)
         );
 
         let payload: Value = serde_json::from_str(&rows[0].payload).unwrap();
@@ -675,8 +631,8 @@ pub(crate) mod database {
             payload,
             serde_json::json!({
                 "version": 1,
-                "id": first.to_string(),
-                "job": "integration::queue::ProcessPodcast",
+                "id": first.unwrap().to_string(),
+                "job": "queue::queue::ProcessPodcast",
                 "data": { "podcast_id": 42, "outcome": null },
                 "context": { "tenant": "acme" },
                 "hidden_context": { "token": "secret" },
@@ -761,7 +717,10 @@ pub(crate) mod database {
             ["podcasts", "default", "podcasts", "default", "urgent", "urgent"]
         );
         let first_ids: Vec<_> = stored[..4].iter().map(|(_, id)| id.clone()).collect();
-        assert_eq!(first_ids, ids.iter().map(ToString::to_string).collect::<Vec<_>>());
+        assert_eq!(
+            first_ids,
+            ids.iter().map(|id| id.unwrap().to_string()).collect::<Vec<_>>()
+        );
     }
 
     #[cfg(feature = "database-sqlite")]
@@ -824,7 +783,7 @@ pub(crate) mod database {
     #[cfg(feature = "database-sqlite")]
     #[tokio::test]
     async fn dispatch_sync_in_a_transaction_sees_its_rows() {
-        // A file and a second pooled connection, so a job outside the transaction reads the
+        // A file and a second pooled connection, so a job outside the transaction reads the...
         // committed table instead of waiting for the transaction's connection...
         let directory = crate::support::TempDir::new("dispatch-sync-transaction");
         let url = format!("sqlite://{}?mode=rwc", directory.join("podcasts.sqlite").display());

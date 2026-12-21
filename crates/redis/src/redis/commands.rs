@@ -4,6 +4,15 @@ use ::redis::{AsyncTypedCommands, IntegerReplyOrNoOp, ToRedisArgs, ToSingleRedis
 
 use super::default_connection;
 use crate::Result;
+use crate::time::ZonedDateTimeArithmetic;
+
+fn seconds(ttl: impl Into<ZonedDateTimeArithmetic>) -> u64 {
+    let duration = crate::clock::exact_duration(ttl);
+
+    duration
+        .as_secs()
+        .saturating_add(u64::from(duration.subsec_nanos() > 0))
+}
 
 /// Get the string value of `key` on the default Redis connection, or `None` when the key doesn't exist.
 ///
@@ -33,7 +42,10 @@ pub async fn set<K: ToSingleRedisArg + Send + Sync, V: ToSingleRedisArg + Send +
     Ok(default_connection()?.set(key, value).await?)
 }
 
-/// Set `key` to `value` on the default Redis connection, expiring after `seconds`.
+/// Set `key` to `value` on the default Redis connection, expiring after `ttl` (such as
+/// `5.minutes()`).
+///
+/// Sub-second positive durations round up to one second to match Redis's `SETEX` granularity.
 ///
 /// # Errors
 ///
@@ -46,9 +58,9 @@ pub async fn set<K: ToSingleRedisArg + Send + Sync, V: ToSingleRedisArg + Send +
 pub async fn set_ex<K: ToSingleRedisArg + Send + Sync, V: ToSingleRedisArg + Send + Sync>(
     key: K,
     value: V,
-    seconds: u64,
+    ttl: impl Into<ZonedDateTimeArithmetic>,
 ) -> Result<()> {
-    Ok(default_connection()?.set_ex(key, value, seconds).await?)
+    Ok(default_connection()?.set_ex(key, value, seconds(ttl)).await?)
 }
 
 /// Set `key` to `value` on the default Redis connection only if `key` doesn't already exist.
@@ -97,7 +109,10 @@ pub async fn exists<K: ToRedisArgs + Send + Sync>(key: K) -> Result<bool> {
     Ok(default_connection()?.exists(key).await?)
 }
 
-/// Make `key` expire after `seconds` on the default Redis connection, and return `true` when the key exists.
+/// Make `key` expire after `ttl` (such as `5.minutes()`) on the default Redis connection, and
+/// return `true` when the key exists.
+///
+/// Sub-second positive durations round up to one second to match Redis's `EXPIRE` granularity.
 ///
 /// # Errors
 ///
@@ -107,7 +122,11 @@ pub async fn exists<K: ToRedisArgs + Send + Sync>(key: K) -> Result<bool> {
 /// # Panics
 ///
 /// Panics outside an application context.
-pub async fn expire<K: ToSingleRedisArg + Send + Sync>(key: K, seconds: i64) -> Result<bool> {
+pub async fn expire<K: ToSingleRedisArg + Send + Sync>(
+    key: K,
+    ttl: impl Into<ZonedDateTimeArithmetic>,
+) -> Result<bool> {
+    let seconds = i64::try_from(seconds(ttl)).unwrap_or(i64::MAX);
     Ok(default_connection()?.expire(key, seconds).await?)
 }
 

@@ -1,13 +1,14 @@
-use crate::container::ContainerInternals as _;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Weak};
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::Duration;
+
+use jiff::Timestamp;
 
 use super::{Store, add_to_integer};
 use crate::config::cache::DatabaseStore as DatabaseStoreConfig;
-use crate::container::Container;
-use crate::db::{AnyConnection, Builder, DatabaseManager, Driver, Values, col, values};
+use crate::container::{Container, ContainerInternals as _};
+use crate::db::{Builder, Connection, DatabaseManager, Driver, Values, col, values};
 use crate::error::Result;
 
 pub(super) struct DatabaseStore {
@@ -58,7 +59,7 @@ impl DatabaseStore {
         }))
     }
 
-    fn connection(&self) -> Result<AnyConnection> {
+    fn connection(&self) -> Result<Connection> {
         self.connection.as_ref().map_or_else(
             || self.database.default_connection(),
             |name| self.database.connection(name),
@@ -68,7 +69,7 @@ impl DatabaseStore {
     /// Locks stay outside any open transaction, so other connections see a lock while it's held. On
     /// SQLite, which allows one writer, a lock outside would wait for a transaction that has written, so
     /// it joins the transaction there. Other processes can't write until the transaction ends anyway.
-    fn lock_connection(&self) -> Result<AnyConnection> {
+    fn lock_connection(&self) -> Result<Connection> {
         let connection = self
             .lock_connection
             .as_ref()
@@ -87,12 +88,22 @@ impl DatabaseStore {
         Ok(self.lock_connection()?.table(self.lock_table.as_str()))
     }
 
+    /// When a value written now with `ttl` expires.
+    fn value_expiration(&self, ttl: Duration) -> Result<Timestamp> {
+        Ok(expiration(ttl, self.connection()?.configuration().time_precision))
+    }
+
+    /// When a lock acquired now with `ttl` expires.
+    fn lock_expiration(&self, ttl: Duration) -> Result<Timestamp> {
+        Ok(expiration(ttl, self.lock_connection()?.configuration().time_precision))
+    }
+
     fn prune_when_due(&self) {
         let Some(interval) = self.prune_every else {
             return;
         };
 
-        let now = now();
+        let now = now().as_second();
         let next = self.next_prune_check.load(Ordering::Relaxed);
         let following = now.saturating_add(i64::try_from(interval.as_secs()).unwrap_or(i64::MAX));
         if now < next
@@ -110,7 +121,10 @@ impl DatabaseStore {
 
         let _ = crate::task::background(async move {
             if let Err(error) = store.prune_once_per_interval(interval).await {
-                tracing::warn!(%error, table = %store.table, "The cache couldn't prune expired entries");
+                crate::foundation::telemetry::logging(
+                    &error,
+                    || tracing::warn!(%error, table = %store.table, "The cache couldn't prune expired entries"),
+                );
             }
 
             Ok(())
@@ -127,12 +141,15 @@ impl DatabaseStore {
     }
 
     /// Delete expired rows in batches, until a batch comes back short, so no statement holds
-    /// the table for long. Each batch deletes the keys it found only if they're still expired...
+    /// the table for long. Each batch deletes the keys it found only if they're still expired.
     async fn prune_expired(&self) -> Result<()> {
         for table in [self.values()?, self.locks()?] {
             loop {
                 let expired = table.clone().filter(col("expiration").le(now()));
                 let keys: Vec<String> = expired.clone().limit(PRUNE_BATCH).pluck("key").await?;
+                if keys.is_empty() {
+                    break;
+                }
                 expired.filter(col("key").is_in(&keys)).delete().await?;
                 if keys.len() < PRUNE_BATCH as usize {
                     break;
@@ -150,9 +167,7 @@ impl Store for DatabaseStore {
         let row = values
             .clone()
             .select(["value", "expiration"])
-            .into_query()
-            .retry_on_lost_connection()
-            .select_one_as::<(String, i64)>()
+            .first::<(String, Timestamp)>()
             .await?;
         let Some((value, expiration)) = row else {
             return Ok(None);
@@ -181,7 +196,7 @@ impl Store for DatabaseStore {
             .delete()
             .await?;
         let inserted = values
-            .insert_or_ignore(values! { key: key, value: value, expiration: expiration(ttl) })
+            .insert_or_ignore(values! { key: key, value: value, expiration: self.value_expiration(ttl)? })
             .await?;
 
         Ok(inserted > 0)
@@ -190,13 +205,13 @@ impl Store for DatabaseStore {
     async fn increment(&self, key: &str, by: i64) -> Result<Option<i64>> {
         let values = self.values()?.filter(col("key").eq(key));
         loop {
-            // A locking read sees the latest committed value inside a transaction, where a snapshot read
+            // A locking read sees the latest committed value inside a transaction, where a snapshot read...
             // would keep returning the value the update below no longer matches...
             let row = values
                 .clone()
                 .select(["value", "expiration"])
                 .lock_for_update()
-                .first::<(String, i64)>()
+                .first::<(String, Timestamp)>()
                 .await?;
             let Some((current, expires)) = row else {
                 return Ok(None);
@@ -223,12 +238,13 @@ impl Store for DatabaseStore {
 
     async fn forget(&self, key: &str) -> Result<bool> {
         let values = self.values()?.filter(col("key").eq(key));
-        let removed = values.clone().filter(col("expiration").gt(now())).delete().await?;
+        let now = now();
+        let removed = values.clone().filter(col("expiration").gt(now)).delete().await?;
         if removed > 0 {
             return Ok(true);
         }
 
-        values.delete().await?;
+        values.filter(col("expiration").le(now)).delete().await?;
 
         Ok(false)
     }
@@ -247,7 +263,7 @@ impl Store for DatabaseStore {
         let swapped = self
             .values()?
             .filter(col("key").eq(key) & col("value").eq(current) & col("expiration").gt(now()))
-            .update(values! { value: new, expiration: expiration(ttl) })
+            .update(values! { value: new, expiration: self.value_expiration(ttl)? })
             .await?;
 
         Ok(swapped > 0)
@@ -257,7 +273,7 @@ impl Store for DatabaseStore {
         let touched = self
             .values()?
             .filter(col("key").eq(key) & col("expiration").gt(now()))
-            .update(values! { expiration: expiration(ttl) })
+            .update(values! { expiration: self.value_expiration(ttl)? })
             .await?;
 
         Ok(touched > 0)
@@ -272,9 +288,7 @@ impl Store for DatabaseStore {
             .values()?
             .select(["key", "value", "expiration"])
             .filter(col("key").is_in(keys))
-            .into_query()
-            .retry_on_lost_connection()
-            .select_as::<(String, String, i64)>()
+            .get::<(String, String, Timestamp)>()
             .await?;
         let now = now();
         let found: HashMap<String, String> = rows
@@ -289,18 +303,9 @@ impl Store for DatabaseStore {
     async fn put_many(&self, values: Vec<(String, String)>, ttl: Duration) -> Result<()> {
         self.prune_when_due();
         // One statement can't change a row twice, so a repeated key keeps its last value...
-        let mut unique: Vec<(String, String)> = Vec::with_capacity(values.len());
-        let mut positions = HashMap::new();
-        for (key, value) in values {
-            if let Some(&position) = positions.get(&key) {
-                unique[position] = (key, value);
-            } else {
-                positions.insert(key.clone(), unique.len());
-                unique.push((key, value));
-            }
-        }
+        let unique: BTreeMap<String, String> = values.into_iter().collect();
 
-        let expiration = expiration(ttl);
+        let expiration = self.value_expiration(ttl)?;
         let rows: Vec<Values> = unique
             .into_iter()
             .map(|(key, value)| values! { key: key, value: value, expiration: expiration })
@@ -310,21 +315,23 @@ impl Store for DatabaseStore {
         Ok(())
     }
 
-    async fn prune(&self) -> Result<()> {
-        self.prune_expired().await
+    async fn prune(&self) -> Result<bool> {
+        self.prune_expired().await?;
+        Ok(true)
     }
 
     async fn acquire_lock(&self, name: &str, owner: &str, ttl: Duration) -> Result<bool> {
         self.prune_when_due();
         let locks = self.locks()?;
+        let expiration = self.lock_expiration(ttl)?;
         let inserted = locks
-            .insert_or_ignore(values! { key: name, owner: owner, expiration: expiration(ttl) })
+            .insert_or_ignore(values! { key: name, owner: owner, expiration: expiration })
             .await?;
 
         let acquired = inserted > 0
             || locks
                 .filter(col("key").eq(name) & col("expiration").le(now()))
-                .update(values! { owner: owner, expiration: expiration(ttl) })
+                .update(values! { owner: owner, expiration: expiration })
                 .await?
                 > 0;
 
@@ -351,7 +358,7 @@ impl Store for DatabaseStore {
         let refreshed = self
             .locks()?
             .filter(col("key").eq(name) & col("owner").eq(owner) & col("expiration").gt(now()))
-            .update(values! { expiration: expiration(ttl) })
+            .update(values! { expiration: self.lock_expiration(ttl)? })
             .await?;
 
         Ok(refreshed > 0)
@@ -366,26 +373,22 @@ impl Store for DatabaseStore {
     }
 }
 
-fn now() -> i64 {
-    let elapsed = crate::clock::system_now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default();
-
-    i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX)
+fn now() -> Timestamp {
+    crate::clock::system_timestamp()
 }
 
-/// When a value or lock with this lifetime expires, in whole seconds since the epoch, rounded up so
-/// it never expires early...
-fn expiration(ttl: Duration) -> i64 {
-    let Some(expires) = crate::clock::system_now()
-        .checked_add(ttl)
-        .and_then(|expires| expires.duration_since(UNIX_EPOCH).ok())
-    else {
-        return i64::MAX;
+/// When a value or lock with this lifetime expires, rounded up to the connection's `precision`,
+/// the fractional digits of seconds it keeps. A write truncates a time to that precision, which
+/// would otherwise expire the value early.
+fn expiration(ttl: Duration, precision: u8) -> Timestamp {
+    let Ok(expires) = now().checked_add(ttl) else {
+        return Timestamp::MAX;
     };
-    let seconds = expires.as_secs().saturating_add(u64::from(expires.subsec_nanos() > 0));
+    let step = 10_i128.pow(9 - u32::from(precision.min(9)));
+    let nanoseconds = expires.as_nanosecond();
+    let rounded = nanoseconds + (step - nanoseconds.rem_euclid(step)) % step;
 
-    i64::try_from(seconds).unwrap_or(i64::MAX)
+    Timestamp::from_nanosecond(rounded).unwrap_or(Timestamp::MAX)
 }
 
 #[cfg(test)]
@@ -393,10 +396,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn partial_seconds_round_up() {
+    fn expirations_round_up_to_the_connections_precision() {
         let now = now();
 
-        assert!(expiration(Duration::from_millis(1)) > now);
-        assert_eq!(expiration(Duration::MAX), i64::MAX);
+        let whole = expiration(Duration::from_millis(1500), 0);
+        assert!(whole >= now + Duration::from_millis(1500) && whole.subsec_nanosecond() == 0);
+        let micros = expiration(Duration::from_nanos(1), 6);
+        assert!(micros > now && micros.subsec_nanosecond() % 1000 == 0);
+        assert_eq!(expiration(Duration::MAX, 6), Timestamp::MAX);
     }
 }

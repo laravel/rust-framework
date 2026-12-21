@@ -16,8 +16,13 @@
 //!     "Welcome to Laravel for Rust"
 //! }
 //!
+//! #[laravel::input]
+//! struct Profile {
+//!     name: Option<String>,
+//! }
+//!
 //! async fn store(request: Request) -> laravel::Result<Redirect> {
-//!     let name = request.string("name").or_abort(422)?;
+//!     let name = request.parse::<Profile>()?.name.or_abort(422)?;
 //!     // ...
 //!     Ok(Redirect::route(home, ()))
 //! }
@@ -57,6 +62,8 @@
 //! | `sqs` | The `sqs` and `cloud` queue drivers |
 //! | `ses` | The `ses` mail transport |
 //! | `opentelemetry` | Trace export over OTLP, configured by the `OTEL_*` variables |
+//! | `reverb` | The `reverb:start` command, which runs a Reverb server for local development, configured in `laravel::reverb` |
+//! | `search` | Full-text search over models, in `laravel::search`. It needs a database driver feature too |
 //!
 //! Enabling `database` without a driver feature is a compile error, so enable a driver feature
 //! instead.
@@ -75,6 +82,8 @@ extern crate self as laravel;
 ))]
 compile_error!("enable a database driver feature: `database-sqlite`, `database-postgres` or `database-mysql`");
 
+#[cfg(feature = "ai")]
+pub mod ai;
 pub mod auth;
 pub mod broadcast;
 pub mod cache;
@@ -87,8 +96,8 @@ pub mod crypt;
 #[cfg(feature = "database")]
 pub mod db;
 pub mod embed;
+pub mod errors;
 pub mod event;
-pub mod exceptions;
 pub mod feature;
 pub mod foundation;
 pub mod hash;
@@ -110,8 +119,12 @@ pub mod queue;
 pub mod rate_limit;
 #[cfg(feature = "redis")]
 pub mod redis;
+#[cfg(feature = "reverb")]
+pub mod reverb;
 pub mod routing;
 pub mod schedule;
+#[cfg(feature = "search")]
+pub mod search;
 pub mod session;
 pub mod slack;
 pub mod sms;
@@ -137,7 +150,8 @@ pub(crate) use laravel_core::*;
 pub use crate::config::config;
 #[doc(inline)]
 pub use laravel_core::{
-    Error, OrAbort, Result, abort, abort_if, abort_unless, abort_with, now, once, once_for, report, resolve,
+    Enum, Error, ErrorContext, OrAbort, Result, abort, abort_if, abort_unless, abort_with, now, once, once_for, report,
+    resolve,
 };
 #[cfg(feature = "database")]
 #[doc(hidden)]
@@ -154,7 +168,9 @@ pub use laravel_rust_macros::embed;
 /// A test with no arguments runs without an application. A test that takes an
 /// `Application` argument gets a new application, booted, and its helpers run in
 /// that application's scope. The application comes from `app::testing::create`
-/// by default. To use another factory, write `#[laravel::test(app = path::to::factory)]`.
+/// by default. To use another factory, write `#[laravel::test(app = path::to::factory)]`. A test
+/// that names a factory runs in its application's scope even without the argument, so it may leave
+/// the argument out when it only calls functions such as `laravel::config()`.
 ///
 /// Async tests run on a current-thread Tokio runtime. Return values and attributes
 /// such as `#[should_panic]` and `#[ignore]` work as they do in ordinary Rust tests.
@@ -186,11 +202,6 @@ pub use laravel_rust_macros::embed;
 /// #[laravel::test]
 /// async fn too_many_arguments(a: laravel::Application, b: laravel::Application) {}
 /// ```
-///
-/// ```compile_fail
-/// #[laravel::test(app = create)]
-/// async fn missing_application_argument() {}
-/// ```
 pub use laravel_rust_macros::test;
 
 /// Declare a struct that a request fills.
@@ -207,9 +218,9 @@ pub use laravel_rust_macros::test;
 /// #[laravel::input]
 /// #[validate(anyone)]
 /// pub struct EditProfile {
-///     #[validate(required, max_length = 255)]
+///     #[validate(required, max_length(255))]
 ///     pub name: Sometimes<String>,
-///     #[validate(max_length = 1000)]
+///     #[validate(max_length(1000))]
 ///     pub bio: Sometimes<Option<String>>,
 /// }
 ///
@@ -223,11 +234,151 @@ pub use laravel_rust_macros::test;
 /// ```
 pub use laravel_rust_http_macros::input;
 
+/// Declare a struct that a request's query string fills.
+///
+/// The struct derives `Deserialize`, [`Validate`](crate::validation::Validate), and
+/// [`QueryInput`](crate::http::QueryInput), so handlers may extract it with
+/// [`Query<T>`](crate::http::Query) or read it with [`Request::query`](crate::http::Request::query).
+///
+/// Fields with a fallback (`Option<T>`, [`Sometimes<T>`](crate::validation::Sometimes),
+/// `#[default]`, `#[default = expr]`, or `#[serde(default)]`) are lenient: missing, blank
+/// (`?q=`), wrong-type (`?page=abc`), or rule-failing (`?page=0`) values fall back to `None`,
+/// `Missing`, or their default. Fields without a fallback are required and fail with `400 Bad
+/// Request` when missing or invalid.
+///
+/// ```
+/// use laravel::prelude::*;
+///
+/// #[laravel::query]
+/// pub struct Search {
+///     #[default]
+///     pub q: String,
+///     #[default = 1]
+///     #[validate(min_value(1))]
+///     pub page: u32,
+///     pub tag: Option<String>,
+/// }
+///
+/// async fn index(Query(search): Query<Search>) -> String {
+///     format!("{} (page {})", search.q, search.page)
+/// }
+/// ```
+pub use laravel_rust_http_macros::query;
+
 /// Make a notification from the `impl` block that holds its `mail` and `sms` methods.
 ///
 /// Importing `laravel::notification` brings in both this attribute and the module. The
 /// [`notification`](mod@notification) module documents the methods a notification may define.
 pub use laravel_rust_queue_macros::notification;
+
+/// Derive support for a fieldless enum as a model column, a form field, and a query value.
+///
+/// The enum must implement Serde's `Serialize` and `Deserialize`. Each variant reads and writes as
+/// its Serde name, so `rename`, `rename_all`, and `alias` apply. Validation rules such as `one_of`
+/// and `distinct` compare a variant by its Serde name, whichever alias the request sent. With the
+/// `database` feature, the enum also binds in queries and decodes from a text column.
+///
+/// Variants convert to [`validation::RuleValue`] by their Serde name. You can pass one variant
+/// or an array of alternatives to a conditional rule. The [`Enum`](trait@Enum) trait lists every
+/// variant in declaration order:
+///
+/// ```
+/// use laravel::prelude::*;
+///
+/// #[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize, laravel::Enum)]
+/// enum Status { Pending, OnHold }
+///
+/// assert_eq!(Status::VARIANTS, [Status::Pending, Status::OnHold]);
+/// let rule = laravel::validation::Rule::required_if("status", [Status::Pending, Status::OnHold]);
+/// ```
+///
+/// ```no_run
+/// # async fn example() -> laravel::Result<()> {
+/// use laravel::db;
+///
+/// #[derive(serde::Serialize, serde::Deserialize, laravel::Enum)]
+/// #[serde(rename_all = "snake_case")]
+/// enum Status { Pending, Active }
+///
+/// let status = Status::Active;
+/// db::query!("INSERT INTO users (status) VALUES ({status})").insert().await?;
+///
+/// let user = db::query!("SELECT status FROM users LIMIT 1").select_one().await?;
+/// if let Some(user) = user {
+///     let status: Status = user.try_get("status")?;
+/// }
+/// # Ok(()) }
+/// ```
+///
+/// A variant with fields is a compile error. To store an enum with data in a JSON column, derive
+/// `db::Json` instead:
+///
+/// ```compile_fail
+/// #[derive(serde::Serialize, serde::Deserialize, laravel::Enum)]
+/// enum Status { Active { id: i64 } }
+/// ```
+pub use laravel_rust_database_macros::Enum;
+
+/// Derive support for a struct with one field, such as `struct Email(String)`, as the value of its
+/// field.
+///
+/// A form field of the struct accepts and validates the same input as its field. A route parameter
+/// reads the same way. With the `database` feature, the database stores the struct as the value of
+/// its field, so the struct reads and writes the same column type that its field would. Wrap the
+/// struct in `Option` for a nullable column.
+///
+/// The derived struct works in more places, depending on its field and the traits it implements:
+///
+/// - A struct over a `String` works with the `like`, `starts_with`, `ends_with`, and `contains`
+///   filters of a model's typed column.
+/// - A struct that implements `Add` and `Sub` takes `+=` and `-=` in `update!`.
+/// - A struct over a key type, such as `i64` or `Uuid`, that implements `Eq`, `Hash`, `Display`,
+///   and `Deserialize` can be a model's key. The model gets its values as it would for a key of the
+///   field's type.
+///
+/// ```no_run
+/// # async fn example() -> laravel::Result<()> {
+/// use laravel::db;
+///
+/// #[derive(laravel::Newtype)]
+/// struct Email(String);
+///
+/// let email = Email("taylor@laravel.com".into());
+/// db::query!("INSERT INTO users (email) VALUES ({email})").insert().await?;
+///
+/// let user = db::query!("SELECT email FROM users LIMIT 1").select_one().await?;
+/// if let Some(user) = user {
+///     let email: Email = user.try_get("email")?;
+/// }
+/// # Ok(()) }
+/// ```
+///
+/// Decoding builds the struct from the stored value directly, so checks in the struct's own
+/// constructors don't run on a value the database already holds.
+///
+/// A struct with more than one field is a compile error. Derive `db::Json` to store one as JSON:
+///
+/// ```compile_fail
+/// #[derive(laravel::Newtype)]
+/// struct Money { cents: i64, currency: String }
+/// ```
+pub use laravel_rust_database_macros::Newtype;
+
+/// Expands to its input when the `database` feature is on, and to nothing otherwise, so derives
+/// such as [`Enum`] emit their database impls only in applications that have a database.
+#[cfg(feature = "database")]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __database {
+    ($($item:tt)*) => { $($item)* };
+}
+
+#[cfg(not(feature = "database"))]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __database {
+    ($($item:tt)*) => {};
+}
 
 pub use crate::foundation::Application;
 pub use crate::view::view;

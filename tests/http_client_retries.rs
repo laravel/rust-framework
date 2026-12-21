@@ -33,7 +33,7 @@ async fn server() -> (String, Arc<AtomicUsize>) {
     (serve(router).await, hits)
 }
 
-/// A route that answers its first request with `status` and a `Retry-After` header, and later ones with `done`...
+/// A route that answers its first request with `status` and a `Retry-After` header, and later ones with `done`.
 fn fails_once(status: StatusCode, retry_after: &'static str) -> MethodRouter {
     let failed = Arc::new(AtomicBool::new(false));
     get(move || {
@@ -236,8 +236,33 @@ async fn a_total_timeout_bounds_retry_after_instead_of_the_timeout() {
 }
 
 #[tokio::test]
+async fn faked_retry_waits_count_toward_the_total_timeout() {
+    let app = application();
+    app.scope(async || {
+        let busy = || client::response().status(429).header("retry-after", "4");
+        let http = client::fake().with(
+            "example.com/*",
+            client::sequence().push(busy()).push(busy()).push("done"),
+        );
+
+        let error = client::get("https://example.com/rates")
+            .retry(3, 100.milliseconds())
+            .total_timeout(6.seconds())
+            .await
+            .unwrap_err();
+
+        assert_eq!(
+            error.response().map(|response| response.status()),
+            Some(StatusCode::TOO_MANY_REQUESTS)
+        );
+        http.assert_sent_count(2);
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn the_request_span_counts_its_resends() {
-    let (lines, _guard) = crate::logging::Lines::capture();
+    let (lines, _guard) = crate::support::Lines::capture();
     let app = application();
     app.scope(async || {
         let _http = client::fake().with("example.com/*", client::sequence().push(503).push(503).push("done"));

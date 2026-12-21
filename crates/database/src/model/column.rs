@@ -1,15 +1,16 @@
 //! Typed columns, such as `User::email` as a `Column<User, String>`.
 
+use std::borrow::Borrow;
 use std::fmt;
 use std::marker::PhantomData;
 use std::sync::Arc;
 
 use super::Model;
 use crate::db::{
-    Builder, Condition, Decode, Direction, Expr, InOrderOfColumn, IntoColumn, IntoExpr, Order, OrderColumn, Selection,
-    col,
+    Builder, Condition, Decode, Direction, Expr, InOrderOfColumn, IntoColumn, IntoExpr, IntoVector, Json, JsonElement,
+    Order, OrderColumn, Selection, Value, Vector, col,
 };
-use crate::time::{Timestamp, ZonedDateTime};
+use crate::time::{Timestamp, ZonedDateTime, civil};
 
 /// A column of model `M` whose values have type `T`, such as `User::email`.
 ///
@@ -171,11 +172,33 @@ impl<M, T> Column<M, T> {
         }
     }
 
+    /// Matches the supplied value with [`eq`](Self::eq), or skips the filter for `None`.
+    ///
+    /// ```
+    /// # use laravel::model::model;
+    /// # #[model] pub struct Post { pub id: i64, pub published: bool }
+    /// let posts = Post::query().filter(Post::published.eq_if_some(Some(false)));
+    /// ```
+    pub fn eq_if_some(self, value: Option<impl ComparableTo<T>>) -> Option<Condition>
+    where
+        T: Send + Sync + 'static,
+    {
+        value.map(|value| self.eq(value))
+    }
+
     /// Matches rows where the column doesn't equal `value`.
     ///
     /// On a column of an `Option` type, `ne(None)` matches rows where the column isn't NULL.
     pub fn ne(self, value: impl ComparableTo<T>) -> Condition {
         self.expr().ne(value.into_expr())
+    }
+
+    /// Matches rows where the column differs from `value`, treating NULL as a value of its own.
+    ///
+    /// Unlike [`Self::ne`], a NULL column matches when `value` isn't NULL. Negate the condition
+    /// with `!` for a null-safe equality check where NULL matches NULL.
+    pub fn is_distinct_from(self, value: impl ComparableTo<T>) -> Condition {
+        self.expr().is_distinct_from(value.into_expr())
     }
 
     /// Matches rows where the column is less than `value`.
@@ -202,6 +225,12 @@ impl<M, T> Column<M, T> {
     /// subquery. An empty list matches no rows.
     pub fn is_in(self, values: impl ComparableList<T>) -> Condition {
         values.__in(self.expr())
+    }
+
+    /// Matches rows where the column doesn't equal any of `values`, or any of the rows of a
+    /// `db::table` subquery. An empty list matches every row.
+    pub fn is_not_in(self, values: impl ComparableList<T>) -> Condition {
+        !self.is_in(values)
     }
 
     /// Matches rows where the column is between `low` and `high`, including both ends.
@@ -237,7 +266,7 @@ impl<M, T> Column<M, T> {
 
     /// Returns the column as an expression qualified with its table, such as `"users"."email"`.
     pub fn expr(self) -> Expr {
-        col(format!("{}.{}", self.table, self.name))
+        Expr::qualified(self.table, self.name)
     }
 
     /// Counts rows with a non-null value in this column (`COUNT(column)`).
@@ -272,10 +301,15 @@ impl<M, T> Column<M, T> {
 }
 
 impl<M, T> Column<M, Option<T>> {
-    /// Matches rows where the column is NULL. Negate the condition with `!` to match rows where
-    /// the column isn't NULL.
+    /// Matches rows where the column is NULL. Use [`is_not_null`](Self::is_not_null) or negate the
+    /// condition with `!` to match rows where the column isn't NULL.
     pub fn is_null(self) -> Condition {
         self.expr().is_null()
+    }
+
+    /// Matches rows where the column isn't NULL.
+    pub fn is_not_null(self) -> Condition {
+        self.expr().is_not_null()
     }
 }
 
@@ -366,7 +400,7 @@ where
 
 /// A column type that `like` and the other text conditions match as text.
 ///
-/// A `String`, a [`db::Newtype`](macro@crate::db::Newtype) over one, and an `Option` of either
+/// A `String`, a `Newtype` over one, and an `Option` of either
 /// implement it.
 #[doc(hidden)]
 pub trait __Text {}
@@ -413,6 +447,124 @@ impl<M, T: __Text> Column<M, T> {
     /// As with [`Self::starts_with`], the `%` and `_` characters in `text` match only themselves.
     pub fn contains(self, text: impl AsRef<str>) -> Condition {
         self.expr().like_text("%", text.as_ref(), "%")
+    }
+
+    /// Matches literal text with [`contains`](Self::contains) when supplied, or skips the filter for `None`.
+    ///
+    /// ```
+    /// # use laravel::model::model;
+    /// # #[model] pub struct Post { pub id: i64, pub title: String }
+    /// let search = Some(String::from("100%"));
+    /// let posts = Post::query().filter(Post::title.contains_if_some(&search));
+    /// ```
+    pub fn contains_if_some<S: AsRef<str>>(self, text: impl Borrow<Option<S>>) -> Option<Condition> {
+        self.expr().contains_if_some(text)
+    }
+}
+
+/// A column type that has a calendar date (`date`, `year`, `month`, and `day`).
+#[doc(hidden)]
+pub trait __Date {}
+
+impl __Date for Timestamp {}
+impl __Date for ZonedDateTime {}
+impl __Date for civil::Date {}
+impl __Date for civil::DateTime {}
+impl<T: __Date> __Date for Option<T> {}
+
+impl<M, T: __Date> Column<M, T> {
+    /// Returns the date part of this column, as [`Expr::date`].
+    #[must_use]
+    pub fn date(self) -> Expr {
+        self.expr().date()
+    }
+
+    /// Returns the year of this column as an integer, as [`Expr::year`].
+    #[must_use]
+    pub fn year(self) -> Expr {
+        self.expr().year()
+    }
+
+    /// Returns the month of this column as an integer from 1 to 12, as [`Expr::month`].
+    #[must_use]
+    pub fn month(self) -> Expr {
+        self.expr().month()
+    }
+
+    /// Returns the day of the month of this column as an integer from 1 to 31, as [`Expr::day`].
+    #[must_use]
+    pub fn day(self) -> Expr {
+        self.expr().day()
+    }
+}
+
+/// A column type that has a time of day (`time`).
+#[doc(hidden)]
+pub trait __Time {}
+
+impl __Time for Timestamp {}
+impl __Time for ZonedDateTime {}
+impl __Time for civil::DateTime {}
+impl __Time for civil::Time {}
+impl<T: __Time> __Time for Option<T> {}
+
+impl<M, T: __Time> Column<M, T> {
+    /// Returns the time part of this column, as [`Expr::time`].
+    #[must_use]
+    pub fn time(self) -> Expr {
+        self.expr().time()
+    }
+}
+
+/// A column type stored as JSON, supporting [`Column::path`], [`Column::json_contains`], and
+/// [`Column::json_length`].
+#[doc(hidden)]
+pub trait __Json {}
+
+impl __Json for serde_json::Value {}
+impl __Json for serde_json::Map<String, serde_json::Value> {}
+impl<T> __Json for Json<T> {}
+impl<T: JsonElement> __Json for Vec<T> {}
+impl<T: __Json> __Json for Option<T> {}
+
+impl<M, T: __Json> Column<M, T> {
+    /// Returns an expression for the JSON value at `path` inside this column, qualified with the
+    /// model's table.
+    ///
+    /// Separate nested object keys with `->` and index arrays with `[n]`, such as
+    /// `User::preferences.path("theme")`, `User::preferences.path("notifications->email")`, or
+    /// `User::preferences.path("languages[0]")`.
+    #[must_use]
+    pub fn path(self, path: impl AsRef<str>) -> Expr {
+        let path = path.as_ref().trim_start_matches("->");
+        col(format!("{}.{}->{path}", self.table, self.name))
+    }
+
+    /// Matches rows where this JSON column contains `value`, as [`Expr::json_contains`].
+    pub fn json_contains<'a>(self, value: impl Into<Value<'a>>) -> Condition {
+        self.expr().json_contains(value)
+    }
+
+    /// Returns the number of elements in this JSON array column, as [`Expr::json_length`].
+    #[must_use]
+    pub fn json_length(self) -> Expr {
+        self.expr().json_length()
+    }
+}
+
+/// A vector column type, supporting [`Column::cosine_distance`].
+#[doc(hidden)]
+pub trait __Vector {}
+
+impl __Vector for Vector {}
+impl<T: __Vector> __Vector for Option<T> {}
+
+impl<M, T: __Vector> Column<M, T> {
+    /// Returns the cosine distance between this vector column and `embedding`, as
+    /// [`Expr::cosine_distance`].
+    #[must_use]
+    pub fn cosine_distance(self, embedding: impl IntoVector) -> Expr {
+        self.expr().cosine_distance(embedding)
     }
 }
 
@@ -493,8 +645,8 @@ pub trait ComparableTo<T>: IntoExpr {
     }
 }
 
-// `Decode` holds for every column type and not for `Builder`, which lets a subquery compare with
-// every column.
+// `Decode` holds for every column type and not for `Builder`, which lets a subquery compare...
+// with every column...
 impl<T: IntoExpr + Clone + Decode> ComparableTo<T> for T {
     fn __typed(&self) -> Option<T> {
         Some(self.clone())

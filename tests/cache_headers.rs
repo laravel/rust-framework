@@ -165,7 +165,12 @@ mod inertia_pages {
                 routing.web(|route: &mut Router| {
                     route
                         .get("/plans", |inertia: Inertia, request: Request| async move {
-                            inertia.render("Plans", props! { "plan" => request.query("plan") })
+                            #[laravel::query]
+                            struct Plan {
+                                plan: Option<String>,
+                            }
+                            let plan = request.query::<Plan>().await.ok().and_then(|query| query.plan);
+                            inertia.render("Plans", props! { "plan" => plan })
                         })
                         .middleware(CacheHeaders::new().private().etag());
                 });

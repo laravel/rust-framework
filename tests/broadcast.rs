@@ -359,7 +359,7 @@ async fn one_off_http_delivery_uses_connection_and_socket_metadata_and_rejects_m
 #[tokio::test]
 async fn log_and_discard_deliver_without_reverb_and_preserve_local_listeners() {
     for driver in ["log", "discard"] {
-        let (lines, _guard) = crate::logging::Lines::capture();
+        let (lines, _guard) = crate::support::Lines::capture();
         let calls = Arc::new(AtomicUsize::new(0));
         let listener_calls = Arc::clone(&calls);
         let app = Application::configure()
@@ -839,7 +839,7 @@ fn channels_validate_wire_names_including_the_private_prefix() {
 mod transactions {
     use super::*;
     use laravel::config::database::ConnectionConfig;
-    use laravel::db::{self, sqlx::Sqlite};
+    use laravel::db;
     use serde::{Serialize, Serializer};
 
     fn database(builder: laravel::foundation::ApplicationBuilder) -> laravel::foundation::ApplicationBuilder {
@@ -865,7 +865,7 @@ mod transactions {
         let app = database(configure()).create();
         app.scope(async || {
             let broadcasts = broadcast::fake();
-            let connection = db::default_connection_for::<Sqlite>()?;
+            let connection = db::default_connection()?;
             let serializations = AtomicUsize::new(0);
             let mut label = String::from("at send");
             connection
@@ -952,7 +952,7 @@ mod transactions {
             .create();
         app.scope(async || {
             let broadcasts = broadcast::fake();
-            let connection = db::default_connection_for::<Sqlite>()?;
+            let connection = db::default_connection()?;
             connection
                 .transaction(async |tx| {
                     Queued { id: 1 }.dispatch().await?;
@@ -1029,7 +1029,7 @@ mod transactions {
         let held_calls = Arc::new(AtomicUsize::new(0));
         app.scope(async || {
             let broadcasts = broadcast::fake();
-            db::default_connection_for::<Sqlite>()?
+            db::default_connection()?
                 .transaction(async |_| {
                     Snapshot {
                         observed: Observed {
@@ -1062,7 +1062,7 @@ mod transactions {
                 json!({"observed": 29})
             );
 
-            let rollback: laravel::Result<()> = db::default_connection_for::<Sqlite>()?
+            let rollback: laravel::Result<()> = db::default_connection()?
                 .transaction(async |_| {
                     HeldSnapshot {
                         observed: Observed {
@@ -1105,7 +1105,7 @@ mod transactions {
         app.scope(async || {
             let connection = db::default_connection()?;
             connection
-                .query(crate::queue::database::create_table(connection.driver()))
+                .query(crate::support::queue::create_table(connection.driver()))
                 .statement()
                 .await?;
             let http = client::fake()

@@ -8,16 +8,16 @@ use serde_json::{Value, json};
 
 #[derive(Debug, Deserialize, Serialize, Validate)]
 struct Member {
-    #[validate(required, max_length = 2)]
+    #[validate(required, max_length(2))]
     name: Option<String>,
     mode: Option<String>,
-    #[validate(required_if("mode", "admin"))]
+    #[validate(required_if(mode, "admin"))]
     code: Option<String>,
     phone: Option<String>,
     email: Option<String>,
-    #[validate(required_with("phone", "email"))]
+    #[validate(required_with(phone, email))]
     contact: Option<String>,
-    #[validate(prohibited_if("mode", "guest"))]
+    #[validate(prohibited_if(mode, "guest"))]
     secret: Option<String>,
     #[validate(confirmed)]
     password: Option<String>,
@@ -33,7 +33,6 @@ struct Members {
 }
 
 #[derive(Debug, Deserialize, Validate)]
-#[expect(dead_code, reason = "only validation is exercised")]
 struct Collection {
     #[validate(distinct, each(required))]
     values: Vec<String>,
@@ -41,7 +40,6 @@ struct Collection {
 
 #[derive(Debug, Deserialize, Validate)]
 #[validate(anyone)]
-#[expect(dead_code, reason = "only validation is exercised")]
 struct Collections {
     #[validate(each)]
     groups: Vec<Collection>,

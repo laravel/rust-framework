@@ -23,6 +23,7 @@ const LAYERS: &[(&str, &[&[&str]])] = &[
         "core",
         &[
             &["str"],
+            &["enums"],
             &["type_map"],
             &["embed"],
             &["numeric"],
@@ -45,7 +46,7 @@ const LAYERS: &[(&str, &[&[&str]])] = &[
                 "crypt",
                 "db",
                 "error",
-                "exceptions",
+                "errors",
                 "hash",
                 "lottery",
                 "time",
@@ -56,6 +57,7 @@ const LAYERS: &[(&str, &[&[&str]])] = &[
         ],
     ),
     ("redis", &[&["redis"]]),
+    ("reverb", &[&["reverb"]]),
     ("cache", &[&["cache"], &["rate_limit"]]),
     ("client", &[&["http"]]),
     ("console", &[&["console"]]),
@@ -71,7 +73,7 @@ const LAYERS: &[(&str, &[&[&str]])] = &[
             &["session"],
             &["view"],
             &["storage"],
-            &["exceptions"],
+            &["errors"],
             &["validation"],
             &["auth"],
             &["broadcast"],
@@ -84,6 +86,8 @@ const LAYERS: &[(&str, &[&[&str]])] = &[
     ("feature", &[&["feature"]]),
     ("notifications", &[&["mail"], &["sms"], &["slack"], &["notification"]]),
     ("schedule", &[&["process"], &["schedule"]]),
+    ("search", &[&["search"]]),
+    ("ai", &[&["ai"]]),
     ("workflow", &[&["workflow"]]),
 ];
 

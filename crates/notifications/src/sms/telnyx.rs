@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use super::{SentSms, Sms};
 use crate::config::sms::Telnyx;
 use crate::http::client::{self, Client};
-use crate::queue::delivery::Refused;
+use crate::queue::delivery::Rejection;
 use crate::{Error, Result};
 
 static CLIENT: LazyLock<Client> = LazyLock::new(Client::for_provider);
@@ -43,10 +43,9 @@ pub(super) async fn send(settings: &Telnyx, sms: &Sms) -> Result<SentSms> {
         .send()
         .await
         .map_err(|error| {
-            Error::new(
-                500,
-                anyhow::Error::new(error).context("couldn't send the SMS to Telnyx"),
-            )
+            use crate::error::ErrorInternals as _;
+
+            Error::wrap(error, "couldn't send the SMS to Telnyx")
         })?;
     if !response.successful() {
         return Err(rejection(response));
@@ -66,38 +65,23 @@ pub(super) async fn send(settings: &Telnyx, sms: &Sms) -> Result<SentSms> {
 }
 
 /// Telnyx's error, with the response as its source so a queued message can tell a rejection
-/// from an outage. A conflict other than a request still in progress is [`Refused`]...
+/// from an outage. A conflict other than a request still in progress is [refused](Rejection::refused).
 fn rejection(response: client::Response) -> Error {
-    let status = response.status();
-    let message = response
-        .json::<Value>()
-        .ok()
-        .and_then(|body| {
-            let error = body.get("errors")?.get(0)?;
-            error
-                .get("detail")
-                .or_else(|| error.get("title"))
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-        })
-        .unwrap_or_else(|| response.text().into_owned());
-    let reason = format!("Telnyx rejected the SMS with HTTP {}: {message}", status.as_u16());
-    if status.as_u16() == 409 && !in_progress(&response) {
-        return Error::new(500, Refused(reason));
-    }
+    let body = response.json::<Value>().ok();
+    let error = body.as_ref().and_then(|body| body.get("errors")?.get(0));
+    let message = error
+        .and_then(|error| error.get("detail").or_else(|| error.get("title")))
+        .and_then(Value::as_str)
+        .map_or_else(|| response.text().into_owned(), str::to_owned);
+    let refused = response.status() == 409 && !in_progress(body.as_ref());
+    let rejection = Rejection::new("Telnyx", "SMS", response, message);
 
-    Error::new(
-        500,
-        anyhow::Error::new(client::Error::Status(Box::new(response))).context(reason),
-    )
+    Error::new(500, if refused { rejection.refused() } else { rejection })
 }
 
 /// Whether a 409 from Telnyx says a request with the same idempotency key is still running,
-/// which a retry can wait out, rather than a messaging profile that can't send...
-fn in_progress(response: &client::Response) -> bool {
-    response.json::<Value>().is_ok_and(|body| {
-        body["errors"]
-            .as_array()
-            .is_some_and(|errors| errors.iter().any(|error| error["code"] == "10036"))
-    })
+/// which a retry can wait out, rather than a messaging profile that can't send.
+fn in_progress(body: Option<&Value>) -> bool {
+    body.and_then(|body| body["errors"].as_array())
+        .is_some_and(|errors| errors.iter().any(|error| error["code"] == "10036"))
 }

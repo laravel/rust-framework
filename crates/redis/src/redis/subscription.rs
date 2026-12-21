@@ -88,7 +88,10 @@ impl Listener {
                     tracing::info!("The Redis subscription reconnected");
                     return Some(messages);
                 }
-                Err(error) => tracing::warn!(%error, "The Redis subscription couldn't reconnect"),
+                Err(error) => crate::foundation::telemetry::logging(
+                    &error,
+                    || tracing::warn!(%error, "The Redis subscription couldn't reconnect"),
+                ),
             }
 
             let now = Instant::now();

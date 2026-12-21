@@ -66,6 +66,7 @@ pub(crate) struct AuthServiceProvider;
 impl ServiceProvider for AuthServiceProvider {
     fn register(&self, app: &mut Registrar) {
         app.part(crate::auth::social::Fakes::default());
+        app.instance(crate::validation::PasswordRule::default());
     }
 }
 

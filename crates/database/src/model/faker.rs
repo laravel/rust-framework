@@ -7,16 +7,20 @@ use std::sync::{Arc, Mutex, PoisonError};
 use fake::Fake;
 use fake::faker::address::en::{BuildingNumber, CityName, CountryCode, CountryName, PostCode, StateName, StreetName};
 use fake::faker::company::en::CompanyName;
-use fake::faker::internet::en::{DomainSuffix, IPv4, IPv6, Username};
+use fake::faker::internet::en::Username;
 use fake::faker::lorem::en::{Paragraph, Sentence, Word};
 use fake::faker::name::en::{FirstName, LastName, Name};
-use fake::faker::phone_number::en::PhoneNumber;
+use fake::rand::rngs::StdRng;
+use fake::rand::{Rng, RngExt, SeedableRng};
 
 use crate::context::{Context, Internals};
-use crate::numeric::Decimal;
+use crate::numeric::{Decimal, DecimalInternals as _};
 use crate::str::{Ulid, Uuid};
 use crate::time::civil::Date;
 use crate::time::{Timestamp, ToSpan, ZonedDateTimeArithmetic};
+
+const EMAIL_DOMAINS: [&str; 3] = ["example.com", "example.org", "example.net"];
+const ALPHANUMERICS: &[u8] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
 
 /// A generator of random fake data for a factory's definition, states, and sequences.
 ///
@@ -41,20 +45,76 @@ use crate::time::{Timestamp, ToSpan, ZonedDateTimeArithmetic};
 /// }
 /// ```
 ///
-/// Call [`unique`](Self::unique) for values that don't repeat within the application.
+/// Call [`unique`](Self::unique) for values that don't repeat within the application, and
+/// [`Faker::seed`] when you want repeatable values outside [`#[laravel::test]`](crate::test).
 pub struct Faker {
-    unique: Arc<UniqueValues>,
+    state: Arc<FakerState>,
 }
 
-/// The values that `unique()` has returned in one application, grouped by the method that
-/// generated them.
-#[derive(Debug, Default)]
-pub(crate) struct UniqueValues(Mutex<HashMap<&'static str, HashSet<String>>>);
+/// The random generator and unique-value history that factories share in one application.
+pub(crate) struct FakerState {
+    unique: Mutex<HashMap<&'static str, HashSet<String>>>,
+    rng: Mutex<SeededRng>,
+}
 
-impl UniqueValues {
+struct SeededRng {
+    rng: StdRng,
+    seeded: bool,
+}
+
+impl Default for FakerState {
+    fn default() -> Self {
+        let seed = getrandom::u64().unwrap_or(0);
+        Self {
+            unique: Mutex::default(),
+            rng: Mutex::new(SeededRng {
+                rng: StdRng::seed_from_u64(seed),
+                seeded: false,
+            }),
+        }
+    }
+}
+
+impl std::fmt::Debug for FakerState {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("FakerState").finish_non_exhaustive()
+    }
+}
+
+impl FakerState {
+    #[cfg(test)]
+    fn from_seed(seed: u64) -> Self {
+        Self {
+            unique: Mutex::default(),
+            rng: Mutex::new(SeededRng {
+                rng: StdRng::seed_from_u64(seed),
+                seeded: true,
+            }),
+        }
+    }
+
+    pub(crate) fn seed(&self, seed: u64) {
+        let mut guard = self.rng.lock().unwrap_or_else(PoisonError::into_inner);
+        guard.rng = StdRng::seed_from_u64(seed);
+        guard.seeded = true;
+    }
+
+    pub(crate) fn seed_default(&self, seed: u64) {
+        let mut guard = self.rng.lock().unwrap_or_else(PoisonError::into_inner);
+        if !guard.seeded {
+            guard.rng = StdRng::seed_from_u64(seed);
+            guard.seeded = true;
+        }
+    }
+
+    fn with_rng<T>(&self, draw: impl FnOnce(&mut StdRng) -> T) -> T {
+        let mut guard = self.rng.lock().unwrap_or_else(PoisonError::into_inner);
+        draw(&mut guard.rng)
+    }
+
     /// Records `value` for `method` and returns whether `method` hadn't returned it before.
     fn claim(&self, method: &'static str, value: &str) -> bool {
-        let mut values = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut values = self.unique.lock().unwrap_or_else(PoisonError::into_inner);
         let given = values.entry(method).or_default();
         if given.contains(value) {
             return false;
@@ -69,46 +129,78 @@ impl Faker {
     #[track_caller]
     pub(crate) fn current() -> Self {
         Self {
-            unique: Arc::clone(
+            state: Arc::clone(
                 &Context::expect("a model factory")
                     .part::<crate::model::Factories>()
-                    .unique,
+                    .faker,
             ),
         }
     }
 
+    /// Seeds the application's factory [`Faker`] so subsequent calls produce a repeatable sequence
+    /// of values.
+    ///
+    /// Tests marked with [`#[laravel::test]`](crate::test) seed the faker automatically from the
+    /// test's name. Call `Faker::seed` in a seeder or test when you want a specific seed:
+    ///
+    /// ```no_run
+    /// use laravel::model::Faker;
+    ///
+    /// Faker::seed(42);
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// Panics outside of an application context.
+    #[track_caller]
+    pub fn seed(seed: u64) {
+        Context::expect("Faker::seed")
+            .part::<crate::model::Factories>()
+            .faker
+            .seed(seed);
+    }
+
     /// Returns a person's full name, such as `Ayla Hirthe`.
     pub fn name(&mut self) -> String {
-        Name().fake()
+        self.state.with_rng(|rng| Name().fake_with_rng(rng))
     }
 
     /// Returns a first name.
     pub fn first_name(&mut self) -> String {
-        FirstName().fake()
+        self.state.with_rng(|rng| FirstName().fake_with_rng(rng))
     }
 
     /// Returns a last name.
     pub fn last_name(&mut self) -> String {
-        LastName().fake()
+        self.state.with_rng(|rng| LastName().fake_with_rng(rng))
     }
 
     /// Returns a user name, such as `ayla_hirthe`.
     pub fn user_name(&mut self) -> String {
-        Username().fake()
+        self.state.with_rng(|rng| Username().fake_with_rng(rng))
     }
 
     /// Returns an email address at `example.com`, `example.org`, or `example.net`, such as
     /// `ayla.hirthe@example.net`. These domains can't receive mail.
     pub fn email(&mut self) -> String {
-        let first = email_part(FirstName().fake::<&str>());
-        let last = email_part(LastName().fake::<&str>());
-        let domain = self.pick(&["example.com", "example.org", "example.net"]);
+        let (first, last) = self.state.with_rng(|rng| {
+            (
+                email_part(FirstName().fake_with_rng::<&str, _>(rng)),
+                email_part(LastName().fake_with_rng::<&str, _>(rng)),
+            )
+        });
+        let domain = self.pick(&EMAIL_DOMAINS);
         format!("{first}.{last}@{domain}")
     }
 
     /// Returns a lorem ipsum word.
     pub fn word(&mut self) -> String {
-        Word().fake()
+        self.state.with_rng(|rng| Word().fake_with_rng(rng))
+    }
+
+    /// Returns `count` lorem ipsum words separated by spaces.
+    pub fn words(&mut self, count: usize) -> String {
+        (0..count).map(|_| self.word()).collect::<Vec<_>>().join(" ")
     }
 
     /// Returns a lowercase hyphen-separated slug of three words, such as `dolor-sit-amet`.
@@ -118,12 +210,12 @@ impl Faker {
 
     /// Returns a lorem ipsum sentence of 4 to 10 words.
     pub fn sentence(&mut self) -> String {
-        Sentence(4..11).fake()
+        self.state.with_rng(|rng| Sentence(4..11).fake_with_rng(rng))
     }
 
     /// Returns a lorem ipsum paragraph of 3 to 6 sentences.
     pub fn paragraph(&mut self) -> String {
-        Paragraph(3..7).fake()
+        self.state.with_rng(|rng| Paragraph(3..7).fake_with_rng(rng))
     }
 
     /// Returns `count` lorem ipsum paragraphs, separated by blank lines.
@@ -139,7 +231,7 @@ impl Faker {
     pub fn number<T: FakeInteger>(&mut self, range: impl RangeBounds<T>) -> T {
         let (low, high) = bounds(&range);
         assert!(low <= high, "`number` needs a range with at least one value");
-        T::from_wide(fake::rand::random_range(low..=high))
+        T::from_wide(self.state.with_rng(|rng| rng.random_range(low..=high)))
     }
 
     /// Returns a [`Decimal`] in `range` with `scale` decimal places, such as
@@ -172,8 +264,8 @@ impl Faker {
             Bound::Unbounded => panic!("`decimal` needs a bounded range such as `1..=999`"),
         };
         assert!(low <= high, "`decimal` needs a range with at least one value");
-        let scaled = fake::rand::random_range(low..=high);
-        Decimal::new(scaled.into(), i64::from(scale))
+        let scaled = self.state.with_rng(|rng| rng.random_range(low..=high));
+        Decimal::from_bigdecimal(bigdecimal::BigDecimal::new(scaled.into(), i64::from(scale)))
     }
 
     /// Returns a floating-point number in `range`, such as `fake.float(0.0..=5.0)`.
@@ -192,12 +284,12 @@ impl Faker {
             Bound::Included(&high) => {
                 assert!(high.is_finite(), "`float` bounds must be finite numbers");
                 assert!(low <= high, "`float` needs a range with at least one value");
-                fake::rand::random_range(low..=high)
+                self.state.with_rng(|rng| rng.random_range(low..=high))
             }
             Bound::Excluded(&high) => {
                 assert!(high.is_finite(), "`float` bounds must be finite numbers");
                 assert!(low < high, "`float` needs a range with at least one value");
-                fake::rand::random_range(low..high)
+                self.state.with_rng(|rng| rng.random_range(low..high))
             }
             Bound::Unbounded => panic!("`float` needs a bounded range such as `0.0..=5.0`"),
         }
@@ -206,7 +298,8 @@ impl Faker {
     /// Returns `true` `percent`% of the time, so `fake.boolean(25)` returns `true` once in four
     /// calls.
     pub fn boolean(&mut self, percent: u8) -> bool {
-        fake::rand::random_ratio(u32::from(percent.min(100)), 100)
+        self.state
+            .with_rng(|rng| rng.random_ratio(u32::from(percent.min(100)), 100))
     }
 
     /// Returns one of `items`, such as `fake.pick(&["draft", "review", "live"])`.
@@ -216,7 +309,7 @@ impl Faker {
     /// Panics when `items` is empty.
     pub fn pick<'a, T>(&mut self, items: &'a [T]) -> &'a T {
         assert!(!items.is_empty(), "`pick` needs at least one item");
-        &items[fake::rand::random_range(0..items.len())]
+        &items[self.state.with_rng(|rng| rng.random_range(0..items.len()))]
     }
 
     /// Returns a time within `span` before [`laravel::now()`](crate::now), such as
@@ -247,7 +340,8 @@ impl Faker {
         self.between(now, end)
     }
 
-    /// Returns a time from `start` through `end`, in whole seconds.
+    /// Returns a time from `start` through `end`, in whole seconds. When no whole second falls
+    /// between them, it returns `start`.
     ///
     /// Accepts either [`Timestamp`] or [`ZonedDateTime`](crate::time::ZonedDateTime).
     ///
@@ -258,7 +352,13 @@ impl Faker {
         let start = start.into();
         let end = end.into();
         assert!(start <= end, "`between` requires `start` to be on or before `end`");
-        let second = fake::rand::random_range(start.as_second()..=end.as_second());
+        // `as_second` truncates toward zero, so round a fractional start up and a fractional end down...
+        let first = start.as_second() + i64::from(start.subsec_nanosecond() > 0);
+        let last = end.as_second() - i64::from(end.subsec_nanosecond() < 0);
+        if first > last {
+            return start;
+        }
+        let second = self.state.with_rng(|rng| rng.random_range(first..=last));
         Timestamp::from_second(second).expect("a second between two times is a time")
     }
 
@@ -305,7 +405,7 @@ impl Faker {
             .until(end)
             .expect("a span between two valid dates fits in days")
             .get_days();
-        let offset = fake::rand::random_range(0..=days);
+        let offset = self.state.with_rng(|rng| rng.random_range(0..=days));
         start
             .checked_add(offset.days())
             .expect("a date between two valid dates is a valid date")
@@ -313,76 +413,108 @@ impl Faker {
 
     /// Returns a company's name.
     pub fn company(&mut self) -> String {
-        CompanyName().fake()
+        self.state.with_rng(|rng| CompanyName().fake_with_rng(rng))
     }
 
     /// Returns a city's name.
     pub fn city(&mut self) -> String {
-        CityName().fake()
+        self.state.with_rng(|rng| CityName().fake_with_rng(rng))
     }
 
     /// Returns a state name, such as `Texas`.
     pub fn state(&mut self) -> String {
-        StateName().fake()
+        self.state.with_rng(|rng| StateName().fake_with_rng(rng))
     }
 
     /// Returns a postal code.
     pub fn postal_code(&mut self) -> String {
-        PostCode().fake()
+        self.state.with_rng(|rng| PostCode().fake_with_rng(rng))
     }
 
     /// Returns a country name.
     pub fn country(&mut self) -> String {
-        CountryName().fake()
+        self.state.with_rng(|rng| CountryName().fake_with_rng(rng))
     }
 
     /// Returns a two-letter ISO country code, such as `US`.
     pub fn country_code(&mut self) -> String {
-        CountryCode().fake()
+        self.state.with_rng(|rng| CountryCode().fake_with_rng(rng))
     }
 
     /// Returns a street address, such as `4021 Cassin Lane`.
     pub fn street_address(&mut self) -> String {
+        self.state.with_rng(|rng| {
+            format!(
+                "{} {}",
+                BuildingNumber().fake_with_rng::<String, _>(rng),
+                StreetName().fake_with_rng::<String, _>(rng),
+            )
+        })
+    }
+
+    /// Returns a phone number in the reserved 555 fiction range, such as `(412) 555-0187`.
+    pub fn phone_number(&mut self) -> String {
+        format!("({}) 555-{:04}", self.number(201_u16..=980), self.number(100_u16..=199))
+    }
+
+    /// Returns an HTTPS URL at `example.com`, `example.org`, or `example.net`, such as
+    /// `https://dolor.example.com`.
+    pub fn url(&mut self) -> String {
+        format!("https://{}.{}", self.word(), self.pick(&EMAIL_DOMAINS))
+    }
+
+    /// Returns an IPv4 address in a documentation range (`192.0.2.0/24`, `198.51.100.0/24`, or
+    /// `203.0.113.0/24`), such as `192.0.2.1`.
+    pub fn ipv4(&mut self) -> String {
         format!(
-            "{} {}",
-            BuildingNumber().fake::<String>(),
-            StreetName().fake::<String>()
+            "{}.{}",
+            self.pick(&["192.0.2", "198.51.100", "203.0.113"]),
+            self.number(1_u8..=254),
         )
     }
 
-    /// Returns a phone number.
-    pub fn phone_number(&mut self) -> String {
-        PhoneNumber().fake()
-    }
-
-    /// Returns a website's URL, such as `https://www.dolor.com`.
-    pub fn url(&mut self) -> String {
-        format!("https://www.{}.{}", self.word(), DomainSuffix().fake::<String>())
-    }
-
-    /// Returns an IPv4 address, such as `192.0.2.1`.
-    pub fn ipv4(&mut self) -> String {
-        IPv4().fake()
-    }
-
-    /// Returns an IPv6 address.
+    /// Returns an IPv6 address in the `2001:db8::/32` documentation range.
     pub fn ipv6(&mut self) -> String {
-        IPv6().fake()
+        self.state.with_rng(|rng| {
+            format!(
+                "2001:db8:{:x}:{:x}:{:x}:{:x}:{:x}:{:x}",
+                rng.random::<u16>(),
+                rng.random::<u16>(),
+                rng.random::<u16>(),
+                rng.random::<u16>(),
+                rng.random::<u16>(),
+                rng.random::<u16>(),
+            )
+        })
     }
 
     /// Returns a random version 4 UUID.
     pub fn uuid(&mut self) -> Uuid {
-        crate::str::uuid()
+        self.state.with_rng(|rng| {
+            let mut bytes = [0_u8; 16];
+            rng.fill_bytes(&mut bytes);
+            bytes[6] = (bytes[6] & 0x0f) | 0x40;
+            bytes[8] = (bytes[8] & 0x3f) | 0x80;
+            Uuid::from_bytes(bytes)
+        })
     }
 
-    /// Returns a random ULID.
+    /// Returns a random ULID stamped with the application's current time.
     pub fn ulid(&mut self) -> Ulid {
-        crate::str::ulid()
+        let ms = u64::try_from(crate::clock::system_timestamp().as_millisecond()).unwrap_or(0);
+        self.state.with_rng(|rng| {
+            let random = (u128::from(rng.next_u64()) << 16) | u128::from(rng.next_u32() & 0xffff);
+            Ulid::from(::ulid::Ulid::from_parts(ms, random))
+        })
     }
 
-    /// Returns a random string of `length` letters and digits.
+    /// Returns a random string of `length` ASCII letters and digits.
     pub fn alphanumeric(&mut self, length: usize) -> String {
-        crate::str::random(length)
+        self.state.with_rng(|rng| {
+            (0..length)
+                .map(|_| ALPHANUMERICS[rng.random_range(0..ALPHANUMERICS.len())] as char)
+                .collect()
+        })
     }
 
     /// Returns a generator whose values don't repeat within the application, for columns with a
@@ -493,7 +625,7 @@ impl Unique<'_> {
         // A number would change the length, so draw again instead...
         for _ in 0..ALPHANUMERIC_DRAWS {
             let text = self.0.alphanumeric(length);
-            if self.0.unique.claim("alphanumeric", &text) {
+            if self.0.state.claim("alphanumeric", &text) {
                 return text;
             }
         }
@@ -507,14 +639,18 @@ impl Unique<'_> {
     /// Panics when it has already returned every integer in the range.
     pub fn number<T: FakeInteger>(&mut self, range: impl RangeBounds<T>) -> T {
         let (low, high) = bounds(&range);
+        assert!(
+            low <= high,
+            "`unique().number(..)` needs a range with at least one value"
+        );
         for _ in 0..DRAWS {
             let number = self.0.number(T::from_wide(low)..=T::from_wide(high));
-            if self.0.unique.claim("number", &number.to_wide().to_string()) {
+            if self.0.state.claim("number", &number.to_wide().to_string()) {
                 return number;
             }
         }
         (low..=high)
-            .find(|number| self.0.unique.claim("number", &number.to_string()))
+            .find(|number| self.0.state.claim("number", &number.to_string()))
             .map(T::from_wide)
             .unwrap_or_else(|| panic!("`unique().number(..)` gave out every number from {low} to {high}"))
     }
@@ -529,14 +665,14 @@ impl Unique<'_> {
     ) -> String {
         for _ in 0..DRAWS {
             let value = make(self.0);
-            if self.0.unique.claim(method, &value) {
+            if self.0.state.claim(method, &value) {
                 return value;
             }
         }
         let value = make(self.0);
         (2..)
             .map(|number| vary(value.clone(), number))
-            .find(|value| self.0.unique.claim(method, value))
+            .find(|value| self.0.state.claim(method, value))
             .expect("numbered values don't run out")
     }
 }
@@ -557,26 +693,21 @@ fn bounds<T: FakeInteger>(range: &impl RangeBounds<T>) -> (i128, i128) {
 }
 
 /// An integer type that [`Faker::number`] returns.
-pub trait FakeInteger: Copy + private::Sealed {
-    #[doc(hidden)]
-    const MIN: i128;
-    #[doc(hidden)]
-    const MAX: i128;
-    #[doc(hidden)]
-    fn to_wide(self) -> i128;
-    #[doc(hidden)]
-    fn from_wide(value: i128) -> Self;
-}
+pub trait FakeInteger: Copy + private::Sealed {}
 
 mod private {
-    pub trait Sealed {}
+    pub trait Sealed {
+        const MIN: i128;
+        const MAX: i128;
+
+        fn to_wide(self) -> i128;
+        fn from_wide(value: i128) -> Self;
+    }
 }
 
 macro_rules! fake_integers {
     ($($integer:ty),*) => { $(
-        impl private::Sealed for $integer {}
-
-        impl FakeInteger for $integer {
+        impl private::Sealed for $integer {
             const MIN: i128 = <$integer>::MIN as i128;
             const MAX: i128 = <$integer>::MAX as i128;
 
@@ -588,6 +719,8 @@ macro_rules! fake_integers {
                 <$integer>::try_from(value).expect("the value is in the range of the type")
             }
         }
+
+        impl FakeInteger for $integer {}
     )* };
 }
 
@@ -604,7 +737,7 @@ mod tests {
     fn unique_alphanumeric_strings_run_out_with_a_panic() {
         let (sender, receiver) = mpsc::channel();
         std::thread::spawn(move || {
-            let mut fake = Faker { unique: Arc::default() };
+            let mut fake = Faker { state: Arc::default() };
             let mut texts: Vec<String> = (0..20).map(|_| fake.unique().alphanumeric(1)).collect();
             texts.sort_unstable();
             texts.dedup();
@@ -622,7 +755,7 @@ mod tests {
 
     #[test]
     fn email_uses_first_and_last_name_with_safe_domains() {
-        let mut fake = Faker { unique: Arc::default() };
+        let mut fake = Faker { state: Arc::default() };
         for _ in 0..200 {
             let email = fake.email();
             let (local, domain) = email.split_once('@').expect("email contains @");
@@ -639,8 +772,11 @@ mod tests {
     }
 
     #[test]
-    fn slug_and_unique_slug_produce_lowercase_hyphenated_words() {
-        let mut fake = Faker { unique: Arc::default() };
+    fn slug_words_and_unique_slug_produce_lowercase_words() {
+        let mut fake = Faker { state: Arc::default() };
+        assert_eq!(fake.words(0), "");
+        assert_eq!(fake.words(5).split(' ').count(), 5);
+
         let slug = fake.slug();
         let parts: Vec<&str> = slug.split('-').collect();
         assert_eq!(parts.len(), 3);
@@ -658,7 +794,7 @@ mod tests {
 
     #[test]
     fn decimal_and_float_respect_bounds_and_scale() {
-        let mut fake = Faker { unique: Arc::default() };
+        let mut fake = Faker { state: Arc::default() };
         let min: Decimal = "1.00".parse().unwrap();
         let max: Decimal = "99.00".parse().unwrap();
         for _ in 0..100 {
@@ -684,7 +820,7 @@ mod tests {
 
     #[test]
     fn timestamp_and_date_helpers_stay_within_bounds() {
-        let mut fake = Faker { unique: Arc::default() };
+        let mut fake = Faker { state: Arc::default() };
         let start = Timestamp::from_second(1_700_000_000).unwrap();
         let end = Timestamp::from_second(1_700_086_400).unwrap();
         for _ in 0..50 {
@@ -701,29 +837,102 @@ mod tests {
     }
 
     #[test]
-    fn address_network_and_ulid_helpers_return_valid_values() {
-        let mut fake = Faker { unique: Arc::default() };
+    fn times_between_fractional_seconds_stay_within_bounds() {
+        let mut fake = Faker {
+            state: Arc::new(FakerState::from_seed(7)),
+        };
+        let start = Timestamp::new(1_700_000_000, 500_000_000).unwrap();
+        let end = Timestamp::new(1_700_000_002, 250_000_000).unwrap();
+        for _ in 0..50 {
+            let value = fake.between(start, end);
+            assert!(value >= start && value <= end, "{value} is outside {start}..={end}");
+            assert_eq!(value.subsec_nanosecond(), 0);
+        }
+
+        let before_epoch = Timestamp::new(-3, -500_000_000).unwrap();
+        let end = Timestamp::new(-1, -250_000_000).unwrap();
+        for _ in 0..50 {
+            let value = fake.between(before_epoch, end);
+            assert!(
+                value >= before_epoch && value <= end,
+                "{value} is outside {before_epoch}..={end}"
+            );
+        }
+
+        let instant = Timestamp::new(1_700_000_000, 500_000_000).unwrap();
+        assert_eq!(fake.between(instant, instant), instant);
+    }
+
+    #[test]
+    fn address_network_phone_and_ulid_helpers_use_safe_reserved_ranges() {
+        let mut fake = Faker { state: Arc::default() };
         assert!(!fake.state().is_empty());
         assert!(!fake.postal_code().is_empty());
         assert!(!fake.country().is_empty());
         assert_eq!(fake.country_code().len(), 2);
-        assert!(fake.ipv4().parse::<std::net::Ipv4Addr>().is_ok());
-        assert!(fake.ipv6().parse::<std::net::Ipv6Addr>().is_ok());
+
+        for _ in 0..100 {
+            let url = fake.url();
+            assert!(url.starts_with("https://"), "{url}");
+            assert!(
+                url.ends_with(".example.com") || url.ends_with(".example.org") || url.ends_with(".example.net"),
+                "unexpected url: {url}"
+            );
+
+            let phone = fake.phone_number();
+            assert!(phone.contains(") 555-01"), "unexpected phone: {phone}");
+
+            let ipv4: std::net::Ipv4Addr = fake.ipv4().parse().expect("valid IPv4");
+            let [a, b, c, d] = ipv4.octets();
+            assert!(
+                matches!((a, b, c), (192, 0, 2) | (198, 51, 100) | (203, 0, 113)) && (1..=254).contains(&d),
+                "unexpected ipv4: {ipv4}"
+            );
+
+            let ipv6: std::net::Ipv6Addr = fake.ipv6().parse().expect("valid IPv6");
+            assert_eq!(&ipv6.segments()[..2], &[0x2001, 0x0db8], "unexpected ipv6: {ipv6}");
+        }
+
         assert_ne!(fake.ulid(), fake.ulid());
+    }
+
+    #[test]
+    fn fakers_with_the_same_seed_produce_the_same_values() {
+        let sample = |seed: u64| {
+            let mut fake = Faker {
+                state: Arc::new(FakerState::from_seed(seed)),
+            };
+            (
+                fake.name(),
+                fake.email(),
+                fake.words(4),
+                fake.sentence(),
+                fake.url(),
+                fake.phone_number(),
+                fake.ipv4(),
+                fake.ipv6(),
+                fake.uuid(),
+                fake.alphanumeric(12),
+                fake.number(1_i64..=10_000),
+            )
+        };
+
+        assert_eq!(sample(42), sample(42));
+        assert_ne!(sample(42), sample(43));
     }
 
     #[test]
     #[should_panic(expected = "`decimal` needs a range with at least one value")]
     #[expect(clippy::reversed_empty_ranges, reason = "exercises the empty-range panic")]
     fn decimal_panics_on_empty_range() {
-        let mut fake = Faker { unique: Arc::default() };
+        let mut fake = Faker { state: Arc::default() };
         let _ = fake.decimal(10..=5, 2);
     }
 
     #[test]
     #[should_panic(expected = "`between` requires `start` to be on or before `end`")]
     fn between_panics_when_start_is_after_end() {
-        let mut fake = Faker { unique: Arc::default() };
+        let mut fake = Faker { state: Arc::default() };
         let start = Timestamp::from_second(200).unwrap();
         let end = Timestamp::from_second(100).unwrap();
         let _ = fake.between(start, end);
@@ -732,7 +941,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "`date_between` requires `start` to be on or before `end`")]
     fn date_between_panics_when_start_is_after_end() {
-        let mut fake = Faker { unique: Arc::default() };
+        let mut fake = Faker { state: Arc::default() };
         let _ = fake.date_between(
             crate::time::civil::date(2026, 2, 1),
             crate::time::civil::date(2026, 1, 1),

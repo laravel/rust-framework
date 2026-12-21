@@ -1,10 +1,10 @@
-use crate::console::ConsoleInternals as _;
 use std::ffi::OsString;
 use std::future::{Future, IntoFuture};
 use std::panic::Location;
 use std::pin::Pin;
 
 use crate::Application;
+use crate::console::ConsoleInternals as _;
 use crate::console::{Answer, ChoiceAnswer, Console, ExpectedPrompt, Signal};
 
 /// Runs the application's console commands in tests and captures their output.
@@ -79,7 +79,7 @@ impl MakesConsoleRequests for Application {
             panic!("`{command}` has an unmatched quote or escape");
         };
 
-        TestCommand::new(self, arguments.into_iter().map(OsString::from).collect())
+        self.command_args(arguments)
     }
 
     #[track_caller]
@@ -147,21 +147,13 @@ impl TestCommand {
     ///     .assert_successful();
     /// # }
     /// ```
-    pub fn expects_question(mut self, question: impl Into<String>, answer: impl Into<String>) -> Self {
-        self.prompts.push(ExpectedPrompt {
-            question: question.into(),
-            answer: Answer::Text(answer.into()),
-        });
-        self
+    pub fn expects_question(self, question: impl Into<String>, answer: impl Into<String>) -> Self {
+        self.expect(question.into(), Answer::Text(answer.into()))
     }
 
     /// Expect the command's next prompt to be a confirmation, and answer it.
-    pub fn expects_confirmation(mut self, question: impl Into<String>, answer: bool) -> Self {
-        self.prompts.push(ExpectedPrompt {
-            question: question.into(),
-            answer: Answer::Confirmation(answer),
-        });
-        self
+    pub fn expects_confirmation(self, question: impl Into<String>, answer: bool) -> Self {
+        self.expect(question.into(), Answer::Confirmation(answer))
     }
 
     /// Expect the command's next prompt to be a choice, and answer with one of its values.
@@ -186,12 +178,8 @@ impl TestCommand {
     ///     .assert_successful();
     /// # }
     /// ```
-    pub fn expects_choice<T: Send + 'static>(mut self, question: impl Into<String>, answer: T) -> Self {
-        self.prompts.push(ExpectedPrompt {
-            question: question.into(),
-            answer: Answer::Choice(ChoiceAnswer::new(answer)),
-        });
-        self
+    pub fn expects_choice<T: Send + 'static>(self, question: impl Into<String>, answer: T) -> Self {
+        self.expect(question.into(), Answer::Choice(ChoiceAnswer::new(answer)))
     }
 
     /// Expect the command's next prompt to be a multiselect, and answer with these values.
@@ -210,26 +198,60 @@ impl TestCommand {
     ///     .assert_successful();
     /// # }
     /// ```
-    pub fn expects_multiselect<I, S>(mut self, question: impl Into<String>, answers: I) -> Self
+    pub fn expects_multiselect<I, S>(self, question: impl Into<String>, answers: I) -> Self
     where
         I: IntoIterator<Item = S>,
         S: Send + 'static,
     {
-        self.prompts.push(ExpectedPrompt {
-            question: question.into(),
-            answer: Answer::Multiple(ChoiceAnswer::new(answers.into_iter().collect::<Vec<S>>())),
-        });
-        self
+        self.expect(
+            question.into(),
+            Answer::Multiple(ChoiceAnswer::new(answers.into_iter().collect::<Vec<S>>())),
+        )
+    }
+
+    /// Expect the command's next prompt to be a search, search for `query`, and pick `answer`
+    /// from the results.
+    ///
+    /// The prompt runs its search with `query`, as it would after the user typed it. The answer
+    /// must be one of the results and have their value type, as with
+    /// [`expects_choice`](Self::expects_choice). If the search closure itself returns an error,
+    /// the prompt returns [`PromptError::Search`](crate::console::PromptError::Search) to the
+    /// command instead of panicking the test.
+    ///
+    /// ```no_run
+    /// use laravel::testing::MakesConsoleRequests;
+    ///
+    /// # async fn example(app: laravel::Application) {
+    /// app.command("users:ban")
+    ///     .expects_search("Which user?", "tay", 1u64)
+    ///     .await
+    ///     .assert_successful();
+    /// # }
+    /// ```
+    pub fn expects_search<T: Send + 'static>(
+        self,
+        question: impl Into<String>,
+        query: impl Into<String>,
+        answer: T,
+    ) -> Self {
+        self.expect(
+            question.into(),
+            Answer::Search {
+                query: query.into(),
+                answer: ChoiceAnswer::new(answer),
+            },
+        )
     }
 
     /// Expect the command's next prompt to be a password, and answer it.
     ///
     /// Failure messages and `Debug` output hide the answer.
-    pub fn expects_password(mut self, question: impl Into<String>, answer: impl Into<String>) -> Self {
-        self.prompts.push(ExpectedPrompt {
-            question: question.into(),
-            answer: Answer::Secret(answer.into()),
-        });
+    pub fn expects_password(self, question: impl Into<String>, answer: impl Into<String>) -> Self {
+        self.expect(question.into(), Answer::Secret(answer.into()))
+    }
+
+    fn expect(mut self, question: String, answer: Answer) -> Self {
+        self.prompts.push(ExpectedPrompt { question, answer });
         self
     }
 

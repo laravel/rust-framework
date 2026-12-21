@@ -1,5 +1,6 @@
 use proc_macro2::{Span, TokenStream};
 use quote::{format_ident, quote, quote_spanned};
+use syn::ext::IdentExt;
 use syn::{Ident, UseTree};
 
 const ACTIONS: [&str; 7] = ["index", "create", "store", "show", "edit", "update", "destroy"];
@@ -57,7 +58,7 @@ pub(crate) fn expand(tree: UseTree) -> syn::Result<TokenStream> {
 }
 
 fn name(path: &[&Ident]) -> Option<String> {
-    let segments: Vec<String> = path.iter().map(ToString::to_string).collect();
+    let segments: Vec<String> = path.iter().map(|segment| segment.unraw().to_string()).collect();
     let start = segments
         .iter()
         .rposition(|segment| segment == "handlers")

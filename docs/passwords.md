@@ -61,17 +61,18 @@ Your forgot password page should show a form with an `email` field. When the use
 
 ```rust
 use laravel::auth::Passwords;
-use laravel::inertia::{self, props};
+use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
 
 #[laravel::input]
 #[validate(anyone)]
 pub struct ForgotPassword {
+    #[transform(lowercase)]
     #[validate(required, email)]
     email: String,
 }
 
-pub async fn show_forgot_password() -> laravel::Result<inertia::Response> {
+pub async fn show_forgot_password() -> Page {
     inertia::render("auth/ForgotPassword", props! {})
 }
 
@@ -100,7 +101,7 @@ Your reset page should show a form with the email, a new password and its confir
 ```rust
 use laravel::auth::Passwords;
 use laravel::hash::Password;
-use laravel::inertia::{self, props};
+use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
 
 #[laravel::input]
@@ -108,20 +109,28 @@ use laravel::prelude::*;
 pub struct ResetPassword {
     #[validate(required)]
     token: String,
+    #[transform(lowercase)]
     #[validate(required, email)]
     email: String,
-    #[validate(required, min_length = 8, confirmed)]
+    #[validate(required, password, confirmed)]
     password: Password,
+}
+
+#[laravel::query]
+pub struct ResetLink {
+    #[default]
+    email: String,
 }
 
 #[laravel::auth::page(reset_password)]
 pub async fn show_reset_password(
     Params(token): Params<String>,
-    request: Request,
-) -> laravel::Result<inertia::Response> {
-    let email = request.query("email").unwrap_or_default();
-
-    inertia::render("auth/ResetPassword", props! { "token" => token, "email" => email })
+    Query(ResetLink { email }): Query<ResetLink>,
+) -> Page {
+    inertia::render(
+        "auth/ResetPassword",
+        props! { "token" => token, "email" => email },
+    )
 }
 
 pub async fn reset_password(
@@ -130,7 +139,7 @@ pub async fn reset_password(
 ) -> laravel::Result<Redirect> {
     passwords.reset(&form.email, &form.token, &form.password).await?;
 
-    Ok(Redirect::route(auth::show_login, ()).with("status", "Your password has been reset."))
+    Ok(redirect!(auth::show_login).with("status", "Your password has been reset."))
 }
 ```
 
@@ -156,7 +165,7 @@ pub async fn reset_password(
 
     auth.login(&user).await?;
 
-    Ok(Redirect::route(dashboard::show, ()))
+    Ok(redirect!(dashboard::show))
 }
 ```
 
@@ -167,22 +176,23 @@ A user may open an expired or already-used link. To notify them before they ente
 
 ```rust
 use laravel::auth::Passwords;
-use laravel::inertia::{self, props};
+use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
 
 #[laravel::auth::page(reset_password)]
 pub async fn show_reset_password(
     passwords: Passwords<User>,
     Params(token): Params<String>,
-    request: Request,
-) -> laravel::Result<inertia::Response> {
-    let email = request.query("email").unwrap_or_default();
-
+    Query(ResetLink { email }): Query<ResetLink>,
+) -> laravel::Result<Page> {
     if passwords.validate(&email, &token).await?.is_none() {
-        return inertia::render("auth/ResetLinkExpired", props! {});
+        return Ok(inertia::render("auth/ResetLinkExpired", props! {}));
     }
 
-    inertia::render("auth/ResetPassword", props! { "token" => token, "email" => email })
+    Ok(inertia::render(
+        "auth/ResetPassword",
+        props! { "token" => token, "email" => email },
+    ))
 }
 ```
 
@@ -206,10 +216,7 @@ pub async fn send_reset_link(
 ) -> laravel::Result<Redirect> {
     passwords
         .send_reset_link_with(&form.email, async |user, token| {
-            let url = laravel::url::route(
-                show_reset_password,
-                [("token", &token), ("email", &form.email)],
-            )?;
+            let url = route!(show_reset_password, token = &token, email = &form.email)?;
 
             mail::to(&user).queue(ResetYourPassword { name: user.name.clone(), url }).await
         })
@@ -256,7 +263,7 @@ async fn users_can_reset_their_password(app: Application) -> laravel::Result<()>
             ("password_confirmation", "new-password"),
         ])
         .await
-        .assert_redirect_to_route(auth::show_login, ());
+        .assert_redirect_to(route!(auth::show_login)?);
 
     Ok(())
 }

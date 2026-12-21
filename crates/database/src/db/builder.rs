@@ -1,9 +1,10 @@
-//! Queries you build clause by clause, which compile to an [`AnyQuery`](crate::db::AnyQuery) for
+//! Queries you build clause by clause, which compile to an [`Query`](crate::db::Query) for
 //! the connection's driver.
 
 mod compile;
 mod execute;
 mod expr;
+mod internals;
 mod model;
 
 use std::fmt;
@@ -11,18 +12,18 @@ use std::marker::PhantomData;
 use std::panic::Location;
 use std::sync::Arc;
 
-use super::AnyConnection;
+use super::Connection;
 
 pub use self::compile::Sql;
-pub(crate) use self::compile::{Fragment, Parameters, render, search_language, sql_name};
+pub(crate) use self::compile::{Fragment, Parameters, PendingVector, render, search_language, sql_name, vector_text};
 pub use self::execute::{IntoRows, IntoUpdates, MultipleRecordsFound, RecordNotFound};
-pub(crate) use self::expr::union_alias;
 pub use self::expr::{
-    Condition, Direction, Expr, InOrderOfColumn, IntoColumn, IntoCondition, IntoExpr, IntoList, IntoSelections, Order,
-    OrderColumn, Raw, Search, Selection, Source, Values, Vector, all, any, col, excluded, exists, expr, random, search,
-    vector,
+    Condition, Direction, Expr, InOrderOfColumn, IntoColumn, IntoCondition, IntoExpr, IntoList, IntoSelections,
+    IntoVector, Operator, Order, OrderColumn, Raw, Search, Selection, Source, Values, Vector, all, any, any_present,
+    col, excluded, exists, expr, random, search, vector,
 };
-pub(crate) use self::model::{Creates, Entries, Loader, Timestamps};
+pub use self::internals::{BuilderInternals, ColumnTest, ConditionInternals, ExprInternals, OrderInternals, Test};
+pub(crate) use self::model::{Creates, Entries, InlineColumn, Loader, Timestamps};
 
 pub(crate) use self::expr::{ColumnName, ExprKind, Requalify, SourceKind, row_number};
 
@@ -124,7 +125,7 @@ fn combine<M>(queries: impl IntoIterator<Item = Builder<M>>, all: bool) -> Build
     first.reading(Source(SourceKind::Union { all, queries: selects }))
 }
 
-impl AnyConnection {
+impl Connection {
     /// Start a [query builder](Builder) on a table of this connection.
     ///
     /// ```no_run
@@ -204,12 +205,12 @@ pub enum On {
     Default,
     /// Resolve the named connection when the query runs.
     Named(String),
-    Connection(AnyConnection),
+    Connection(Connection),
 }
 
 impl On {
     /// The connection, resolved now, so the default connection and scoped overrides apply.
-    pub(crate) fn connection(&self) -> crate::Result<AnyConnection> {
+    pub(crate) fn connection(&self) -> crate::Result<Connection> {
         match self {
             Self::Default => crate::db::default_connection(),
             Self::Named(name) => crate::db::connection(name),
@@ -327,19 +328,13 @@ impl Builder {
     /// [`FromRow`](super::FromRow) type instead.
     pub fn add_select(mut self, columns: impl IntoSelections) -> Self {
         let columns = columns.into_selections();
-        // A subquery is a column added to a row, so the row keeps the columns `*` selected.
+        // A subquery is a column added to a row, so the row keeps the columns `*` selected...
         if self.select.columns.is_empty() && columns.iter().any(|item| matches!(item.expr.0, ExprKind::Subquery(_))) {
-            let all = match &self.select.from.0 {
-                SourceKind::Table { alias: Some(alias), .. } | SourceKind::Subquery { alias, .. } => {
-                    format!("{alias}.*")
-                }
-                SourceKind::Table { name, alias: None } => match &name.schema {
-                    Some(schema) => format!("{schema}.{}.*", name.name),
-                    None => format!("{}.*", name.name),
-                },
-                SourceKind::Union { queries, .. } => format!("{}.*", union_alias(queries)),
-                SourceKind::Raw(_) => "*".into(),
-            };
+            let all = self
+                .select
+                .from
+                .qualifier()
+                .map_or_else(|| "*".into(), |table| format!("{table}.*"));
             self.select.columns.push(col(all).into());
         }
         self.select.columns.extend(columns);
@@ -377,6 +372,41 @@ impl<M> Builder<M> {
             model_table: None,
             model: PhantomData,
         }
+    }
+
+    /// Consumes this query into an untyped `Builder<()>` without cloning `on` or `select`.
+    pub(crate) fn into_untyped(self) -> Builder {
+        Builder {
+            on: self.on,
+            select: self.select,
+            use_write_connection: self.use_write_connection,
+            called_at: self.called_at,
+            eager: Vec::new(),
+            creates: Creates::default(),
+            timestamps: Timestamps::default(),
+            model_table: None,
+            model: PhantomData,
+        }
+    }
+
+    /// Transforms this query's `Select` using an untyped `Builder` helper without cloning `on` or `Select`.
+    pub(crate) fn map_select(mut self, f: impl FnOnce(Builder) -> Builder) -> Self {
+        let placeholder = Select::new(Source::from(""));
+        let untyped = Builder {
+            on: std::mem::replace(&mut self.on, On::Default),
+            select: std::mem::replace(&mut self.select, placeholder),
+            use_write_connection: self.use_write_connection,
+            called_at: self.called_at,
+            eager: Vec::new(),
+            creates: Creates::default(),
+            timestamps: Timestamps::default(),
+            model_table: None,
+            model: PhantomData,
+        };
+        let result = f(untyped);
+        self.on = result.on;
+        self.select = result.select;
+        self
     }
 
     /// A query of `from` on this query's connection, with none of this query's clauses.
@@ -528,7 +558,8 @@ impl<M> Builder<M> {
     ///
     /// On a [`db::table`](super::table) query, `column` is a column name or an expression, such as
     /// `col(..)` or `db::raw!(..)`. On a model query, it is a column of the model or of a join row,
-    /// such as `Post::created_at`, as [`OrderColumn`] describes. Each call adds to the existing ordering, as [`order_by`](Self::order_by) does.
+    /// such as `Post::created_at`, as [`OrderColumn`] describes. Each call adds to the existing
+    /// ordering, as [`order_by`](Self::order_by) does.
     ///
     /// ```no_run
     /// # use laravel::model::model;
@@ -595,6 +626,27 @@ impl<M> Builder<M> {
     /// Skip the first `offset` rows.
     pub const fn offset(mut self, offset: u64) -> Self {
         self.select.offset = Some(offset);
+        self
+    }
+
+    /// Remove the limit, so that the query returns every row after its offset, if it has one.
+    /// [`without_offset`](Self::without_offset) removes the offset. A later `limit` call sets a
+    /// new limit.
+    ///
+    /// ```
+    /// use laravel::db;
+    ///
+    /// let first_page = db::table("posts").order_by("id").for_page(1, 15);
+    /// let every_post = first_page.without_limit().without_offset();
+    /// ```
+    pub const fn without_limit(mut self) -> Self {
+        self.select.limit = None;
+        self
+    }
+
+    /// Remove the offset, so that the query starts at the first row again.
+    pub const fn without_offset(mut self) -> Self {
+        self.select.offset = None;
         self
     }
 
@@ -673,10 +725,25 @@ impl<M> Builder<M> {
     /// let embedding: Vec<f32> = vec![0.12, -0.53, 0.88];
     /// let documents = db::table("documents").similar_to("embedding", &embedding, 0.4).limit(10);
     /// ```
-    pub fn similar_to(self, column: impl IntoColumn, embedding: &[f32], min_similarity: f64) -> Self {
+    pub fn similar_to(self, column: impl IntoColumn, embedding: impl IntoVector, min_similarity: f64) -> Self {
         let distance = column.into_column().cosine_distance(embedding);
         self.filter(distance.clone().le(1.0 - min_similarity))
             .order_by(distance)
+    }
+
+    /// Apply `clauses` to this query, such as a reusable scope function.
+    ///
+    /// ```
+    /// use laravel::db::{self, Builder, col};
+    ///
+    /// fn popular(query: Builder) -> Builder {
+    ///     query.filter(col("votes").ge(100)).order_by(col("votes").desc())
+    /// }
+    ///
+    /// let posts = db::table("posts").scope(popular).limit(10);
+    /// ```
+    pub fn scope(self, clauses: impl FnOnce(Self) -> Self) -> Self {
+        clauses(self)
     }
 
     /// Apply `clauses` when `condition` holds.
@@ -727,6 +794,11 @@ impl<M> Builder<M> {
         self.use_write_connection = true;
         self
     }
+
+    /// Whether this query routes reads to the write connection.
+    pub(crate) const fn uses_write_connection(&self) -> bool {
+        self.use_write_connection || self.select.lock.is_some()
+    }
 }
 
 /// Build [`Values`] from `column: value` pairs.
@@ -744,9 +816,11 @@ impl<M> Builder<M> {
 #[macro_export]
 #[doc(hidden)]
 macro_rules! __db_values {
-    (@key $key:ident) => {
-        ::std::stringify!($key)
-    };
+    (@key $key:ident) => {{
+        // A raw identifier such as `r#type` names the column `type`.
+        let key = ::std::stringify!($key);
+        key.strip_prefix("r#").unwrap_or(key)
+    }};
     (@key $key:literal) => {
         $key
     };

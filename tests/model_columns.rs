@@ -1,4 +1,4 @@
-//! Model columns of application types: `db::Newtype` structs, `db::Enum` enums, `db::Json`
+//! Model columns of application types: `laravel::Newtype` structs, `laravel::Enum` enums, `db::Json`
 //! structs, and `db::Embed` structs over several columns, through creates, factories, filters,
 //! updates, validation, and serialization.
 
@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 /// A newtype whose constructor checks its value, which request decoding runs through `try_from`.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, db::Newtype)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, laravel::Newtype)]
 #[serde(try_from = "String")]
 pub struct Email(String);
 
@@ -36,7 +36,7 @@ fn email(address: &str) -> Email {
 }
 
 /// A newtype key, which the database assigns as it does an `i64`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, db::Newtype)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, laravel::Newtype)]
 pub struct CustomerId(i64);
 
 impl fmt::Display for CustomerId {
@@ -46,7 +46,7 @@ impl fmt::Display for CustomerId {
 }
 
 /// A newtype with `Add` and `Sub`, so `update!` takes `+=` and `-=` on its columns.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, db::Newtype)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, laravel::Newtype)]
 pub struct Cents(i64);
 
 impl Add for Cents {
@@ -66,21 +66,24 @@ impl Sub for Cents {
 }
 
 /// A newtype with a named field.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, db::Newtype)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, laravel::Newtype)]
 pub struct Locale {
     tag: String,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, db::Enum)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, laravel::Enum)]
 #[serde(rename_all = "snake_case")]
 pub enum Plan {
     Free,
     Pro,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, db::Json)]
+/// A JSON column that requests also fill and validate field by field.
+#[laravel::input]
+#[derive(Clone, Debug, PartialEq, Serialize, db::Json)]
 pub struct Address {
     city: String,
+    #[validate(min_length(2), max_length(2))]
     country: String,
 }
 
@@ -234,6 +237,90 @@ async fn create_table() -> laravel::Result<()> {
         .await?;
 
     Ok(())
+}
+
+#[tokio::test]
+async fn instance_update_applies_arithmetic_to_assigned_embedded_columns() -> laravel::Result<()> {
+    #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, db::Embed)]
+    pub struct Dimensions {
+        pub width: i64,
+        pub height: i64,
+    }
+
+    #[model(table = "parcels")]
+    pub struct Parcel {
+        pub id: i64,
+        #[embed]
+        pub size: Dimensions,
+    }
+
+    #[derive(Fill)]
+    #[fills(Parcel)]
+    struct OptionalParcel {
+        size: laravel::validation::Sometimes<Dimensions>,
+    }
+
+    let app = Application::configure()
+        .replace_env(laravel::config::Env::from_iter([("DATABASE_URL", "sqlite::memory:")]))
+        .create();
+
+    app.scope(async || {
+        db::default_connection()?
+            .schema()
+            .create("parcels", |table| {
+                table.id();
+                table.big_integer("size_width");
+                table.big_integer("size_height");
+            })
+            .await?;
+
+        let mut parcel = create!(Parcel {
+            size: (Dimensions { width: 10, height: 11 })
+        })
+        .await?;
+        let mut stale = parcel.clone();
+
+        parcel
+            .update()
+            .size(Dimensions { width: 20, height: 30 })
+            .increment(Parcel::size.height, 5)
+            .await?;
+
+        assert_eq!(parcel.size, Dimensions { width: 20, height: 35 });
+        assert_eq!(parcel.fresh().await?.expect("the parcel").size, parcel.size);
+
+        parcel
+            .update()
+            .size(Dimensions { width: 25, height: 40 })
+            .decrement(Parcel::size.height, 3)
+            .await?;
+
+        assert_eq!(parcel.size, Dimensions { width: 25, height: 37 });
+        assert_eq!(parcel.fresh().await?.expect("the parcel").size, parcel.size);
+
+        // Without an explicit assignment, arithmetic stays database-relative...
+        stale.update().increment(Parcel::size.height, 2).await?;
+        assert_eq!(stale.size, Dimensions { width: 10, height: 13 });
+        assert_eq!(
+            parcel.fresh().await?.expect("the parcel").size,
+            Dimensions { width: 25, height: 39 }
+        );
+
+        let error = Parcel::create()
+            .fill(OptionalParcel {
+                size: laravel::validation::Sometimes::Missing,
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "can't create a `Parcel` without `size_width` and `size_height`; the request left out the `Sometimes` \
+             field for `size_width` and `size_height`, so declare a field that a create needs without `Sometimes`"
+        );
+
+        Ok(())
+    })
+    .await
 }
 
 async fn columns_structs_write_each_column(app: Application) -> laravel::Result<()> {
@@ -636,6 +723,20 @@ async fn requests_validate_and_fill_columns_of_application_types(app: Applicatio
         .await
         .assert_unprocessable()
         .assert_json_path("errors", json!({ "email": ["The email field is invalid."] }));
+    app.post("/customers")
+        .json(json!({
+            "email": "abigail@laravel.com",
+            "balance": 0,
+            "locale": { "tag": "en_US" },
+            "plan": "free",
+            "address": { "city": "London", "country": "GBR" },
+        }))
+        .await
+        .assert_unprocessable()
+        .assert_json_path(
+            "errors",
+            json!({ "address.country": ["The address.country field must not be greater than 2 characters."] }),
+        );
 
     Ok(())
 }
@@ -644,4 +745,456 @@ on_each_database! {
     columns_of_application_types_read_write_and_filter => "laravel_column_types",
     requests_validate_and_fill_columns_of_application_types => "laravel_column_requests",
     columns_structs_write_each_column => "laravel_column_structs",
+    column_conditions_preserve_tenant_isolation_in_nested_groups => "laravel_column_tenant_isolation",
+}
+
+#[tokio::test]
+async fn typed_columns_support_json_temporal_distinct_and_vector_helpers() -> laravel::Result<()> {
+    #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, db::Json)]
+    struct Preferences {
+        theme: String,
+        languages: Vec<String>,
+    }
+
+    #[model(table = "column_symmetry_users")]
+    struct SymUser {
+        id: i64,
+        name: String,
+        team_id: Option<i64>,
+        preferences: Preferences,
+        roles: db::Json<Vec<String>>,
+        created_at: laravel::time::Timestamp,
+    }
+
+    #[model(table = "column_symmetry_docs")]
+    struct SymDoc {
+        id: i64,
+        embedding: Option<db::Vector>,
+    }
+
+    // SQLite doesn't execute vector distance, so verify the column helper compiles...
+    let _distance = SymDoc::embedding.cosine_distance([0.1, 0.2, 0.3]);
+
+    let app = laravel::Application::configure()
+        .replace_env(laravel::config::Env::from_iter([("DATABASE_URL", "sqlite::memory:")]))
+        .create();
+
+    app.scope(async || -> laravel::Result<()> {
+        db::default_connection()?
+            .schema()
+            .create("column_symmetry_users", |table| {
+                table.id();
+                table.string("name");
+                table.integer("team_id").nullable();
+                table.json("preferences");
+                table.json("roles");
+                table.timestamp("created_at");
+            })
+            .await?;
+
+        let y2026: laravel::time::Timestamp = "2026-06-15T14:30:00Z".parse()?;
+        let y2025: laravel::time::Timestamp = "2025-01-10T08:00:00Z".parse()?;
+
+        SymUser::create()
+            .name("Taylor")
+            .team_id(Some(1))
+            .preferences(Preferences {
+                theme: "dark".into(),
+                languages: vec!["rust".into(), "go".into()],
+            })
+            .roles(db::Json(vec!["admin".into(), "editor".into()]))
+            .created_at(y2026)
+            .await?;
+        SymUser::create()
+            .name("Abigail")
+            .team_id(None::<i64>)
+            .preferences(Preferences {
+                theme: "light".into(),
+                languages: vec!["rust".into()],
+            })
+            .roles(db::Json(vec!["viewer".into()]))
+            .created_at(y2025)
+            .await?;
+
+        let dark: Vec<String> = SymUser::query()
+            .filter(SymUser::preferences.path("theme").eq("dark"))
+            .pluck(SymUser::name)
+            .await?;
+        assert_eq!(dark, vec!["Taylor"]);
+
+        let multi_lang: Vec<String> = SymUser::query()
+            .filter(SymUser::preferences.path("languages").json_length().gt(1))
+            .pluck(SymUser::name)
+            .await?;
+        assert_eq!(multi_lang, vec!["Taylor"]);
+
+        let admins: Vec<String> = SymUser::query()
+            .filter(SymUser::roles.json_contains("admin"))
+            .pluck(SymUser::name)
+            .await?;
+        assert_eq!(admins, vec!["Taylor"]);
+
+        let two_roles: Vec<String> = SymUser::query()
+            .filter(SymUser::roles.json_length().eq(2))
+            .pluck(SymUser::name)
+            .await?;
+        assert_eq!(two_roles, vec!["Taylor"]);
+
+        let not_team_1: Vec<String> = SymUser::query()
+            .filter(SymUser::team_id.is_distinct_from(1))
+            .pluck(SymUser::name)
+            .await?;
+        assert_eq!(not_team_1, vec!["Abigail"]);
+
+        let in_2026: Vec<String> = SymUser::query()
+            .filter(
+                SymUser::created_at.year().eq(2026)
+                    & SymUser::created_at.month().eq(6)
+                    & SymUser::created_at.day().eq(15),
+            )
+            .pluck(SymUser::name)
+            .await?;
+        assert_eq!(in_2026, vec!["Taylor"]);
+
+        let by_date: Vec<String> = SymUser::query()
+            .filter(SymUser::created_at.date().eq("2025-01-10"))
+            .pluck(SymUser::name)
+            .await?;
+        assert_eq!(by_date, vec!["Abigail"]);
+
+        let by_time: Vec<String> = SymUser::query()
+            .filter(SymUser::created_at.time().eq("14:30:00"))
+            .pluck(SymUser::name)
+            .await?;
+        assert_eq!(by_time, vec!["Taylor"]);
+
+        Ok(())
+    })
+    .await
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, db::Json)]
+struct NotificationPrefs {
+    email: Option<bool>,
+    sms: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, db::Json)]
+struct TenantPrefs {
+    theme: String,
+    notifications: NotificationPrefs,
+    languages: Vec<String>,
+}
+
+#[model(table = "tenant_isolation_users")]
+struct TenantUser {
+    id: i64,
+    tenant_id: i64,
+    name: String,
+    team_id: Option<i64>,
+    preferences: TenantPrefs,
+    roles: db::Json<Vec<String>>,
+    created_at: laravel::time::Timestamp,
+}
+
+async fn column_conditions_preserve_tenant_isolation_in_nested_groups(app: Application) -> laravel::Result<()> {
+    app.scope(async || -> laravel::Result<()> {
+        db::default_connection()?
+            .schema()
+            .create("tenant_isolation_users", |table| {
+                table.id();
+                table.big_integer("tenant_id");
+                table.string("name");
+                table.big_integer("team_id").nullable();
+                table.json("preferences");
+                table.json("roles");
+                table.timestamp("created_at");
+            })
+            .await?;
+
+        let t1: laravel::time::Timestamp = "2026-06-15T14:30:00Z".parse()?;
+        let t2: laravel::time::Timestamp = "2026-01-10T08:00:00Z".parse()?;
+        let t3: laravel::time::Timestamp = "2025-12-31T23:00:00Z".parse()?;
+
+        let seed = [
+            (
+                1,
+                "100% Alice",
+                Some(10),
+                "high_dark",
+                Some(true),
+                true,
+                vec!["rust", "go"],
+                vec!["admin", "editor"],
+                t1,
+            ),
+            (
+                1,
+                "Bob_dev",
+                None,
+                "light",
+                None,
+                false,
+                vec!["php"],
+                vec!["viewer"],
+                t2,
+            ),
+            (
+                1,
+                "Carol_old",
+                Some(20),
+                "solarized_dark",
+                Some(false),
+                true,
+                vec!["rust"],
+                vec!["editor"],
+                t3,
+            ),
+            (
+                1,
+                "bot_spammer",
+                Some(10),
+                "light",
+                Some(false),
+                false,
+                vec!["js"],
+                vec!["banned", "spam"],
+                t1,
+            ),
+            // Tenant 2 rows match every OR and negation branch below to catch unparenthesized scopes...
+            (
+                2,
+                "100% Eve",
+                Some(10),
+                "high_dark",
+                Some(true),
+                true,
+                vec!["rust", "go"],
+                vec!["admin", "editor"],
+                t1,
+            ),
+            (
+                2,
+                "Mallory_dev",
+                None,
+                "solarized_dark",
+                None,
+                false,
+                vec!["rust"],
+                vec!["viewer"],
+                t2,
+            ),
+            (
+                2,
+                "Trent_old",
+                Some(20),
+                "high_dark",
+                Some(true),
+                true,
+                vec!["rust"],
+                vec!["admin", "editor"],
+                t3,
+            ),
+        ];
+
+        for (tenant_id, name, team_id, theme, email, sms, languages, roles, created_at) in seed {
+            TenantUser::create()
+                .tenant_id(tenant_id)
+                .name(name)
+                .team_id(team_id)
+                .preferences(TenantPrefs {
+                    theme: theme.into(),
+                    notifications: NotificationPrefs { email, sms },
+                    languages: languages.into_iter().map(String::from).collect(),
+                })
+                .roles(db::Json(roles.into_iter().map(String::from).collect()))
+                .created_at(created_at)
+                .await?;
+        }
+
+        let wide_or: Vec<String> = TenantUser::query()
+            .filter(TenantUser::tenant_id.eq(1))
+            .filter(
+                TenantUser::roles.json_contains(["admin", "editor"])
+                    | TenantUser::preferences.path("notifications->email").is_null()
+                    | TenantUser::team_id.is_distinct_from(10)
+                    | TenantUser::name.starts_with("100%"),
+            )
+            .order_by(TenantUser::name.asc())
+            .pluck(TenantUser::name)
+            .await?;
+        assert_eq!(wide_or, vec!["100% Alice", "Bob_dev", "Carol_old"]);
+
+        let reversed: Vec<String> = TenantUser::query()
+            .filter(
+                TenantUser::roles.json_contains(["admin", "editor"])
+                    | TenantUser::preferences.path("theme").ends_with("_dark")
+                    | TenantUser::preferences.path("languages[0]").eq("rust"),
+            )
+            .filter(TenantUser::tenant_id.eq(1))
+            .order_by(TenantUser::name.asc())
+            .pluck(TenantUser::name)
+            .await?;
+        assert_eq!(reversed, vec!["100% Alice", "Carol_old"]);
+
+        let negated: Vec<String> = TenantUser::query()
+            .filter(TenantUser::tenant_id.eq(1))
+            .filter(
+                !(TenantUser::name.starts_with("bot_") | TenantUser::roles.json_contains(["banned", "spam"]))
+                    & !TenantUser::roles.json_contains(["admin", "editor"]),
+            )
+            .order_by(TenantUser::name.asc())
+            .pluck(TenantUser::name)
+            .await?;
+        assert_eq!(negated, vec!["Bob_dev", "Carol_old"]);
+
+        let deeply_nested: Vec<String> = TenantUser::query()
+            .filter(
+                TenantUser::tenant_id.eq(1)
+                    & ((TenantUser::created_at.year().eq(2026) & TenantUser::created_at.month().ge(6))
+                        | (!TenantUser::team_id.is_distinct_from(20)
+                            & (TenantUser::preferences.path("languages").json_length().ge(1)
+                                & TenantUser::preferences.path("notifications->sms").json_has_key()))
+                        | (TenantUser::team_id.is_distinct_from(10)
+                            & TenantUser::created_at
+                                .date()
+                                .eq(laravel::time::civil::date(2026, 1, 10)))),
+            )
+            .filter(!(TenantUser::roles.path("[0]").eq("banned") | TenantUser::name.contains("spam")))
+            .order_by(TenantUser::name.asc())
+            .pluck(TenantUser::name)
+            .await?;
+        assert_eq!(deeply_nested, vec!["100% Alice", "Bob_dev", "Carol_old"]);
+
+        let dynamic: Vec<String> = TenantUser::query()
+            .filter(db::all([
+                Some(TenantUser::tenant_id.eq(1)),
+                None,
+                Some(db::any([
+                    Some(
+                        !!TenantUser::team_id.is_distinct_from(10)
+                            & !TenantUser::preferences.path("notifications->email").is_null(),
+                    ),
+                    None,
+                    Some(
+                        TenantUser::name.contains("100%")
+                            & TenantUser::preferences.path("notifications->email").eq(true),
+                    ),
+                ])),
+            ]))
+            .order_by(TenantUser::name.asc())
+            .pluck(TenantUser::name)
+            .await?;
+        assert_eq!(dynamic, vec!["100% Alice", "Carol_old"]);
+
+        let deleted = TenantUser::query()
+            .filter(TenantUser::name.ends_with("_old") | TenantUser::roles.json_contains(["banned", "spam"]))
+            .filter(TenantUser::tenant_id.eq(1))
+            .delete()
+            .await?;
+        assert_eq!(deleted, 2);
+
+        let tenant2_remaining: Vec<String> = TenantUser::query()
+            .filter(TenantUser::tenant_id.eq(2))
+            .order_by(TenantUser::name.asc())
+            .pluck(TenantUser::name)
+            .await?;
+        assert_eq!(tenant2_remaining, vec!["100% Eve", "Mallory_dev", "Trent_old"]);
+
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn fill_structs_fill_json_columns_with_the_values_they_wrap() -> laravel::Result<()> {
+    use std::collections::BTreeMap;
+
+    #[model(table = "fill_json_kits")]
+    struct Kit {
+        id: i64,
+        tags: db::Json<Vec<String>>,
+        specs: db::Json<BTreeMap<String, String>>,
+        notes: Option<db::Json<Vec<String>>>,
+    }
+
+    // A form sends lists and maps as `Vec` and `BTreeMap`, which `each(..)` validates...
+    #[laravel::input(fills = Kit)]
+    #[validate(anyone)]
+    struct StoreKit {
+        #[validate(each(max_length(10)))]
+        tags: Vec<String>,
+        specs: BTreeMap<String, String>,
+        notes: Option<Vec<String>>,
+    }
+
+    let app = laravel::Application::configure()
+        .replace_env(laravel::config::Env::from_iter([("DATABASE_URL", "sqlite::memory:")]))
+        .create();
+
+    app.scope(async || -> laravel::Result<()> {
+        db::default_connection()?
+            .schema()
+            .create("fill_json_kits", |table| {
+                table.id();
+                table.json("tags");
+                table.json("specs");
+                table.json("notes").nullable();
+            })
+            .await?;
+
+        let input = StoreKit {
+            tags: vec!["rope".into(), "knot".into()],
+            specs: BTreeMap::from([("colour".to_owned(), "red".to_owned())]),
+            notes: Some(vec!["dry".into()]),
+        };
+        let kit = create!(Kit { ..input }).await?;
+        assert_eq!(kit.tags, db::Json(vec!["rope".to_owned(), "knot".to_owned()]));
+        assert_eq!(kit.specs.0.get("colour").map(String::as_str), Some("red"));
+        assert_eq!(kit.notes, Some(db::Json(vec!["dry".to_owned()])));
+
+        // Read back as stored...
+        let mut kit = Kit::find(kit.id).await?.expect("the kit");
+        assert_eq!(kit.tags.0, ["rope", "knot"]);
+
+        // Setters accept plain values, references, and `Option`s of either...
+        kit.update()
+            .tags(vec!["chain".to_owned()])
+            .notes(vec!["wet".to_owned()])
+            .await?;
+        assert_eq!(kit.tags.0, ["chain"]);
+        assert_eq!(kit.notes, Some(db::Json(vec!["wet".to_owned()])));
+
+        let borrowed_tags = vec!["belay".to_owned()];
+        let borrowed_notes = Some(vec!["checked".to_owned()]);
+        kit.update().tags(&borrowed_tags).notes(&borrowed_tags).await?;
+        assert_eq!(kit.tags.0, ["belay"]);
+        assert_eq!(kit.notes, Some(db::Json(vec!["belay".to_owned()])));
+
+        kit.update().notes(borrowed_notes.as_ref()).await?;
+        assert_eq!(kit.notes, Some(db::Json(vec!["checked".to_owned()])));
+
+        kit.update().notes(None::<Vec<String>>).await?;
+        let kit = Kit::find(kit.id).await?.expect("the kit");
+        assert_eq!(kit.tags.0, ["belay"]);
+        assert_eq!(kit.notes, None);
+
+        // Values already wrapped in `Json` still fill the column by value or by reference...
+        let wrapped = db::Json(vec!["anchor".to_owned()]);
+        let mut kit = Kit::create()
+            .tags(db::Json(vec!["anchor".to_owned()]))
+            .specs(BTreeMap::new())
+            .notes(Some(&wrapped))
+            .await?;
+        assert_eq!(kit.tags.0, ["anchor"]);
+        assert_eq!(kit.notes, Some(db::Json(vec!["anchor".to_owned()])));
+
+        kit.update().tags(&wrapped).await?;
+        assert_eq!(kit.tags.0, ["anchor"]);
+
+        update!(kit { notes: None }).await?;
+        assert_eq!(kit.notes, None);
+        Ok(())
+    })
+    .await
 }

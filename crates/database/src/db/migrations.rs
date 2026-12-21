@@ -13,9 +13,9 @@
 //!
 //! ```ignore
 //! // database/migrations/2026_10_27_143000_create_posts_table.rs
-//! use laravel::db::AnyTransaction;
+//! use laravel::db::Transaction;
 //!
-//! pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
+//! pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
 //!     tx.schema()
 //!         .create("posts", |table| {
 //!             table.id();
@@ -32,6 +32,8 @@ pub mod database;
 mod missing_database;
 #[doc(hidden)]
 pub mod refresh;
+#[doc(hidden)]
+pub mod schema_dump;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
@@ -39,7 +41,7 @@ use std::pin::Pin;
 
 #[cfg(any(feature = "database-postgres", feature = "database-mysql"))]
 use self::missing_database::MissingDatabase;
-use super::{AnyConnection, AnyTransaction};
+use super::{Connection, Transaction};
 use crate::Result;
 use crate::error::ErrorInternals as _;
 
@@ -49,8 +51,9 @@ use crate::error::ErrorInternals as _;
 /// records its migrations under one batch number, which is one higher than the previous run's.
 ///
 /// `migrate:fresh` drops every table and view, whatever created them, regardless of foreign keys.
-/// On PostgreSQL, it drops the tables and views in every schema on the search path. It leaves
-/// behind sequences that no table owns, and types such as enums.
+/// On PostgreSQL, it drops them in every schema on the search path, along with the functions,
+/// procedures, types such as enums, domains, and sequences there. It leaves extensions and the
+/// objects they own alone.
 ///
 /// If a PostgreSQL or MySQL database doesn't exist, `migrate` and `migrate:fresh` offer to create
 /// it. With `--force`, they create it without asking. With `--no-interaction` and without
@@ -71,6 +74,21 @@ pub struct Migrations {
 }
 
 impl Migrations {
+    /// Load the initial schema, if any, then run the remaining migrations.
+    pub(super) async fn apply(&self, connection: Connection, dump: Option<&schema_dump::SchemaFile>) -> Result<usize> {
+        let migrator = Migrator {
+            connection,
+            migrations: self,
+        };
+        if let Some(dump) = dump
+            && !migrator.has_run().await?
+        {
+            migrator.load_schema(dump).await?;
+        }
+
+        migrator.migrate(|_| {}).await
+    }
+
     /// Add the migrations of another set, such as a package's migrations.
     ///
     /// ```
@@ -115,9 +133,15 @@ impl Migrations {
             ))
         }
     }
+}
 
-    #[doc(hidden)]
-    pub fn by_name(&self) -> BTreeMap<&'static str, &Migration> {
+/// Framework-only operations on [`Migrations`], unexported by `laravel`.
+pub trait MigrationsInternals {
+    fn by_name(&self) -> BTreeMap<&'static str, &Migration>;
+}
+
+impl MigrationsInternals for Migrations {
+    fn by_name(&self) -> BTreeMap<&'static str, &Migration> {
         self.migrations
             .iter()
             .map(|migration| (migration.name, migration))
@@ -148,12 +172,12 @@ pub type StepFuture<'a> = Pin<Box<dyn Future<Output = Result<()>> + Send + 'a>>;
 #[doc(hidden)]
 #[derive(Clone, Copy, Debug)]
 pub enum Step {
-    /// A `migrate` function that takes `&mut AnyTransaction<'_>` runs in a transaction, which
+    /// A `migrate` function that takes `&mut Transaction<'_>` runs in a transaction, which
     /// also writes the `migrations` row.
-    Transaction(for<'a, 'b> fn(&'a mut AnyTransaction<'b>) -> StepFuture<'a>),
-    /// A `migrate` function that takes `&AnyConnection` runs without a transaction. The migrator
+    Transaction(for<'a, 'b> fn(&'a mut Transaction<'b>) -> StepFuture<'a>),
+    /// A `migrate` function that takes `&Connection` runs without a transaction. The migrator
     /// writes the `migrations` row after the function succeeds.
-    Connection(for<'a> fn(&'a AnyConnection) -> StepFuture<'a>),
+    Connection(for<'a> fn(&'a Connection) -> StepFuture<'a>),
 }
 
 /// A row of the `migrations` table.
@@ -165,7 +189,7 @@ pub struct Ran {
 
 /// Runs migrations on one connection and records them in its `migrations` table.
 pub struct Migrator<'m> {
-    pub connection: AnyConnection,
+    pub connection: Connection,
     pub migrations: &'m Migrations,
 }
 
@@ -205,6 +229,23 @@ impl<'m> Migrator<'m> {
             Some(missing) => Ok(Some(missing)),
             None => Err(error),
         }
+    }
+
+    /// Whether any migration has run, which a new database's `migrations` table doesn't record yet.
+    pub async fn has_run(&self) -> Result<bool> {
+        Ok(!self.ran().await?.is_empty())
+    }
+
+    /// Load a schema dump, which creates the `migrations` table and records the migrations it
+    /// squashed, so drop the table first.
+    pub async fn load_schema(&self, dump: &schema_dump::SchemaFile) -> Result<()> {
+        if self.table_exists().await? {
+            self.connection.schema().drop("migrations").await?;
+        }
+        schema_dump::load(&self.connection, dump).await.map_err(|error| {
+            let path = dump.display_path(&self.connection.base_path());
+            error.for_boot(format!("loading the schema dump `{path}` failed"))
+        })
     }
 
     /// Run the pending migrations in one new batch, and return how many migrations ran. Before
@@ -279,7 +320,7 @@ impl<'m> Migrator<'m> {
     }
 }
 
-async fn record(tx: &mut AnyTransaction<'_>, name: &str, batch: i64) -> Result<()> {
+async fn record(tx: &mut Transaction<'_>, name: &str, batch: i64) -> Result<()> {
     crate::db::query!(tx, "INSERT INTO migrations (migration, batch) VALUES ({name}, {batch})")
         .insert()
         .await?;

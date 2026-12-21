@@ -38,7 +38,14 @@ The `BROADCAST_CONNECTION` environment variable controls how Laravel publishes b
 | `log` | Writes each broadcast's event name, channels, and payload to the log instead of publishing. New applications use this for local development. |
 | `discard` | Drops all broadcasts without logging. Selected when `BROADCAST_CONNECTION` is unset or empty. |
 
-To publish to Reverb, you need a running Reverb server. [Reverb's documentation](https://laravel.com/docs/reverb) walks through running one, or you may use managed WebSockets on [Laravel Cloud](https://laravel.com/cloud). Once Reverb is running, configure the matching credentials in your `.env` file:
+To broadcast events to a browser on your machine, you need a running Reverb server. For local development, Laravel includes one behind the `reverb` feature. Add `reverb` to the features your application already enables for `laravel-rust` in `Cargo.toml`:
+
+```toml
+[dependencies]
+laravel-rust = { version = "0.1", features = ["database-postgres", "redis", "sqs", "reverb"] }
+```
+
+Next, switch `BROADCAST_CONNECTION` to `reverb` and choose credentials in your `.env` file. The local Reverb server reads the same `REVERB_APP_ID`, `REVERB_APP_KEY`, and `REVERB_APP_SECRET` variables as the `reverb` broadcast connection, so values like these work for local development without extra setup:
 
 ```ini
 BROADCAST_CONNECTION=reverb
@@ -52,7 +59,15 @@ REVERB_SCHEME=http
 
 Keep `REVERB_APP_SECRET` on the server. The browser only needs the application key.
 
-Laravel delivers broadcasts through your [queue](queues.md), so make sure a [queue worker](queues.md#running-the-worker) is running whenever you expect broadcasts to reach the browser, including in local development. You may choose a dedicated queue connection or queue name using `BROADCAST_QUEUE_CONNECTION` and `BROADCAST_QUEUE`, which default to your application's default queue connection and queue. If a broadcast needs to reach browsers without waiting for a worker, you may [publish it immediately](#delivery-and-transactions).
+Start the local Reverb server with the `reverb:start` command:
+
+```shell
+laravel reverb:start
+```
+
+To learn more about configuring and running the local server, check out the [WebSockets guide](websockets.md). In production, use Laravel Cloud's managed [Reverb server](https://laravel.com/cloud/docs/resources/websockets) instead of running `reverb:start`.
+
+Laravel delivers broadcasts through your [queue](queues.md). For events to reach the browser locally, your application, a [queue worker](queues.md#running-the-worker), and `laravel reverb:start` all need to be running. Because `laravel dev` starts your application, queue worker, and Vite, run `laravel reverb:start` in a separate terminal alongside `laravel dev`. You may choose a dedicated queue connection or queue name using `BROADCAST_QUEUE_CONNECTION` and `BROADCAST_QUEUE`, which default to your application's default queue connection and queue. If a broadcast needs to reach browsers without waiting for a worker, you may [publish it immediately](#delivery-and-transactions).
 
 <a name="broadcasting-events"></a>
 ## Broadcasting events
@@ -71,7 +86,7 @@ pub struct OrderShipped {
 }
 ```
 
-Dispatch the event as you normally would, such as from the handler that marks the order as shipped:
+Dispatch the event as you normally would, for example from the handler that marks the order as shipped:
 
 ```rust
 use crate::events::OrderShipped;
@@ -112,7 +127,7 @@ pub struct OrderShipped {
 
 Use private channels for user-specific or order-specific updates, since anyone can subscribe to a public channel.
 
-By default, an event broadcasts under its struct name, such as `OrderShipped`. You may override this with the `name` option. When [listening for events](#listening-for-events) in Echo, prefix any custom name containing dots with a leading dot, such as `'.order.shipped'`.
+By default, an event broadcasts under its struct name (like `OrderShipped`). You may override this with the `name` option. When [listening for events](#listening-for-events) in Echo, prefix any custom name containing dots with a leading dot (for example, `'.order.shipped'`).
 
 <a name="the-payload"></a>
 ### The payload
@@ -141,7 +156,7 @@ Every subscriber on the channel receives the same payload, so only include data 
 <a name="custom-broadcasts"></a>
 ### Custom broadcasts
 
-When the attribute isn't flexible enough, such as when you need a custom payload shape or want to broadcast only under certain conditions, mark the event with `#[event(broadcast)]` and implement the `Broadcast` trait. Implement `broadcast_on` to return the channels, and optionally implement `broadcast_with` for the payload, `broadcast_as` for the event name, and `broadcast_when` to conditionally skip broadcasting:
+When the attribute isn't flexible enough, for example when you need a custom payload shape or want to broadcast only under certain conditions, mark the event with `#[event(broadcast)]` and implement the `Broadcast` trait. Implement `broadcast_on` to return the channels, and optionally implement `broadcast_with` for the payload, `broadcast_as` for the event name, and `broadcast_when` to conditionally skip broadcasting:
 
 ```rust
 use laravel::broadcast::{Broadcast, Channel};
@@ -176,12 +191,11 @@ impl Broadcast for OrderUpdated {
 <a name="authorizing-subscriptions"></a>
 ## Authorizing subscriptions
 
-Before a browser can subscribe to a private or presence channel, Echo sends an authorization request to your application to verify that the current user may listen. New applications register their channels in `src/routes/channels.rs`, which `src/app.rs` passes to `routing.channels` to serve Echo's requests at `POST /broadcasting/auth`. Each channel pairs a pattern with an authorization callback that accepts the same arguments as a [handler](handlers.md), such as `Auth`, `Params`, and models.
+Before a browser can subscribe to a private or presence channel, Echo sends an authorization request to your application to verify that the current user may listen. New applications register their channels in `src/routes/channels.rs`, which `src/app.rs` passes to `routing.channels` to serve Echo's requests at `POST /broadcasting/auth`. Each channel pairs a pattern with an authorization callback that accepts the same arguments as a [handler](handlers.md), including `Authenticated<User>`, `Auth<User>`, `Inject<T>`, `Params`, and models.
 
-For example, suppose your application has an `Order` [model](models.md) and each user has a `team_id` column. The following channel definitions allow users to subscribe to their own orders and to their team's presence channel:
+For example, suppose your application has an `Order` [model](models.md) and each user has a `team_id` column. The following channel definitions allow signed-in users to subscribe to their own orders and to their team's presence channel:
 
 ```rust
-use laravel::auth::Auth;
 use laravel::broadcast::{Channels, Member};
 use laravel::prelude::*;
 use serde_json::json;
@@ -193,19 +207,11 @@ pub fn routes(channel: &mut Channels) {
     channel.presence("teams.{team}", team);
 }
 
-async fn order(order: Order, auth: Auth<User>) -> laravel::Result<bool> {
-    let Some(user) = auth.user().await? else {
-        return Ok(false);
-    };
-
-    Ok(order.user_id == user.id)
+async fn order(order: Order, user: Authenticated<User>) -> bool {
+    order.user_id == user.id
 }
 
-async fn team(Params(team): Params<i64>, auth: Auth<User>) -> laravel::Result<Option<Member>> {
-    let Some(user) = auth.user().await? else {
-        return Ok(None);
-    };
-
+async fn team(Params(team): Params<i64>, user: Authenticated<User>) -> laravel::Result<Option<Member>> {
     if user.team_id != team {
         return Ok(None);
     }
@@ -217,6 +223,8 @@ async fn team(Params(team): Params<i64>, auth: Auth<User>) -> laravel::Result<Op
 }
 ```
 
+Extracting `Authenticated<User>` denies guests with a `403` response automatically without calling your callback or redirecting to a login page. If a channel needs to inspect optional authentication state instead, extract `Auth<User>`.
+
 A private channel callback returns `true` to authorize the subscription or `false` to deny it. A presence channel callback returns `Some(Member)` with the member data visible to other subscribers on the channel, or `None` to deny the subscription. Only include member fields that every subscriber on the channel may see.
 
 Channel patterns omit the `private-` or `presence-` prefix, and each `{parameter}` matches a single dot-separated segment. Browsers cannot subscribe to any private or presence channel that has not been registered.
@@ -224,8 +232,8 @@ Channel patterns omit the `private-` or `presence-` prefix, and each `{parameter
 Callbacks bind models like handlers do, matching each [route parameter](models.md#route-model-binding) by name so `order: Order` reads `{order}`. As with nested routes, `teams.{team}.orders.{order}` scopes the order to that team. If no matching row exists or a parameter fails to parse, Laravel rejects the subscription with a `403` response without calling your callback:
 
 ```rust
-use laravel::auth::Auth;
 use laravel::broadcast::Channels;
+use laravel::prelude::*;
 
 use crate::models::{Order, Team, User};
 
@@ -233,12 +241,8 @@ pub fn routes(channel: &mut Channels) {
     channel.private("teams.{team}.orders.{order}", team_order);
 }
 
-async fn team_order(team: Team, order: Order, auth: Auth<User>) -> laravel::Result<bool> {
-    let Some(user) = auth.user().await? else {
-        return Ok(false);
-    };
-
-    Ok(user.team_id == team.id && order.user_id == user.id)
+async fn team_order(team: Team, order: Order, user: Authenticated<User>) -> bool {
+    user.team_id == team.id && order.user_id == user.id
 }
 ```
 
@@ -283,7 +287,7 @@ configureEcho({
 });
 ```
 
-By default, Echo prefixes event names with `App.Events`, which Laravel Rust's events do not use. Setting `namespace: false` disables that prefix so you can listen for events by the exact name they broadcast with, such as `'OrderShipped'`.
+By default, Echo prefixes event names with `App.Events`, which Laravel Rust's events do not use. Setting `namespace: false` disables that prefix so you can listen for events by the exact name they broadcast with, like `'OrderShipped'`.
 
 Finally, rebuild your assets with `npm run build`, or run `laravel dev` during local development.
 
@@ -347,7 +351,7 @@ leaveChannel();
 ```
 
 > [!WARNING]
-> Even with `namespace: false`, Echo converts dots inside an event name into backslashes. Prefix any event name that contains dots with a leading dot, such as `'.order.shipped'` or `'.export.progress'`, so Echo uses the name as written.
+> Even with `namespace: false`, Echo converts dots inside an event name into backslashes. Prefix any event name that contains dots with a leading dot (for example, `'.order.shipped'` or `'.export.progress'`) so Echo uses the name as written.
 
 <a name="public-and-presence-channels"></a>
 ### Public and presence channels
@@ -445,7 +449,23 @@ broadcast::event(OrderShipped {
 .await?;
 ```
 
-`to_others` reads the socket ID from the request's `X-Socket-ID` header and excludes only that browser tab, leaving the user's other open tabs subscribed. Inertia sends this header automatically on its requests once you configure [live props](inertia.md#live-props) with `live: echo()`. When making requests with `fetch`, read the socket ID from Echo's `useSocketId` hook and pass it in the `X-Socket-ID` header. Outside a request, such as inside a queued job, you may exclude a specific socket directly with `except_socket("123.456")`.
+`to_others` reads the socket ID from the request's `X-Socket-ID` header and excludes only that browser tab, leaving the user's other open tabs subscribed. If the request does not include a socket ID, `to_others` broadcasts to everyone.
+
+To send the `X-Socket-ID` header automatically on every Inertia request (including pages without a [live prop](inertia.md#live-props)), register a socket ID resolver alongside `configureEcho` in `resources/js/app.tsx`:
+
+```js
+import { socketId } from '@inertiajs/react';
+import { configureEcho, echo } from '@laravel/echo-react';
+
+configureEcho({
+    broadcaster: 'reverb',
+    namespace: false,
+});
+
+socketId.resolveUsing(() => echo().socketId());
+```
+
+When making requests with `fetch`, read the socket ID from Echo's `useSocketId` hook and pass it in the `X-Socket-ID` header. Outside a request (for example, inside a queued job), you may exclude a specific socket directly with `except_socket("123.456")`.
 
 `broadcast::event` dispatches the event and runs its listeners like `dispatch`, with these additional options:
 
@@ -477,7 +497,7 @@ One-off broadcasts do not dispatch an application event, so no listeners run.
 <a name="delivery-and-transactions"></a>
 ## Queues and transactions
 
-Dispatching a broadcast event prepares its channels and payload, then pushes a job onto your queue to publish them. If Reverb is temporarily unreachable, the job retries automatically. If Reverb rejects the broadcast, such as for an invalid `REVERB_APP_SECRET`, the job fails immediately with Reverb's error message. Inside a [database transaction](events.md#database-transactions), the broadcast waits until the transaction commits, and a rollback discards it so browsers never receive updates for rolled-back data.
+Dispatching a broadcast event prepares its channels and payload, then pushes a job onto your queue to publish them. If Reverb is temporarily unreachable, the job retries automatically. If Reverb rejects the broadcast (for example, due to an invalid `REVERB_APP_SECRET`), the job fails immediately with Reverb's error message. Inside a [database transaction](events.md#database-transactions), the broadcast waits until the transaction commits, and a rollback discards it so browsers never receive updates for rolled-back data.
 
 To publish without using the queue, add `immediately` to the `broadcast` attribute. Dispatching then publishes right away and returns any Reverb error directly. Inside a transaction, the broadcast still waits for the commit, and `db::transaction` returns any publish failure as an `AfterCommitError`:
 

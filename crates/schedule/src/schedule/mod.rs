@@ -36,8 +36,16 @@ type Call = container::BoxedCall;
 type Filter = Box<dyn Fn() -> BoxFuture<'static, Result<bool>> + Send + Sync>;
 type Hook = Box<dyn Fn(Event<TaskResult>) -> BoxFuture<'static, Result<()>> + Send + Sync>;
 
+type JobDispatch = Box<dyn Fn(Option<&str>, Option<&str>) -> BoxFuture<'static, Result<()>> + Send + Sync>;
+
+struct ScheduledJob {
+    name: &'static str,
+    dispatch: JobDispatch,
+}
+
 enum Action {
     Call(Call),
+    Job(ScheduledJob),
     Command(String),
     Exec(OsString),
     Shell(String),
@@ -136,8 +144,8 @@ impl ScheduleInternals for Schedule {
 }
 
 impl Schedule {
-    /// Choose the cache store that holds the overlap locks of [`Task::without_overlapping`] and
-    /// the claims of [`Task::on_one_runner`].
+    /// Choose the cache store that holds the overlap locks of [`Task::without_overlapping`], the
+    /// claims of [`Task::on_one_runner`], and the signal of `schedule:interrupt`.
     ///
     /// The scheduler uses the application's default cache store unless you choose another. Every
     /// server that runs the scheduler must use the same shared store and cache prefix.
@@ -179,6 +187,42 @@ impl Schedule {
         task
     }
 
+    /// Schedule a queued [job](crate::queue::Job) to be dispatched on a recurring basis.
+    ///
+    /// Each run dispatches a fresh copy of the job onto the queue. Chain
+    /// [`on_queue`](Task::on_queue) or [`on_connection`](Task::on_connection) to override where
+    /// the job is dispatched.
+    ///
+    /// ```no_run
+    /// # #[derive(laravel::queue::Queueable)]
+    /// # pub struct SendWeeklyDigest;
+    /// # #[laravel::queue::job]
+    /// # impl SendWeeklyDigest { async fn handle(self) {} }
+    /// use laravel::schedule::Weekday;
+    ///
+    /// laravel::Application::configure().with_schedule(|schedule, _| {
+    ///     schedule
+    ///         .job(SendWeeklyDigest)
+    ///         .on_queue("emails")
+    ///         .weekly_on(Weekday::Monday, "08:00");
+    /// });
+    /// ```
+    #[track_caller]
+    pub fn job<J: crate::queue::Job>(&mut self, job: J) -> &mut Task {
+        let caller = std::panic::Location::caller();
+        let action = Action::Job(ScheduledJob {
+            name: J::NAME,
+            dispatch: Box::new(move |connection, queue| {
+                let fut = crate::queue::dispatch_borrowed(&job, connection, queue, caller);
+                Box::pin(async move {
+                    fut.await?;
+                    Ok(())
+                })
+            }),
+        });
+        self.push(J::NAME.to_owned(), action)
+    }
+
     /// Schedule one of the application's registered commands.
     ///
     /// `schedule:run` starts a new process of the application's binary in the base path and runs
@@ -198,7 +242,7 @@ impl Schedule {
     /// ```
     ///
     /// The application doesn't start if the command line is empty, has an unmatched quote or
-    /// escape, names an unregistered command, or names a `schedule:*` command.
+    /// escape, names an unregistered command, or names one of the scheduler's own `schedule:*` commands.
     pub fn command(&mut self, command: impl Into<String>) -> &mut Task {
         let command = command.into().trim().to_owned();
         let words = shlex::split(&command);
@@ -299,6 +343,17 @@ pub struct TaskResult {
     pub output: Option<TaskOutput>,
 }
 
+impl TaskResult {
+    /// Whether the task ran without an error and exited with code `0`.
+    ///
+    /// In a hook, the result describes only the task. In a finished event, a hook that failed also
+    /// makes the result unsuccessful.
+    #[must_use]
+    pub fn succeeded(&self) -> bool {
+        self.error.is_none() && self.exit_code == Some(0)
+    }
+}
+
 /// The output file of a scheduled task that uses [`Task::send_output_to`] or
 /// [`Task::append_output_to`].
 ///
@@ -371,16 +426,5 @@ impl TaskOutput {
 impl AsRef<Path> for TaskOutput {
     fn as_ref(&self) -> &Path {
         &self.path
-    }
-}
-
-impl TaskResult {
-    /// Whether the task ran without an error and exited with code `0`.
-    ///
-    /// In a hook, the result describes only the task. In a finished event, a hook that failed also
-    /// makes the result unsuccessful.
-    #[must_use]
-    pub fn succeeded(&self) -> bool {
-        self.error.is_none() && self.exit_code == Some(0)
     }
 }

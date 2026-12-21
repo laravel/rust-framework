@@ -50,7 +50,7 @@ fn coordinated(store: laravel::cache::MemoryStore) -> ApplicationBuilder {
 
 #[tokio::test]
 async fn each_task_runs_in_a_span_inside_the_commands() {
-    let (lines, _guard) = crate::logging::Lines::capture();
+    let (lines, _guard) = crate::support::Lines::capture();
     let app = configure()
         .with_schedule(|schedule, _| {
             schedule
@@ -65,8 +65,20 @@ async fn each_task_runs_in_a_span_inside_the_commands() {
     assert_eq!(
         lines.find("heartbeat")["spans"],
         serde_json::json!([
-            { "name": "command", "command": "schedule:run", "otel.name": "schedule:run" },
-            { "name": "scheduled_task", "task": "heartbeat", "otel.name": "heartbeat" },
+            {
+                "name": "command",
+                "command": "schedule:run",
+                "otel.name": "schedule:run",
+                "sentry.name": "schedule:run",
+                "sentry.op": "console.command",
+            },
+            {
+                "name": "scheduled_task",
+                "task": "heartbeat",
+                "otel.name": "heartbeat",
+                "sentry.name": "heartbeat",
+                "sentry.op": "schedule.task",
+            },
         ])
     );
 }
@@ -560,7 +572,7 @@ async fn one_server_uses_shared_database_locks_and_distinguishes_process_definit
     }
     let connection = apps[0].resolve::<DatabaseManager>().await.connection("elections")?;
     connection
-        .query("CREATE TABLE cache_locks (key TEXT PRIMARY KEY, owner TEXT NOT NULL, expiration INTEGER NOT NULL)")
+        .query("CREATE TABLE cache_locks (key TEXT PRIMARY KEY, owner TEXT NOT NULL, expiration TIMESTAMP(6) NOT NULL)")
         .statement()
         .await?;
     for app in &apps {
@@ -643,7 +655,7 @@ async fn overlap_backend_failures_fail_closed_and_release_errors_fail_the_invoca
     app.resolve::<DatabaseManager>()
         .await
         .connection("locks")?
-        .query("CREATE TABLE cache_locks (key TEXT PRIMARY KEY, owner TEXT NOT NULL, expiration INTEGER NOT NULL)")
+        .query("CREATE TABLE cache_locks (key TEXT PRIMARY KEY, owner TEXT NOT NULL, expiration TIMESTAMP(6) NOT NULL)")
         .statement()
         .await?;
     app.command("schedule:run").await.assert_exit_code(1);
@@ -802,8 +814,7 @@ async fn tasks_have_fresh_contexts_and_once_memos() {
                     |records: Inject<Records>, barrier: Inject<tokio::sync::Barrier>| async move {
                         barrier.wait().await;
                         assert!(!laravel::context::has("task-only"));
-                        let task = laravel::context::get::<String>("scheduled_task");
-                        assert_eq!(task.as_deref(), Some("second"));
+                        assert!(!laravel::context::has("scheduled_task"));
                         records.push(number().await.to_string());
                     },
                 )
@@ -1253,7 +1264,7 @@ async fn closures_are_listed_by_where_theyre_scheduled_and_functions_by_their_pa
     let listing = app.command("schedule:list --json").await;
     let listing: serde_json::Value = serde_json::from_str(listing.output()).unwrap();
 
-    assert_eq!(listing[0]["command"], "integration::schedule::prune");
+    assert_eq!(listing[0]["command"], "queue::schedule::prune");
     assert_eq!(listing[1]["command"], format!("Closure at: tests/schedule.rs:{line}"));
 }
 
@@ -1755,6 +1766,51 @@ async fn interrupts_stop_admitting_repeats_and_drain_active_attempts_through_hoo
     assert_eq!(started.elapsed(), Duration::from_secs(4));
 }
 
+#[tokio::test(start_paused = true)]
+async fn interrupt_signals_stop_the_repeats_of_runs_in_progress_and_not_of_later_runs() {
+    use std::time::Duration;
+
+    let store = laravel::cache::MemoryStore::default();
+    let started = tokio::time::Instant::now();
+    let scheduler = coordinated(store.clone())
+        .with_schedule(move |schedule, _| {
+            schedule
+                .call(move |records: Inject<Records>| async move {
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                    records.push(format!("first:{}", started.elapsed().as_secs()));
+                })
+                .blocking();
+            schedule
+                .call(move |records: Inject<Records>| async move {
+                    records.push(format!("tick:{}", started.elapsed().as_secs()));
+                })
+                .every_second();
+            schedule.call(move |records: Inject<Records>| async move {
+                tokio::time::sleep(Duration::from_secs(3)).await;
+                records.push(format!("slow:{}", started.elapsed().as_secs()));
+            });
+        })
+        .create();
+    let deploy = coordinated(store).create();
+
+    at(&scheduler, "2026-10-05T12:00:10Z");
+    let (run, interrupt) = tokio::join!(scheduler.command("schedule:run"), async {
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        deploy.command("schedule:interrupt").await
+    });
+    interrupt
+        .assert_successful()
+        .assert_error_output_contains("Interrupt signal sent.");
+    run.assert_successful();
+    assert_eq!(records(&scheduler).await, ["first:2", "tick:2", "slow:5"]);
+    assert_eq!(started.elapsed(), Duration::from_secs(5));
+
+    scheduler.resolve::<Records>().await.clear();
+    at(&scheduler, "2026-10-05T12:00:56Z");
+    scheduler.command("schedule:run").await.assert_successful();
+    assert_eq!(records(&scheduler).await, ["first:7", "tick:7", "tick:8", "slow:10"]);
+}
+
 #[tokio::test]
 async fn task_failures_remove_terminal_escapes_from_the_error() {
     let app = configure()
@@ -1818,7 +1874,7 @@ fn invalid_cron_definitions_fail_startup_with_the_task_name(#[case] expression: 
 
 #[test]
 fn invalid_times_and_process_options_fail_at_startup() {
-    let schedules: [fn(&mut laravel::schedule::Schedule); 8] = [
+    let schedules: [fn(&mut laravel::schedule::Schedule); 9] = [
         |schedule| {
             schedule.call(|| async {}).daily_at("25:00");
         },
@@ -1845,6 +1901,9 @@ fn invalid_times_and_process_options_fail_at_startup() {
         },
         |schedule| {
             schedule.command("schedule:clear-cache");
+        },
+        |schedule| {
+            schedule.command("schedule:interrupt");
         },
     ];
     for schedule in schedules {
@@ -1926,4 +1985,94 @@ async fn command_lines_split_into_the_command_and_its_arguments() {
     app.command("schedule:list")
         .await
         .assert_output_contains("greet 'Taylor Otwell' --no-interaction");
+}
+
+#[derive(laravel::queue::Queueable)]
+struct ScheduledDigest {
+    edition: String,
+}
+
+#[laravel::queue::job]
+impl ScheduledDigest {
+    async fn handle(self, records: Inject<Records>) {
+        records.push(format!("digest:{}", self.edition));
+    }
+}
+
+#[tokio::test]
+async fn scheduled_jobs_dispatch_with_queue_and_connection_overrides() {
+    let app = configure()
+        .with_config(|config, _| {
+            config
+                .queue
+                .add_connection("secondary", laravel::config::queue::ConnectionConfig::Sync);
+        })
+        .with_schedule(|schedule, _| {
+            schedule
+                .job(ScheduledDigest {
+                    edition: "morning".to_owned(),
+                })
+                .on_connection("secondary")
+                .on_queue("emails")
+                .weekly_on(Weekday::Monday, "08:00")
+                .on_one_runner();
+        })
+        .create();
+
+    at(&app, "2026-10-05T08:00:00Z");
+
+    let queue = app.scope(async || laravel::queue::fake()).await;
+    app.command("schedule:run").await.assert_successful();
+
+    queue.assert_pushed_where::<ScheduledDigest>(|job| {
+        job.edition == "morning" && job.connection() == "secondary" && job.queue() == "emails"
+    });
+    // Running again dispatches a fresh copy without needing `Clone` on the job...
+    at(&app, "2026-10-12T08:00:00Z");
+    app.command("schedule:run").await.assert_successful();
+    queue.assert_pushed_times::<ScheduledDigest>(2);
+}
+
+#[test]
+fn misplaced_job_options_stop_startup() {
+    let bad_queue = configure()
+        .with_schedule(|schedule, _| {
+            schedule.call(|| async {}).on_queue("emails").daily();
+        })
+        .try_create()
+        .unwrap_err()
+        .to_string();
+    assert!(bad_queue.contains("only supported for scheduled jobs"), "{bad_queue}");
+}
+
+#[test]
+fn running_a_large_scheduled_task_keeps_the_scheduler_off_the_stack() {
+    // A test thread's stack is 2 MiB, unless `RUST_MIN_STACK` raises it...
+    std::thread::Builder::new()
+        .stack_size(2 * 1024 * 1024)
+        .spawn(|| {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(async {
+                    let app = configure()
+                        .with_schedule(|schedule, _| {
+                            schedule
+                                .call(|| async {
+                                    let rows = std::hint::black_box([0_u8; 256 * 1024]);
+                                    tokio::task::yield_now().await;
+                                    assert_eq!(rows.len(), 256 * 1024);
+                                })
+                                .every_minute()
+                                .name("large");
+                        })
+                        .create();
+
+                    app.command("schedule:run").await.assert_successful();
+                });
+        })
+        .unwrap()
+        .join()
+        .expect("running a scheduled task shouldn't overflow the stack");
 }

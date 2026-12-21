@@ -208,7 +208,7 @@
 {"rule":"multiple_of","args":[-0.5],"nullable":false,"input":{"amount":"12.50"},"errors":{}},
 {"rule":"multiple_of","args":[-0.5],"nullable":false,"input":{"amount":"1e-3"},"errors":{"amount":["The Amount field must be a multiple of -0.5."]}},
 {"rule":"multiple_of","args":[-0.5],"nullable":false,"input":{"amount":"9007199254740993.00"},"errors":{}},
-{"rule":"multiple_of","args":[1],"nullable":false,"input":{"amount":"1e999"},"errors":{},"expected_errors":{"amount":["The Amount field must be a multiple of 1."]}},
+{"rule":"multiple_of","args":[1],"nullable":false,"input":{"amount":"1e999"},"errors":{}},
 {"rule":"decimal","args":[0],"nullable":false,"input":{"amount":0.0},"errors":{},"expected_errors":{"amount":["The Amount field must have 0 decimal places."]}},
 {"rule":"decimal","args":[0],"nullable":false,"input":{"amount":-0.0},"errors":{},"expected_errors":{"amount":["The Amount field must have 0 decimal places."]}},
 {"rule":"decimal","args":[0],"nullable":false,"input":{"amount":1.0},"errors":{},"expected_errors":{"amount":["The Amount field must have 0 decimal places."]}},

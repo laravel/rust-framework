@@ -73,6 +73,7 @@ pub(super) const BUILTINS: &[Builtin] = {
         rule("distinct", Bare),
         rule("confirmed", Bare),
         rule("current_password", Bare),
+        rule("password", PasswordOptions),
         rule("unique", UniqueLookup),
         rule("exists", Lookup),
         implicit("required_if", Conditional),
@@ -133,8 +134,8 @@ pub(super) const BUILTINS: &[Builtin] = {
         rule("ends_with", Choices),
         rule("doesnt_start_with", Choices),
         rule("doesnt_end_with", Choices),
-        rule("one_of", Choices),
-        rule("not_one_of", Choices),
+        rule("one_of", ChoiceList),
+        rule("not_one_of", ChoiceList),
         rule("digits_between", Range),
         rule("file", Bare),
         rule("image", Bare),
@@ -157,6 +158,7 @@ pub(super) enum Arguments {
     Reference,
     References,
     Choices,
+    ChoiceList,
     Values,
     Schemes,
     Number,
@@ -164,25 +166,29 @@ pub(super) enum Arguments {
     Places,
     Lookup,
     UniqueLookup,
+    PasswordOptions,
 }
 
 impl Arguments {
     fn usage(self, name: &str) -> String {
         match self {
             Self::Bare => format!("`{name}` takes no arguments"),
-            Self::Uuid => format!("expected `{name}` or `{name} = 7`"),
-            Self::Pattern => format!("expected `{name} = r\"...\"`"),
+            Self::Uuid => format!("expected `{name}` or `{name}(7)`"),
+            Self::Pattern => format!("expected `{name}(r\"...\")`"),
             Self::DateFormats => format!("expected `{name}(\"%Y-%m-%d\", ...)`"),
-            Self::Count | Self::Number => format!("expected `{name} = 10`"),
+            Self::Count | Self::Number => format!("expected `{name}(10)`"),
             Self::Range => format!("expected `{name}(2, 4)`"),
-            Self::Conditional => format!("expected `{name}(\"other_field\", value)`"),
-            Self::Reference => format!("expected `{name}(\"other_field\")`"),
-            Self::References => format!("expected `{name}(\"other_field\", ...)`"),
+            Self::Conditional => format!("expected `{name}(other_field, value)`"),
+            Self::Reference => format!("expected `{name}(other_field)`"),
+            Self::References => format!("expected `{name}(other_field, ...)`"),
             Self::Choices => format!("expected `{name}(\"value\", ...)`"),
-            Self::Values => format!("expected `{name}(value, ...)`"),
+            Self::ChoiceList | Self::Values => format!("expected `{name}([value, ...])`"),
             Self::Schemes => format!("expected `{name}` or `{name}(\"https\", ...)`"),
             Self::Bounds => format!("expected `{name}(1, 10)`"),
             Self::Places => format!("expected `{name}(2)` or `{name}(2, 4)`"),
+            Self::PasswordOptions => {
+                format!("expected `{name}` or `{name}(min = 8, max = 64, letters, mixed_case, numbers, symbols)`")
+            }
             Self::Lookup => format!(
                 "expected `{name}(Model::column)`, `{name}(\"table\")`, or `{name}(\"table\", \"column\")`, and optionally `filter = col(\"active\").eq(true)`"
             ),
@@ -205,20 +211,28 @@ impl Arguments {
             .cursor()
             .group(proc_macro2::Delimiter::Parenthesis)
             .map_or_else(|| input.span(), |(_, group, _)| group.join());
-        Ok(match (self, Shape::parse(input)?) {
+        let tokens = match (self, Shape::parse(input)?) {
             (Self::Bare, Shape::Bare) => quote!(#rule::#ident()),
             (Self::Bare, _) => return Err(usage(span)),
             (Self::Uuid, Shape::Bare) => quote!(#rule::uuid(::core::option::Option::None)),
-            (Self::Uuid, Shape::Assigned) => {
-                let version: LitInt = input.parse().map_err(fix)?;
+            (Self::Uuid, Shape::Listed(content)) => {
+                let version: LitInt = content.parse().map_err(fix)?;
+                content.parse::<Option<Token![,]>>()?;
+                if !content.is_empty() {
+                    return Err(usage(span));
+                }
                 let version: u8 = version.base10_parse().map_err(fix)?;
                 if version > 8 {
                     return Err(syn::Error::new(ident.span(), "expected UUID version 0 through 8"));
                 }
                 quote!(#rule::uuid(#version))
             }
-            (Self::Pattern, Shape::Assigned) => {
-                let pattern: LitStr = input.parse().map_err(fix)?;
+            (Self::Pattern, Shape::Listed(content)) => {
+                let pattern: LitStr = content.parse().map_err(fix)?;
+                content.parse::<Option<Token![,]>>()?;
+                if !content.is_empty() {
+                    return Err(usage(span));
+                }
                 regex::Regex::new(&pattern.value())
                     .map_err(|error| syn::Error::new_spanned(&pattern, error.to_string()))?;
                 quote!({
@@ -229,13 +243,21 @@ impl Arguments {
                     RULE.clone()
                 })
             }
-            (Self::Count, Shape::Assigned) => {
-                let count: LitInt = input.parse().map_err(fix)?;
+            (Self::Count, Shape::Listed(content)) => {
+                let count: LitInt = content.parse().map_err(fix)?;
+                content.parse::<Option<Token![,]>>()?;
+                if !content.is_empty() {
+                    return Err(usage(span));
+                }
                 let count: usize = count.base10_parse().map_err(fix)?;
                 quote!(#rule::#ident(#count))
             }
-            (Self::Number, Shape::Assigned) => {
-                let value = numeric_literal(input)?;
+            (Self::Number, Shape::Listed(content)) => {
+                let value = numeric_literal(&content)?;
+                content.parse::<Option<Token![,]>>()?;
+                if !content.is_empty() {
+                    return Err(usage(span));
+                }
                 quote!(#rule::#ident(#value))
             }
             (Self::Schemes, Shape::Bare) => quote!(#rule::url(["http", "https"])),
@@ -262,20 +284,33 @@ impl Arguments {
                 })
             }
             (Self::Reference, Shape::Listed(content)) => {
-                let [other] = strings(&content).map_err(fix)?.try_into().map_err(|_| usage(span))?;
-                let other = reference(&other, target.fields)?;
-                quote!(#rule::#ident(#other))
-            }
-            (Self::References, Shape::Listed(content)) => {
-                let others = strings(&content).map_err(fix)?;
-                if others.is_empty() {
+                if content.is_empty() {
                     return Err(usage(span));
                 }
-                let others = others
+                let other = parse_field_ref(&content, &usage)?;
+                content.parse::<Option<Token![,]>>()?;
+                if !content.is_empty() {
+                    return Err(usage(span));
+                }
+                let resolved = reference(&other, target.fields)?;
+                quote!(#rule::#ident(#resolved))
+            }
+            (Self::References, Shape::Listed(content)) => {
+                let mut others = Vec::new();
+                while !content.is_empty() {
+                    others.push(parse_field_ref(&content, &usage)?);
+                    if content.parse::<Option<Token![,]>>()?.is_none() {
+                        break;
+                    }
+                }
+                if others.is_empty() || !content.is_empty() {
+                    return Err(usage(span));
+                }
+                let resolved = others
                     .iter()
                     .map(|other| reference(other, target.fields))
                     .collect::<syn::Result<Vec<_>>>()?;
-                quote!(#rule::#ident([#(#others),*]))
+                quote!(#rule::#ident([#(#resolved),*]))
             }
             (Self::Choices, Shape::Listed(content)) => {
                 let choices = strings(&content).map_err(fix)?;
@@ -286,23 +321,31 @@ impl Arguments {
             }
             (Self::Conditional, Shape::Listed(content)) => {
                 let whole = |_| usage(span);
-                let other: LitStr = content.parse().map_err(whole)?;
+                if content.is_empty() {
+                    return Err(usage(span));
+                }
+                let other = parse_field_ref(&content, &usage)?;
                 content.parse::<Token![,]>().map_err(whole)?;
                 let value: Expr = content.parse().map_err(whole)?;
                 content.parse::<Option<Token![,]>>()?;
                 if !content.is_empty() {
                     return Err(usage(span));
                 }
-                let other = reference(&other, target.fields)?;
-                quote!(#rule::#ident(#other, #value))
+                let resolved = reference(&other, target.fields)?;
+                quote!(#rule::#ident(#resolved, #value))
             }
-            (Self::Values, Shape::Listed(content)) => {
-                let values = content.parse_terminated(Expr::parse, Token![,]).map_err(fix)?;
-                if values.is_empty() {
+            (Self::ChoiceList | Self::Values, Shape::Listed(content)) => {
+                let values: syn::ExprArray = content.parse().map_err(fix)?;
+                content.parse::<Option<Token![,]>>()?;
+                if values.elems.is_empty() || !content.is_empty() {
                     return Err(usage(span));
                 }
-                let values = values.iter();
-                quote!(#rule::#ident([#(::laravel::validation::__private::value(#values)),*]))
+                if matches!(self, Self::ChoiceList) {
+                    quote!(#rule::#ident(#values))
+                } else {
+                    let values = values.elems.iter();
+                    quote!(#rule::#ident([#(::laravel::validation::__private::value(#values)),*]))
+                }
             }
             (Self::Lookup | Self::UniqueLookup, Shape::Listed(content)) => {
                 let (table, typed) = if content.peek(LitStr) {
@@ -340,8 +383,8 @@ impl Arguments {
                     return Err(usage(span));
                 }
                 let ty = target.ty;
-                // The constructors record their caller, so spanning them with the rule's name points
-                // database errors at the field's attribute rather than the derive.
+                // The constructors record their caller, so spanning them with the rule's name points...
+                // database errors at the field's attribute rather than the derive...
                 let at = ident.span();
                 let lookup = match (table, typed) {
                     (Some(table), _) => {
@@ -371,6 +414,42 @@ impl Arguments {
                 };
                 quote!(#rule::from(#lookup #ignore #filter))
             }
+            (Self::PasswordOptions, Shape::Bare) => quote!(#rule::password()),
+            (Self::PasswordOptions, Shape::Listed(content)) => {
+                let mut min = None;
+                let mut calls = Vec::new();
+                let mut seen = Vec::new();
+                while !content.is_empty() {
+                    let option: syn::Ident = content.parse().map_err(fix)?;
+                    let name = option.to_string();
+                    if seen.contains(&name) {
+                        return Err(syn::Error::new(option.span(), format!("`{name}` is set twice")));
+                    }
+                    match name.as_str() {
+                        "min" | "max" => {
+                            content.parse::<Token![=]>().map_err(fix)?;
+                            let count: LitInt = content.parse().map_err(fix)?;
+                            let count: usize = count.base10_parse().map_err(fix)?;
+                            if name == "min" {
+                                min = Some(count);
+                            } else {
+                                calls.push(quote!(.max(#count)));
+                            }
+                        }
+                        "letters" | "mixed_case" | "numbers" | "symbols" => calls.push(quote!(.#option())),
+                        _ => return Err(usage(option.span())),
+                    }
+                    seen.push(name);
+                    if content.parse::<Option<Token![,]>>()?.is_none() {
+                        break;
+                    }
+                }
+                if !content.is_empty() || seen.is_empty() {
+                    return Err(usage(span));
+                }
+                let min = min.unwrap_or(8);
+                quote!(#rule::from(::laravel::validation::PasswordRule::min(#min) #(#calls)*))
+            }
             (Self::Bounds, Shape::Listed(content)) => {
                 let bounds: Vec<Expr> = content
                     .parse_terminated(numeric_literal, Token![,])?
@@ -398,11 +477,12 @@ impl Arguments {
                 _ => return Err(usage(span)),
             },
             _ => return Err(usage(ident.span())),
-        })
+        };
+        Ok(tokens)
     }
 }
 
-/// How a rule's arguments are written: not at all, as `= value`, or as `(a, b)`.
+/// How a rule's arguments are written: not at all, as `(a, b)`, or (invalidly) as `= value`.
 enum Shape<'a> {
     Bare,
     Assigned,
@@ -501,6 +581,9 @@ impl VisitMut for RouteModels {
             _ => None,
         };
         let parameter = match call.args.iter().collect::<Vec<_>>()[..] {
+            [] => model
+                .as_ref()
+                .map(|ty| quote!(<#ty as ::laravel::routing::RouteModel>::PARAMETER)),
             [
                 Expr::Lit(syn::ExprLit {
                     lit: syn::Lit::Str(parameter),
@@ -543,20 +626,25 @@ fn parse_ignore(input: ParseStream<'_>, typed: Option<&syn::ExprPath>) -> syn::R
         syn::parenthesized!(content in input);
         arguments = strings(&content)?;
     }
-    let (ignore, column) = match (source.to_string().as_str(), &model, arguments.as_slice()) {
-        ("user", None, []) => (quote!(.ignore_user()), None),
-        ("user", None, [column]) => (quote!(.ignore_user()), Some(column)),
-        ("route", None, [parameter]) if typed.is_some() && !parameter.value().is_empty() => {
-            let typed = typed.expect("checked above");
-            (quote!(.__ignore_route_of(#typed, #parameter)), None)
-        }
-        ("route", None, _) => {
+    let (ignore, column) = match (source.to_string().as_str(), &model, typed, arguments.as_slice()) {
+        ("user", None, _, []) => (quote!(.ignore_user()), None),
+        ("user", None, _, [column]) => (quote!(.ignore_user()), Some(column)),
+        ("route", None, Some(typed), []) => (quote!(.__ignore_route_of(#typed, ::core::option::Option::None)), None),
+        ("route", None, Some(typed), [parameter]) if !parameter.value().is_empty() => (
+            quote!(.__ignore_route_of(#typed, ::core::option::Option::Some(#parameter))),
+            None,
+        ),
+        ("route", None, None, _) => {
             return Err(syn::Error::new(
                 source.span(),
                 "name the model that the route parameter binds, as in `route::<Team>(\"team\")`",
             ));
         }
-        ("route", Some(model), [parameter]) if !parameter.value().is_empty() => {
+        ("route", Some(model), _, []) => (
+            quote!(.ignore_route::<#model>(<#model as ::laravel::routing::RouteModel>::PARAMETER)),
+            None,
+        ),
+        ("route", Some(model), _, [parameter]) if !parameter.value().is_empty() => {
             (quote!(.ignore_route::<#model>(#parameter)), None)
         }
         _ => return Err(expected(source.span())),
@@ -660,34 +748,73 @@ fn check_date_format(format: &LitStr) -> syn::Result<()> {
     check().map_err(|error| syn::Error::new_spanned(format, error.to_string()))
 }
 
+/// A dot-separated path of Rust field identifiers, such as `country` or `shipping.country`.
+fn parse_field_ref(
+    input: ParseStream<'_>,
+    usage: &impl Fn(proc_macro2::Span) -> syn::Error,
+) -> syn::Result<Vec<syn::Ident>> {
+    if input.peek(LitStr) {
+        let literal: LitStr = input.parse()?;
+        return Err(syn::Error::new_spanned(
+            literal,
+            "name the field without quotes, as in `country` or `shipping.country`",
+        ));
+    }
+    let mut segments = vec![input.call(syn::Ident::parse_any).map_err(|error| usage(error.span()))?];
+    while input.peek(Token![.]) {
+        input.parse::<Token![.]>()?;
+        segments.push(input.call(syn::Ident::parse_any).map_err(|error| usage(error.span()))?);
+    }
+    Ok(segments)
+}
+
+/// The method identifier on the generated field navigator for a struct field name.
+pub(super) fn field_method_ident(ident: &syn::Ident) -> syn::Result<syn::Ident> {
+    let name = ident.to_string();
+    let raw = name.trim_start_matches("r#");
+    if matches!(raw, "self" | "Self" | "super" | "crate") {
+        return Err(syn::Error::new(
+            ident.span(),
+            format!("`{raw}` isn't a valid field name"),
+        ));
+    }
+    Ok(if syn::parse_str::<syn::Ident>(raw).is_ok() {
+        syn::Ident::new(raw, ident.span())
+    } else {
+        syn::Ident::new_raw(raw, ident.span())
+    })
+}
+
 /// A rule's reference to another field: a path of Rust field names, starting with a field of this
-/// struct. It becomes the field's input path when the rules are built, after any serde renames.
-fn reference(name: &LitStr, fields: &[String]) -> syn::Result<TokenStream> {
-    check_reference(name)?;
-    let path = name.value();
-    let first = path.split('.').next().unwrap_or_default();
+/// struct. Every segment is verified at compile time through the generated field navigators and
+/// resolves to the field's input path after any serde renames.
+fn reference(segments: &[syn::Ident], fields: &[String]) -> syn::Result<TokenStream> {
+    let first_ident = &segments[0];
+    let first = first_ident.to_string();
+    let first = first.trim_start_matches("r#");
     if !fields.iter().any(|field| field == first) {
         let help = closest(first, fields.iter().map(String::as_str))
             .map_or_else(String::new, |field| format!("; did you mean `{field}`?"));
-        return Err(syn::Error::new_spanned(
-            name,
+        return Err(syn::Error::new(
+            first_ident.span(),
             format!("`{first}` isn't a field of this struct; name the Rust field{help}"),
         ));
     }
+    let steps = segments
+        .iter()
+        .map(|segment| {
+            let method = field_method_ident(segment)?;
+            Ok(quote_spanned! {segment.span()=>
+                let __laravel_field = __laravel_field.next().#method(&mut __laravel_path);
+            })
+        })
+        .collect::<syn::Result<Vec<_>>>()?;
 
-    Ok(quote!(<Self as ::laravel::validation::Validate>::__input_path(#name)))
-}
-
-fn check_reference(name: &LitStr) -> syn::Result<()> {
-    let value = name.value();
-    if value
-        .split('.')
-        .any(|segment| segment.is_empty() || segment.contains('*'))
-    {
-        return Err(syn::Error::new_spanned(
-            name,
-            "use a concrete input path relative to the current object",
-        ));
-    }
-    Ok(())
+    Ok(quote!({
+        let mut __laravel_path = ::laravel::validation::__private::FieldPath::new();
+        let __laravel_field = ::laravel::validation::__private::FieldNav::<Self>::NEW;
+        #(#steps)*
+        let _ = __laravel_field;
+        __laravel_path.finish()
+    }))
 }

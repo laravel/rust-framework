@@ -2,7 +2,7 @@ use std::time::{Duration, SystemTime};
 
 use jiff::{SignedDuration, Span, Timestamp, ZonedDateTime};
 
-use crate::clock::system_now;
+use crate::clock::{system_now, system_timestamp};
 
 /// A point in time, given as a span from now or as the time itself, such as a queued job's delay
 /// or a temporary URL's expiration.
@@ -30,23 +30,26 @@ enum Kind {
     At(Timestamp),
 }
 
-impl Moment {
+/// What Laravel's own crates read from a [`Moment`].
+///
+/// The `laravel` crate doesn't export this trait, so applications can't call these methods.
+pub trait MomentInternals {
     /// How long from now until the moment, or zero once it has passed.
-    #[doc(hidden)]
-    pub fn remaining(self) -> Duration {
+    fn remaining(self) -> Duration;
+
+    /// The time of the moment, counting a span from now.
+    fn time(self) -> SystemTime;
+}
+
+impl MomentInternals for Moment {
+    fn remaining(self) -> Duration {
         match self.0 {
             Kind::After(duration) => duration,
-            Kind::At(time) => {
-                let now = Timestamp::try_from(system_now()).unwrap_or(Timestamp::UNIX_EPOCH);
-
-                Duration::try_from(time.duration_since(now)).unwrap_or(Duration::ZERO)
-            }
+            Kind::At(time) => Duration::try_from(time.duration_since(system_timestamp())).unwrap_or(Duration::ZERO),
         }
     }
 
-    /// The time of the moment, counting a span from now.
-    #[doc(hidden)]
-    pub fn time(self) -> SystemTime {
+    fn time(self) -> SystemTime {
         let system_time =
             |time: Timestamp| SystemTime::try_from(time).expect("a 64-bit SystemTime holds every timestamp");
 

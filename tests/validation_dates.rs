@@ -53,24 +53,23 @@ struct Booking {
     #[serde(alias = "arrival")]
     #[validate(required, date, label = "arrival date")]
     starts_on: Date,
-    #[validate(required, date, after_or_equal("starts_on"), label = "departure date")]
+    #[validate(required, date, after_or_equal(starts_on), label = "departure date")]
     ends_on: Date,
-    #[validate(before("starts_on"))]
+    #[validate(before(starts_on))]
     earlier: Option<Date>,
-    #[validate(after("ends_on"))]
+    #[validate(after(ends_on))]
     later: Option<Date>,
-    #[validate(before_or_equal("ends_on"))]
+    #[validate(before_or_equal(ends_on))]
     cutoff: Option<Date>,
     #[serde(default)]
-    #[validate(each(
-        date,
-        after_or_equal("starts_on"),
-        label = "visit date",
-        messages(
-            date = "Visit :position needs a calendar date.",
-            after_or_equal = "Visit :position must be on or after :date."
+    #[validate(
+        each(
+            bail,
+            date.message("Visit :position needs a calendar date."),
+            after_or_equal(starts_on).message("Visit :position must be on or after :date."),
         )
-    ))]
+        .label("visit date")
+    )]
     visits: Vec<Option<Date>>,
 }
 
@@ -96,10 +95,7 @@ struct Offer {
     #[serde(alias = "policy")]
     #[validate]
     limits: Limits,
-    #[validate(
-        before_or_equal("limits.deadline"),
-        messages(before_or_equal = "Meet :date (:other).")
-    )]
+    #[validate(before_or_equal(limits.deadline).message("Meet :date (:other)."))]
     ends_on: Date,
 }
 
@@ -108,7 +104,7 @@ struct Offer {
 struct DefaultDates {
     #[serde(default)]
     starts_on: Date,
-    #[validate(after_or_equal("starts_on"))]
+    #[validate(after_or_equal(starts_on))]
     ends_on: Date,
 }
 
@@ -188,15 +184,10 @@ async fn malformed_dates_use_date_messages_and_preserve_nullable_and_required_ch
             .await;
         response.assert_status(422);
         response.assert_nothing_reported();
-        let expected = if value == "2024-02-29T00:00:00Z" {
-            json!({"ends_on": [
-                "The departure date field must be a valid date.",
-                "The departure date field must be a date after or equal to arrival date."
-            ]})
-        } else {
+        assert_eq!(
+            response.json()["errors"],
             json!({"ends_on": ["The departure date field must be a valid date."]})
-        };
-        assert_eq!(response.json()["errors"], expected);
+        );
     }
     let response = app
         .post("/api/bookings")
@@ -318,10 +309,12 @@ async fn references_are_required_calendar_values_never_defaults_or_literal_dates
                 input["other"] = reference;
             }
             let rules = Rules::new()
-                .field("value", [comparison(rule, "other")])
+                .field(
+                    "value",
+                    [comparison(rule, "other").message("Compare with :date (:other).")],
+                )
                 .nullable("other")
-                .label("other", "other date")
-                .message("value", rule, "Compare with :date (:other).");
+                .label("other", "other date");
             assert_eq!(
                 errors(rules, input).await,
                 json!({"value": ["Compare with other date (other date)."]})
@@ -348,7 +341,6 @@ async fn references_are_required_calendar_values_never_defaults_or_literal_dates
 
 #[derive(Deserialize, Validate)]
 #[validate(anyone)]
-#[expect(dead_code, reason = "the test checks only the declared rules")]
 struct Trip {
     #[validate(required, date, today_or_after, label = "departure date")]
     departs_on: Date,

@@ -9,9 +9,9 @@ use serde_json::Value;
 
 use super::fake::Dispatched;
 use super::queueable::ModelRows;
-use super::{Batch, Queueable};
+use super::{Batch, MissingModels, Queueable};
 use crate::context::{Context, Internals};
-use crate::exceptions::panic;
+use crate::errors::panic;
 use crate::{Error, Result};
 
 /// A [`Queueable`] struct with `then`, `catch`, or `finally` methods that a batch or chain calls
@@ -23,13 +23,17 @@ use crate::{Error, Result};
 pub trait Callback: Queueable {
     /// The name that the batch or chain stores the callback under and finds it by.
     const NAME: &'static str;
+
+    /// Whether the callback reports a [`MissingModels`] error, rather than being skipped, when
+    /// the row of one of its models is gone.
+    const FAIL_WHEN_MISSING_MODELS: bool = false;
 }
 
 /// A callback with a `then` method, which a batch calls once every one of its jobs has
 /// succeeded.
 pub trait Then: Callback {
     #[doc(hidden)]
-    fn then(self, batch: &Batch) -> impl Future<Output = Result<()>> + Send;
+    fn __then(self, batch: &Batch) -> impl Future<Output = Result<()>> + Send;
 }
 
 /// A callback with a `catch` method.
@@ -38,7 +42,7 @@ pub trait Then: Callback {
 /// any of its jobs fails for good.
 pub trait Catch: Callback {
     #[doc(hidden)]
-    fn catch(self, batch: Option<&Batch>, error: &Error) -> impl Future<Output = Result<()>> + Send;
+    fn __catch(self, batch: Option<&Batch>, error: &Error) -> impl Future<Output = Result<()>> + Send;
 }
 
 /// A `catch` callback that doesn't take a `&Batch`, so a chain can call it too.
@@ -47,7 +51,7 @@ pub trait ChainCatch: Catch {}
 /// A callback with a `finally` method, which a batch calls once every one of its jobs has run.
 pub trait Finally: Callback {
     #[doc(hidden)]
-    fn finally(self, batch: &Batch) -> impl Future<Output = Result<()>> + Send;
+    fn __finally(self, batch: &Batch) -> impl Future<Output = Result<()>> + Send;
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -92,17 +96,14 @@ impl EncodedCallback {
     ///
     /// Fails when the callback isn't registered, fails to decode, returns an error, or panics.
     pub async fn run(&self, point: Point<'_>) -> Result<()> {
-        let called = match registry().get(self.callback.as_str()) {
-            Some(registration) => registration.call(self.data.clone(), point),
-            None => Err(crate::error::fail(format!(
+        let registration = registry().get(self.callback.as_str()).ok_or_else(|| {
+            crate::error::fail(format!(
                 "no callback named `{}` is registered: was it renamed, or removed, after it was dispatched?",
                 self.callback
-            ))),
-        };
-        match called {
-            Ok(future) => panic::catch(future).await,
-            Err(error) => Err(error),
-        }
+            ))
+        })?;
+
+        panic::catch(registration.call(self.data.clone(), point)?).await
     }
 }
 
@@ -113,7 +114,7 @@ pub enum Point<'a> {
     Finally(&'a Batch),
 }
 
-impl<'a> std::fmt::Debug for Point<'a> {
+impl std::fmt::Debug for Point<'_> {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.debug_struct("Point").finish_non_exhaustive()
     }
@@ -178,21 +179,51 @@ impl __CallbackRegistration {
 inventory::collect!(__CallbackRegistration);
 
 fn then<C: Then>(data: Value, batch: &Batch) -> BoxFuture<'_, Result<()>> {
-    Box::pin(async move { restore::<C>(data).await?.then(batch).await })
+    Box::pin(async move {
+        match restore_unless_missing::<C>(data).await? {
+            Some(callback) => callback.__then(batch).await,
+            None => Ok(()),
+        }
+    })
 }
 
 fn catch<'a, C: Catch>(data: Value, batch: Option<&'a Batch>, error: &'a Error) -> BoxFuture<'a, Result<()>> {
-    Box::pin(async move { restore::<C>(data).await?.catch(batch, error).await })
+    Box::pin(async move {
+        match restore_unless_missing::<C>(data).await? {
+            Some(callback) => callback.__catch(batch, error).await,
+            None => Ok(()),
+        }
+    })
 }
 
 fn finally<C: Finally>(data: Value, batch: &Batch) -> BoxFuture<'_, Result<()>> {
-    Box::pin(async move { restore::<C>(data).await?.finally(batch).await })
+    Box::pin(async move {
+        match restore_unless_missing::<C>(data).await? {
+            Some(callback) => callback.__finally(batch).await,
+            None => Ok(()),
+        }
+    })
 }
 
-pub(crate) async fn restore<C: Callback>(data: Value) -> Result<C> {
-    C::__restore(data)
+/// Restore the callback, or return `None` to skip it when one of its models' rows is gone and it
+/// doesn't ask to fail.
+async fn restore_unless_missing<C: Callback>(data: Value) -> Result<Option<C>> {
+    let restored = C::__restore(data)
         .await
-        .map_err(|error| super::queueable::restore_error("callback", C::NAME, error))
+        .map_err(|error| super::queueable::restore_error("callback", C::NAME, error));
+
+    match restored {
+        Ok(callback) => Ok(Some(callback)),
+        Err(error) if error.is::<MissingModels>() && !C::FAIL_WHEN_MISSING_MODELS => {
+            crate::foundation::telemetry::logging(
+                &error,
+                || tracing::info!(target: "laravel::queue", callback = C::NAME, %error, "Skipped a callback whose models are gone"),
+            );
+
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
 }
 
 fn registry() -> &'static HashMap<&'static str, &'static __CallbackRegistration> {

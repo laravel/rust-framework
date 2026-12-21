@@ -22,7 +22,7 @@ Redis support is enabled through the `redis` Cargo feature, which is off by defa
 
 ```toml
 [dependencies]
-laravel-rust = { version = "1", features = ["redis"] }
+laravel-rust = { version = "0.1", features = ["redis"] }
 ```
 
 Without the feature, the `laravel::redis` module is not compiled. Enabling it also allows the [cache](cache.md#the-redis-store), [sessions](session.md#redis-sessions), and [queues](queues.md#redis) to store their data in Redis.
@@ -128,16 +128,21 @@ let names = redis.mget(&["user:1:name", "user:2:name"]).await?;
 let token = redis.get_del("invite:42").await?;
 ```
 
-To expire a key automatically, call `set_ex(key, value, seconds)` or `expire(key, seconds)` with a whole number of seconds (such as `300`).
+To expire a key automatically, pass a duration such as `5.minutes()` to `set_ex` or `expire`:
+
+```rust
+redis::expire("name", 5.minutes()).await?;
+```
 
 Because Redis values are stored as strings, serialize structured Rust types yourself when storing them. For example, these handlers store and retrieve a user's preferences as JSON:
 
 ```rust
 use laravel::prelude::*;
 use laravel::redis;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
-#[derive(Serialize, Deserialize)]
+#[laravel::input]
+#[derive(Serialize)]
 pub struct Preferences {
     pub theme: String,
 }
@@ -317,6 +322,8 @@ let upload: Option<[String; 2]> = worker.blpop("uploads", 5.0).await?;
 ## Lost connections
 
 When Redis restarts or fails over, Laravel automatically opens a fresh connection on the next command. Read commands such as `GET` that were in flight when the connection dropped are retried once, while write commands return an error because the server may already have executed them.
+
+Some Redis servers and proxies close idle connections. If the server hasn't answered for over five seconds, Laravel sends a `PING` before the next command. If the connection is lost, Laravel opens a new one before sending the command.
 
 <a name="adding-connections-at-runtime"></a>
 ## Adding connections at runtime

@@ -22,7 +22,7 @@
 
 To help you understand what's happening inside your application when something goes wrong, Laravel provides structured logging out of the box. You may write log messages to standard error, daily log files, or both, formatted as plain text or JSON. Laravel automatically tags every log entry with the request, command, or job that produced it so you can trace a single operation through busy production logs.
 
-You write log messages using the [`tracing`](https://docs.rs/tracing) crate's macros. Because Laravel builds on `tracing`, every crate in your dependency tree that uses `tracing` (including packages and SQLx) writes to the same channels in the same format.
+You write log messages using the [`tracing`](https://docs.rs/tracing) crate's macros. Because Laravel builds on `tracing`, every crate in your dependency tree that uses `tracing` (including packages and database drivers) writes to the same channels in the same format.
 
 <a name="configuration"></a>
 ## Configuration
@@ -40,7 +40,7 @@ Laravel reads these environment variables when configuring logging:
 | --- | --- | --- |
 | `LOG_LEVEL`, or `RUST_LOG` | The [level](#log-levels) of messages to write | `info` |
 | `LOG_FORMAT` | The [format](#formats): `text` or `json` | `text` |
-| `LOG_CHANNEL` | The [channels](#channels) to write to, such as `stderr,daily` | `stderr` |
+| `LOG_CHANNEL` | The [channels](#channels) to write to (for example, `stderr,daily`) | `stderr` |
 | `LOG_DAILY_LEVEL`, `LOG_STDERR_LEVEL`, `LOG_STDOUT_LEVEL` | A [channel's own level](#channel-levels-and-formats) | `LOG_LEVEL` |
 | `LOG_DAILY_DAYS` | How many days of files the `daily` channel keeps, or `0` to keep all of them | `14` |
 
@@ -49,10 +49,10 @@ Laravel reads these environment variables when configuring logging:
 
 The log level controls which messages Laravel records: `trace`, `debug`, `info`, `warn`, or `error`. Laravel writes messages at the configured level and above, so `info` records `info`, `warn`, and `error` messages. To disable logging entirely, set the level to `off`.
 
-You may also set different levels per module using `tracing`'s filter syntax. For example, this filter enables `debug` logs for your application while keeping SQLx at `warn`:
+You may also set different levels per module using `tracing`'s filter syntax. For example, this filter enables `debug` logs for your application while keeping HTTP client logs at `warn`:
 
 ```ini
-LOG_LEVEL=info,app=debug,sqlx=warn
+LOG_LEVEL=info,app=debug,hyper=warn
 ```
 
 `RUST_LOG` accepts the same filter syntax. If both variables are set, `RUST_LOG` takes precedence, so a `RUST_LOG` exported in your shell overrides the `LOG_LEVEL` in `.env`.
@@ -66,23 +66,27 @@ The `text` format writes one human-readable line per message, making it easy to 
 LOG_FORMAT=json
 ```
 
-Each JSON log entry is written on a single line with the message and structured fields at the top level, while metadata from the active request, command, scheduled task, or job is nested under its own object (such as `request` or `job`) so log aggregators can query paths like `request.path` or `job.queue` (formatted across multiple lines below for readability):
+Each JSON log entry is written on a single line. It starts with the entry's `time` in UTC, its `level` (`trace`, `debug`, `info`, `warning`, or `error`), its `message`, and its `target`, the module that logged it. The request, command, scheduled task, tick, job, or workflow that wrote the entry follows as an object of its own (`request`, `job`, and so on) so log aggregators can query paths like `request.path`, `job.queue`, or `workflow.step`. The entry's own fields are under `fields`, and the [context values](#adding-context) you add are under `context`. This example is formatted across multiple lines for readability:
 
 ```json
 {
-    "timestamp": "2026-11-25T15:02:58.476885Z",
-    "level": "INFO",
-    "target": "app::orders",
+    "time": "2026-11-25T15:02:58.476885Z",
+    "level": "info",
     "message": "Order shipped",
-    "order.id": 42,
+    "target": "app::orders",
     "request": {
         "id": "4bf92f…",
         "method": "POST",
         "path": "/orders/42/ship",
         "route": "/orders/{order}/ship"
+    },
+    "fields": {
+        "order.id": 42
     }
 }
 ```
+
+A command, scheduled task, tick, job, or workflow names itself with `name`, for example `"job": {"name": "podcasts.process", "queue": "podcasts", …}` or `"workflow": {"name": "orders.fulfil", "run": "…", "step": "charge", "attempt": 1}`. On [Laravel Cloud](https://laravel.com/cloud), the `laravel-cloud-socket` channel sends these same lines to Cloud's Logs page, and a request's object also carries Cloud's request ID as `cloud_request_id`. When [OpenTelemetry tracing](tracing.md) is enabled, JSON lines also include `trace_id` and `span_id`.
 
 <a name="channels"></a>
 ### Channels
@@ -93,7 +97,7 @@ Channels control where Laravel writes your logs:
 | --- | --- |
 | `stderr` | Standard error, where process managers and containers collect logs. The default. |
 | `stdout` | Standard output. |
-| `daily` | A daily rotating file in `storage/logs`, such as `laravel.2026-10-04.log`. |
+| `daily` | A daily rotating file in `storage/logs` (for example, `laravel.2026-10-04.log`). |
 
 To write to more than one channel at once, separate the channel names with commas in `LOG_CHANNEL`.
 
@@ -149,7 +153,7 @@ Each message automatically includes the [context](#request-context) of the activ
 <a name="structured-fields"></a>
 ### Structured fields
 
-When a log message refers to a specific record such as a post or user, pass its IDs as structured fields rather than interpolating them into the message string. For example, this handler logs each post a user publishes:
+When a log message refers to a specific record, like a post or user, pass its IDs as structured fields rather than interpolating them into the message string. For example, this handler logs each post a user publishes:
 
 ```rust
 use laravel::model::update;
@@ -169,13 +173,13 @@ pub async fn publish(
 }
 ```
 
-In `text` format, the fields appear after the message. In `json` format, each field becomes a JSON key so your log aggregator can search for every event related to post `42`:
+In `text` format, the fields appear after the message. In `json` format, each field becomes a key of the entry's `fields` object so your log aggregator can search for every event related to post `42`:
 
 ```text
 INFO request{id=4bf92f… method=POST path=/posts/42/publish route=/posts/{post}/publish}: app::http::handlers::posts: Post published post.id=42 user.id=7
 ```
 
-Structured fields accept numbers, strings, and booleans directly. To log another type using its `Display` or `Debug` implementation, prefix the field with `%` (for `Display`) or `?` (for `Debug`). Without a prefix, types such as `Timestamp` won't compile:
+Structured fields accept numbers, strings, and booleans directly. To log another type using its `Display` or `Debug` implementation, prefix the field with `%` (for `Display`) or `?` (for `Debug`). Without a prefix, types like `Timestamp` won't compile:
 
 ```rust
 tracing::warn!(%user.email, ?user.email_verified_at, "The welcome email bounced");
@@ -190,7 +194,7 @@ Because your application handles many requests concurrently, log lines from diff
 INFO request{id=4bf92f3577b34da6a3ce929d0e0e4736 method=GET path=/users/1 route=/users/{user}}: app::users: Looking up the user
 ```
 
-When the request finishes, Laravel also writes a summary line recording its [status and duration](#framework-log-lines).
+When the request finishes, Laravel also writes a summary line recording its [status and duration](#framework-log-lines). For a [streamed response](responses.md#streamed-responses), download, or [event stream](responses.md#event-streams), Laravel writes that line after the last chunk is sent so the duration covers the entire response. If the client disconnects before the response finishes, Laravel logs the status as `499`.
 
 <a name="request-ids"></a>
 ### Request IDs
@@ -230,27 +234,33 @@ To store a context value without writing it to your logs, use [`add_hidden`](con
 <a name="errors-and-panics"></a>
 ## Errors and panics
 
-The [error handler](errors.md) logs every `5xx` server failure at the `error` level. The entry's message is the error's own message, and its fields record the error's type, source location, cause chain, and request context. When a handler panics, the log entry includes the file and line where the panic occurred:
+The [error handler](errors.md) logs every `5xx` server failure at the `error` level. The entry's message is the error's own message, and its fields record the error's type, source location, and request context, along with its chain of causes when it has any. When a handler panics, the log entry includes the file and line where the panic occurred:
 
 ```text
-ERROR request{id=… method=GET path=/reports}: laravel::exceptions: No such file or directory (os error 2) type="core::io::error::Error" location=src/http/handlers/reports.rs:42:31 causes=[]
-ERROR request{id=… method=GET path=/reports}: laravel::exceptions: panic at src/http/handlers/reports.rs:42:9: the disk is full type="laravel::exceptions::panic::Panic" causes=[]
+ERROR request{id=… method=GET path=/reports}: laravel::errors: No such file or directory (os error 2) type="core::io::error::Error" location=src/http/handlers/reports.rs:42:31
+ERROR request{id=… method=GET path=/reports}: laravel::errors: panic at src/http/handlers/reports.rs:42:9: the disk is full type="laravel::errors::panic::Panic" location=src/http/handlers/reports.rs:42:9
 ```
 
-The error handler only logs `5xx` failures. Client errors such as `404` or failed validation are expected outcomes and don't produce `error` log entries. To exclude a specific server error from your logs as well, [ignore its type](errors.md#ignoring-errors-by-type).
+In `json` format, the error's type, location, and causes are under the entry's `error` object instead of its `fields`:
+
+```json
+{"time": "2026-11-25T15:02:58.476885Z", "level": "error", "message": "the report couldn't be read", "target": "laravel::errors", "error": {"type": "core::io::error::Error", "location": "src/http/handlers/reports.rs:42:31", "causes": ["No such file or directory (os error 2)"]}, "request": {"id": "4bf92f…", "method": "GET", "path": "/reports", "route": "/reports"}}
+```
+
+The error handler only logs `5xx` failures. Client errors like `404` or failed validation are expected outcomes and don't produce `error` log entries. To exclude a specific server error from your logs as well, [ignore its type](errors.md#ignoring-errors-by-type).
 
 <a name="framework-log-lines"></a>
 ## Framework log lines
 
-Laravel logs its internal activity under `laravel::` targets. Most of these entries are emitted at the `debug` level, so they stay quiet under the default `info` level. To inspect them, raise a target's level in `LOG_LEVEL`. For example, this filter logs every database query and cache operation:
+Laravel logs its internal activity under `laravel::` targets. Most of these entries are emitted at the `debug` level, so they stay quiet under the default `info` level. To inspect them, raise a target's level in `LOG_LEVEL`. For example, this filter logs every cache and outgoing HTTP operation:
 
 ```ini
-LOG_LEVEL=info,laravel::cache=debug,sqlx::query=debug
+LOG_LEVEL=info,laravel::cache=debug,laravel::http::client=debug
 ```
 
 | Target | Level | What it logs |
 | --- | --- | --- |
-| `laravel::request` | `info` | Each completed request, including `status` and `duration_ms` |
+| `laravel::request` | `info` locally, `debug` otherwise | Each completed request, including `status` and `duration_ms` |
 | `laravel::console` | `debug` | Each completed [console command](console.md), including `exit_code` and `duration_ms` |
 | `laravel::queue` | `debug` | Each processed [job](queues.md), including `outcome` and `duration_ms` |
 | `laravel::workflow` | `warn` | Each failed [workflow](workflows.md) step attempt that will be retried, including `run`, `step`, and `error` |
@@ -259,7 +269,12 @@ LOG_LEVEL=info,laravel::cache=debug,sqlx::query=debug
 | `laravel::redis` | `debug` | Each [Redis](redis.md) command, without its arguments |
 | `laravel::mail` | `debug` | Each email sent by a [mailer](mail.md#tracing-and-logging) |
 | `laravel::view` | `debug` | Each rendered [view](views.md), including `duration_ms` |
-| `sqlx::query` | `debug` | Each [database](database.md) statement (statements slower than one second log at `warn`) |
+
+Request lines log at `info` only while `APP_ENV` is `local`, so you can watch requests in your terminal as you develop. In production, your hosting platform's access logs typically already record each request, so Laravel logs these lines at `debug` to avoid writing every request twice. If nothing in front of your application keeps access logs, you may turn the lines back on:
+
+```ini
+LOG_LEVEL=info,laravel::request=debug
+```
 
 <a name="sending-logs-elsewhere"></a>
 ## Sending logs elsewhere
@@ -271,26 +286,49 @@ A [service provider](packages.md#service-providers) may also register a layer vi
 <a name="sentry"></a>
 ### Sentry
 
-To send errors to [Sentry](https://sentry.io), add the `sentry` crate (with its `tracing` feature) and `tracing-subscriber` to your `Cargo.toml`. Then register Sentry's `tracing` layer for errors and initialize Sentry in a boot hook in `src/app.rs`:
+To send errors, traces, and logs to [Sentry](https://sentry.io), add the `sentry` crate (with its `tracing` feature) and `tracing-subscriber` to your `Cargo.toml`:
+
+```toml
+[dependencies]
+sentry = { version = "0.49", features = ["tracing"] }
+tracing-subscriber = "0.3"
+```
+
+Then register Sentry's `tracing` layers and initialize Sentry in a boot hook in `src/app.rs`:
 
 ```rust
 // src/app.rs
 use laravel::prelude::*;
+use sentry::integrations::tracing::{LogLayer, SpanLayer};
 use tracing_subscriber::Layer;
 use tracing_subscriber::filter::LevelFilter;
 
 Application::configure()
     .with_logging(|logging, _| {
-        logging.layer(
-            sentry::integrations::tracing::layer().with_filter(LevelFilter::ERROR),
-        );
+        logging
+            .layer(SpanLayer::new().with_filter(LevelFilter::DEBUG))
+            .layer(LogLayer::new().with_filter(LevelFilter::INFO));
     })
     .with_services(|app| {
-        app.singleton(|_| async { Ok(sentry::init(sentry::ClientOptions::new())) });
+        app.singleton(|_| async {
+            Ok(sentry::init(
+                sentry::ClientOptions::new()
+                    // Set the release to your crate's name and version, like `my-app@0.1.0`...
+                    .maybe_release(sentry::release_name!())
+                    .traces_sample_rate(1.0),
+            ))
+        });
     })
     .booted(|app| async move { app.resolve::<sentry::ClientInitGuard>().await.map(drop) })
 ```
 
+Each layer handles a different signal:
+
+- `SpanLayer` records each request, console command, and queued job as a trace (named by route, like `GET /users/{user}`), with database queries, cache operations, and outgoing HTTP requests as child spans. The `DEBUG` filter includes database, cache, and Redis spans.
+- `LogLayer` forwards log lines at `info` and above to Sentry's logs, linked to the active trace.
+
+A `traces_sample_rate` of `1.0` captures every trace; in production, lower it (for example, `0.1` for 10%) to control volume.
+
 Initialize Sentry in the boot hook rather than in `main`. Laravel loads `.env` into the process environment right before booting, so `sentry::init` picks up the `SENTRY_DSN` defined there. Storing the `ClientInitGuard` in the container ensures Sentry flushes any pending events when your application exits, which keeps errors from short-lived console commands from being dropped.
 
-Because the error handler logs every server failure at the `error` level, failures arrive in Sentry alongside errors you log yourself. Note that Sentry's tracing layer doesn't automatically include values you [added to the request context](#adding-context). To include those context values (or forward failures to a service without a tracing layer), register an exception [reporter](errors.md#reporting-errors) and read them with `context::all()`.
+Note that Sentry's layers don't automatically include values you [added to the request context](#adding-context). To include those context values (or forward failures to a service without a tracing layer), register an error [reporter](errors.md#reporting-errors) and read them with `context::all()`.

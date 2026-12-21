@@ -144,7 +144,7 @@ macro_rules! display_route_param {
 display_route_param!(
     str, String, u8, u16, u32, u64, u128, usize, i8, i16, i32, i64, i128, isize
 );
-display_route_param!(uuid::Uuid, ulid::Ulid);
+display_route_param!(uuid::Uuid, crate::str::Ulid);
 
 impl<T: RouteParam + ?Sized> RouteParam for &T {
     fn to_route_param(&self) -> String {
@@ -181,20 +181,14 @@ pub struct Params<'a> {
 
 impl std::fmt::Debug for Params<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let positional: Vec<_> = self.positional.iter().map(|value| value.to_route_param()).collect();
         let named: Vec<_> = self
             .named
             .iter()
             .map(|(name, value)| (name, value.to_route_param()))
             .collect();
         f.debug_struct("Params")
-            .field(
-                "positional",
-                &self
-                    .positional
-                    .iter()
-                    .map(|value| value.to_route_param())
-                    .collect::<Vec<_>>(),
-            )
+            .field("positional", &positional)
             .field("named", &named)
             .finish()
     }
@@ -222,6 +216,15 @@ pub trait RouteParams {
 impl RouteParams for () {
     fn into_params<'a>(self) -> Params<'a> {
         Params::default()
+    }
+}
+
+impl RouteParams for Params<'_> {
+    fn into_params<'a>(self) -> Params<'a>
+    where
+        Self: 'a,
+    {
+        self
     }
 }
 
@@ -308,6 +311,11 @@ fn named<'a, K: AsRef<str>, V: RouteParam + 'a>(pairs: impl IntoIterator<Item = 
     }
 }
 
+/// Percent-encode each segment of a wildcard parameter's value, keeping its slashes.
+pub(super) fn encode_path(path: &str) -> String {
+    path.split('/').map(encode_segment).collect::<Vec<_>>().join("/")
+}
+
 pub fn encode_segment(segment: &str) -> String {
     // Clients resolve `.` and `..` segments away, so they'd leave the route...
     match segment {
@@ -333,7 +341,7 @@ impl crate::http::Redirect {
     /// Redirect to the route a handler handles, with parameters as [`route`] takes them.
     ///
     /// When the URL can't be built, such as when the handler handles no route or a parameter is
-    /// missing, the response is that error instead. The exception handler reports and renders the
+    /// missing, the response is that error instead. The error handler reports and renders the
     /// error as it does an error returned with `?`.
     ///
     /// # Panics
@@ -345,5 +353,37 @@ impl crate::http::Redirect {
         H: RouteHandler<T>,
     {
         Self::to_built(route(handler, parameters))
+    }
+}
+
+#[doc(hidden)]
+pub mod __private {
+    use super::{Param, Params, RouteParam};
+
+    /// A parameter name from an identifier, without the `r#` of a raw one.
+    #[must_use]
+    pub fn name(identifier: &str) -> &str {
+        identifier.strip_prefix("r#").unwrap_or(identifier)
+    }
+
+    #[must_use]
+    pub fn positional<'a>(values: Vec<Param<'a>>) -> Params<'a> {
+        Params {
+            positional: values,
+            named: Vec::new(),
+        }
+    }
+
+    #[must_use]
+    pub fn named<'a>(pairs: Vec<(&str, Param<'a>)>) -> Params<'a> {
+        Params {
+            positional: Vec::new(),
+            named: pairs.into_iter().map(|(key, value)| (key.to_owned(), value)).collect(),
+        }
+    }
+
+    #[must_use]
+    pub fn box_param<'a, T: RouteParam + 'a>(value: T) -> Param<'a> {
+        Box::new(value)
     }
 }

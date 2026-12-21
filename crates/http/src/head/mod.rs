@@ -11,7 +11,7 @@ use std::sync::{Mutex, PoisonError};
 
 use indexmap::IndexMap;
 
-pub use self::config::HeadConfig;
+pub use self::config::{HeadConfig, HeadConfigInternals};
 use self::element::{Element, Key};
 pub use self::element::{
     Feed, Icon, ImagePreview, ImageType, Link, Media, Meta, OgAudio, OgImage, OgType, OgVideo, Preload, Robots,
@@ -20,10 +20,12 @@ pub use self::element::{
 use self::render::{Document, Page, Urls};
 pub(crate) use self::resolve::RequestHead;
 use self::schema::{Schema, SchemaEntry};
-pub use self::testing::AssertableHead;
+pub use self::testing::{AssertableHead, AssertableHeadInternals};
 use crate::context::{Context, Internals};
 use crate::error::Result;
 use crate::http::html::Html;
+
+pub use laravel_core::http::Paginated;
 
 /// Metadata for a page's `<head>`, for any layer: the defaults, a route group, a route, a
 /// handler, or an error page.
@@ -328,6 +330,29 @@ impl Head {
         self.link(Link::new("next", href))
     }
 
+    /// Sets pagination metadata from a paginator: a canonical URL preserving the paginator's query
+    /// parameter (such as `page` or `cursor`) along with `<link rel="prev">` and
+    /// `<link rel="next">` links when present.
+    ///
+    /// ```no_run
+    /// use laravel::head::{self, Head};
+    /// use laravel::pagination::Paginator;
+    ///
+    /// fn attach(products: &Paginator<String>) {
+    ///     head::merge(Head::new().paginated(products));
+    /// }
+    /// ```
+    pub fn paginated(self, paginator: &impl Paginated) -> Self {
+        let mut head = self.canonical_with_query([paginator.page_param()]);
+        if let Some(prev) = paginator.previous_page_url() {
+            head = head.prev_page(prev);
+        }
+        if let Some(next) = paginator.next_page_url() {
+            head = head.next_page(next);
+        }
+        head
+    }
+
     /// Links to the page in another language, keyed by its locale, such as
     /// `alternate("fr", "https://example.com/fr")`.
     pub fn alternate(self, locale: impl Into<String>, href: impl Into<String>) -> Self {
@@ -527,7 +552,7 @@ fn document(context: &Context) -> Result<Document> {
     };
     let config = context.config();
 
-    let resolved = resolve::resolve(context.part::<crate::head::HeadConfig>(), &config.app.name, head);
+    let resolved = resolve::resolve(context.part::<HeadConfig>(), &config.app.name, head);
     let (document, problems) = render::render(&resolved, &urls);
 
     for problem in problems {

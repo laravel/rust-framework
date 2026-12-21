@@ -4,11 +4,11 @@ use laravel::Application;
 use laravel::config::Env;
 use laravel::http::Json;
 use laravel::routing::Router;
+use laravel::str::Ulid;
 use laravel::testing::MakesHttpRequests;
 use laravel::validation::{Rule, Rules, Valid, Validate};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use ulid::Ulid;
 use uuid::Uuid;
 
 use crate::validation::errors;
@@ -46,7 +46,7 @@ async fn uuid_versions_and_patterns_match_classic_with_explicit_syntax_differenc
 #[validate(anyone)]
 struct Endpoint {
     #[serde(alias = "account")]
-    #[validate(required, uuid = 7, label = "account ID")]
+    #[validate(required, uuid(7), label = "account ID")]
     id: Uuid,
     #[validate(required, ulid)]
     request_id: Ulid,
@@ -58,7 +58,7 @@ struct Endpoint {
     #[validate(ipv6)]
     ipv6: Option<Ipv6Addr>,
     #[serde(default)]
-    #[validate(each(bail, required, uuid = 4, messages(uuid = "ID :position must be a v4 UUID.")))]
+    #[validate(each(bail, required, uuid(4).message("ID :position must be a v4 UUID.")))]
     ids: Vec<Option<Uuid>>,
 }
 
@@ -66,20 +66,18 @@ struct Endpoint {
 #[validate(anyone)]
 struct PatternInput {
     #[serde(alias = "product_code")]
-    #[validate(bail, required, regex = r"\A[A-Z]{3}-[0-9]{4}\z", label = "product code")]
+    #[validate(bail, required, regex(r"\A[A-Z]{3}-[0-9]{4}\z"), label = "product code")]
     code: String,
-    #[validate(
-        not_regex = r"(?i)admin|root",
-        messages(not_regex = "The :attribute contains a reserved word.")
-    )]
+    #[validate(not_regex(r"(?i)admin|root").message("The :attribute contains a reserved word."))]
     username: Option<String>,
     #[serde(default)]
-    #[validate(each(
-        required,
-        regex = r"\A\p{L}+\z",
-        label = "tag",
-        messages(regex = "The :attribute at position :position must contain letters.")
-    ))]
+    #[validate(
+        each(
+            required,
+            regex(r"\A\p{L}+\z").message("The :attribute at position :position must contain letters."),
+        )
+        .label("tag")
+    )]
     tags: Vec<Option<String>>,
 }
 
@@ -95,10 +93,10 @@ struct Batch {
 #[derive(Deserialize, Validate)]
 struct DecodedItem {
     #[serde(alias = "code")]
-    #[validate(label = "identifier", messages(invalid = "The :attribute could not be parsed."))]
-    id: std::net::SocketAddr,
-    #[validate(each(messages(invalid = "Identifier :position could not be parsed.")))]
-    ids: Vec<std::net::SocketAddr>,
+    #[validate(label = "identifier", invalid = "The :attribute could not be parsed.")]
+    id: std::net::IpAddr,
+    #[validate(each().invalid("Identifier :position could not be parsed."))]
+    ids: Vec<std::net::IpAddr>,
 }
 
 #[derive(Deserialize, Validate)]
@@ -135,14 +133,14 @@ async fn json_and_form_text_decode_into_identifier_and_ip_types() {
     let app = app();
     let response = app
         .post("/api/endpoints")
-        .json(json!({"id": V7.to_uppercase(), "request_id": ULID.to_lowercase(),
+        .json(json!({"id": V7.to_uppercase(), "request_id": ULID,
             "address": "2001:0DB8:0000:0000:0000:0000:0000:0001", "ipv4": "192.0.2.1",
             "ipv6": "::FFFF:192.0.2.1", "ids": [V4.to_uppercase()]}))
         .await;
     response.assert_ok();
     assert_eq!(
         response.json(),
-        json!({"id": V7, "request_id": ULID, "address": "2001:db8::1",
+        json!({"id": V7, "request_id": ULID.to_lowercase(), "address": "2001:db8::1",
         "ipv4": "192.0.2.1", "ipv6": "::ffff:192.0.2.1", "ids": [V4]})
     );
 
@@ -270,7 +268,7 @@ async fn serde_errors_after_string_decoding_keep_aliases_and_list_paths_without_
     let response = app()
         .post("/api/decoded")
         .json(json!({"entries": {"7": {
-            "code": "bad", "ids": {"9": "invalid", "11": "127.0.0.1:8000"}
+            "code": "bad", "ids": {"9": "invalid", "11": "127.0.0.1"}
         }}}))
         .await;
     response.assert_status(422);

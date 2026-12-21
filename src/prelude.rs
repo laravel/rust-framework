@@ -3,15 +3,21 @@
 //! ```
 //! use laravel::prelude::*;
 //!
+//! #[laravel::input]
+//! struct Profile {
+//!     name: Option<String>,
+//! }
+//!
 //! async fn show(request: Request) -> laravel::Result<Redirect> {
-//!     let name = request.string("name").or_abort(422)?;
+//!     let name = request.parse::<Profile>()?.name.or_abort(422)?;
 //!     # let _ = name;
 //!     Ok(Redirect::back())
 //! }
 //! ```
 //!
-//! Its traits add methods to existing types, such as `or_abort` on options,
-//! `snake` on strings, `is_past` on dates, and `with_cookie` on responses.
+//! Its traits add methods to existing types, such as `context` on results,
+//! `or_abort` on options, `snake` on strings, `is_past` on dates, and
+//! `with_cookie` on responses.
 //! Those methods work only while the trait is in scope. Import everything else
 //! from its module, such as `laravel::foundation::ServiceProvider`, so the module's
 //! name appears at the top of the file.
@@ -23,12 +29,13 @@
 //! Tests import [`laravel::testing::prelude`](crate::testing::prelude) instead, which
 //! adds the test clients' traits.
 
-pub use crate::OrAbort;
+#[cfg(feature = "ai")]
+pub use crate::ai::{AiEmbeddings as _, AiMedia as _, AiSlice as _, AiText as _, Choice as _, Classify as _};
 pub use crate::auth::{Authenticated, Authorizable};
 pub use crate::container::Inject;
-pub use crate::feature::HasFeatures;
+pub use crate::feature::{HasFeatures, OptionalFeatures as _};
 pub use crate::foundation::Application;
-pub use crate::http::{IntoResponse, Json, Redirect, Request, Response, StatusCode};
+pub use crate::http::{IntoResponse, Json, Query, Redirect, Request, Response, StatusCode, redirect};
 #[cfg(feature = "database")]
 pub use crate::model::{ModelList as _, MorphRelation as _, Relation as _};
 pub use crate::routing::{Params, Router};
@@ -39,3 +46,6 @@ pub use crate::time::{Dates, ToSpan};
 pub use crate::validation::DatabaseRules;
 pub use crate::validation::Valid;
 pub use crate::view::{data, view};
+pub use crate::{Enum, ErrorContext, Newtype, OrAbort};
+#[doc(inline)]
+pub use laravel_http::__route as route;

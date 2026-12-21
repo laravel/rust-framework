@@ -29,7 +29,7 @@ pub use laravel_http::broadcast;
 #[doc(hidden)]
 pub use laravel_http::cookie;
 #[doc(hidden)]
-pub use laravel_http::exceptions;
+pub use laravel_http::errors;
 #[doc(hidden)]
 pub use laravel_http::head;
 #[doc(hidden)]

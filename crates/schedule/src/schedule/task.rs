@@ -1,4 +1,3 @@
-use crate::console::ConsoleInternals as _;
 use std::ffi::OsString;
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -17,12 +16,11 @@ use super::expression::Expression;
 use super::{Action, Call, Filter, FilterResult, Hook, TaskInfo, TaskOutput, TaskResult, callback};
 use crate::Result;
 use crate::config::Config;
-use crate::console::Invoke;
-use crate::console::{Commands, CommandsInternals as _, Console};
+use crate::console::{Commands, CommandsInternals as _, Console, ConsoleInternals as _, Invoke};
 use crate::container::{Callback, CallbackResult, Requirement};
 use crate::context::{Context, Internals};
+use crate::errors::panic;
 use crate::event::{Event, Listener};
-use crate::exceptions::panic;
 
 /// One scheduled callback, application command, program, or shell command.
 ///
@@ -41,6 +39,8 @@ pub struct Task {
     pub(super) overlap_expiration: Option<Duration>,
     action: Action,
     arguments: Vec<OsString>,
+    queue: Option<String>,
+    connection: Option<String>,
     pub(super) environments: Vec<String>,
     windows: Vec<Window>,
     filters: Vec<Filter>,
@@ -82,6 +82,8 @@ impl fmt::Debug for Task {
             .field("name", &self.name)
             .field("fields", &self.fields)
             .field("arguments", &self.arguments)
+            .field("queue", &self.queue)
+            .field("connection", &self.connection)
             .field("environments", &self.environments)
             .field("blocking", &self.blocking)
             .field("on_one_runner", &self.on_one_runner)
@@ -104,6 +106,8 @@ impl Task {
             on_one_runner: false,
             overlap_expiration: None,
             arguments: Vec::new(),
+            queue: None,
+            connection: None,
             environments: Vec::new(),
             windows: Vec::new(),
             filters: Vec::new(),
@@ -123,6 +127,24 @@ impl Task {
         let name = name.into();
         self.description.clone_from(&name);
         self.name = Some(name);
+        self
+    }
+
+    /// Dispatch a scheduled [job](super::Schedule::job) onto this queue instead of the job's or
+    /// connection's default queue.
+    ///
+    /// Setting `on_queue` on a task that isn't a job stops the application from starting.
+    pub fn on_queue(&mut self, queue: impl Into<String>) -> &mut Self {
+        self.queue = Some(queue.into());
+        self
+    }
+
+    /// Dispatch a scheduled [job](super::Schedule::job) onto this queue connection instead of the
+    /// default connection.
+    ///
+    /// Setting `on_connection` on a task that isn't a job stops the application from starting.
+    pub fn on_connection(&mut self, connection: impl Into<String>) -> &mut Self {
+        self.connection = Some(connection.into());
         self
     }
 
@@ -414,11 +436,16 @@ impl Task {
         if self.overlap_expiration.is_some_and(|duration| duration.is_zero()) {
             return Err("the overlap lock duration must be longer than zero".to_owned());
         }
-        if matches!(self.action, Action::Call(_) | Action::Shell(_)) && !self.arguments.is_empty() {
+        if matches!(self.action, Action::Call(_) | Action::Job(_) | Action::Shell(_)) && !self.arguments.is_empty() {
             return Err("`args` is only supported for application commands and external programs".to_owned());
         }
-        if matches!(self.action, Action::Call(_)) && self.output.is_some() {
-            return Err("output files are only supported for processes; callbacks use application logging".to_owned());
+        if !matches!(self.action, Action::Job(_)) && (self.queue.is_some() || self.connection.is_some()) {
+            return Err("`on_queue` and `on_connection` are only supported for scheduled jobs".to_owned());
+        }
+        if matches!(self.action, Action::Call(_) | Action::Job(_)) && self.output.is_some() {
+            return Err(
+                "output files are only supported for processes; callbacks and jobs use application logging".to_owned(),
+            );
         }
         if let Action::Command(name) = &self.action {
             let definition = commands.definition();
@@ -427,7 +454,7 @@ impl Task {
                 .ok_or_else(|| format!("application command `{name}` isn't registered"))?;
             if matches!(
                 command.get_name(),
-                "schedule:run" | "schedule:work" | "schedule:list" | "schedule:clear-cache"
+                "schedule:run" | "schedule:work" | "schedule:list" | "schedule:clear-cache" | "schedule:interrupt"
             ) {
                 return Err("scheduler commands can't schedule themselves".to_owned());
             }
@@ -439,7 +466,7 @@ impl Task {
         TaskInfo {
             name: self.description.clone(),
             command: match &self.action {
-                Action::Call(_) => None,
+                Action::Call(_) | Action::Job(_) => None,
                 Action::Command(command) | Action::Shell(command) => Some(command.clone()),
                 Action::Exec(program) => Some(program.to_string_lossy().into_owned()),
             },
@@ -454,7 +481,7 @@ impl Task {
 
     pub(super) fn command_line(&self) -> Option<String> {
         let mut command = match &self.action {
-            Action::Call(_) => return None,
+            Action::Call(_) | Action::Job(_) => return None,
             Action::Command(command) => format!("app {command}"),
             Action::Exec(program) => program.to_string_lossy().into_owned(),
             Action::Shell(command) => return Some(command.clone()),
@@ -494,10 +521,7 @@ impl Task {
         let key = format!("{}:{}", self.mutex_name(), minute.as_second().div_euclid(60));
 
         // Keep the claim after completion so late invocations cannot win the same minute...
-        cache_store(store)?
-            .lock(&key, Duration::from_secs(3_600))
-            .acquire()
-            .await
+        cache_store(store)?.lock(&key, Duration::from_hours(1)).acquire().await
     }
 
     pub(super) fn overlap_lock(&self, store: Option<&str>) -> Result<Option<crate::cache::Lock>> {
@@ -517,6 +541,12 @@ impl Task {
         field(self.name.as_deref().unwrap_or_default().as_bytes());
         match &self.action {
             Action::Call(_) => field(b"callback"),
+            Action::Job(job) => {
+                field(b"job");
+                field(job.name.as_bytes());
+                field(self.connection.as_deref().unwrap_or_default().as_bytes());
+                field(self.queue.as_deref().unwrap_or_default().as_bytes());
+            }
             Action::Command(command) => {
                 field(b"command");
                 field(command.as_bytes());
@@ -577,11 +607,7 @@ impl Task {
             Ok(code) => {
                 result.exit_code = code;
                 if code != Some(0) {
-                    let message = code.map_or_else(
-                        || "the process exited with a signal".to_owned(),
-                        |code| format!("the process exited with status {code}"),
-                    );
-                    let error = crate::error::fail(message);
+                    let error = crate::Error::from(ProcessExited(code));
                     Context::expect("scheduled process failure").report_rendered(&error);
                     result.error = Some(error);
                 }
@@ -613,31 +639,11 @@ impl Task {
                 callback().await?;
                 return Ok(Some(0));
             }
-            Action::Command(name) if captured => {
-                let file = match &self.output {
-                    Some((path, mode)) => Some(output_file(&base_path.join(path), *mode).await?),
-                    None => None,
-                };
-                let mut captured = Console::captured();
-                let arguments = [OsString::from("--no-interaction"), OsString::from(name)]
-                    .into_iter()
-                    .chain(self.arguments.iter().cloned())
-                    .collect();
-                let code = (invoke.0)(arguments, &mut captured).await;
-                let (stdout, stderr) = captured.into_output();
-                if let Some(mut file) = file {
-                    use tokio::io::AsyncWriteExt;
-
-                    file.write_all(stdout.as_bytes()).await?;
-                    file.write_all(stderr.as_bytes()).await?;
-                    file.flush().await?;
-                } else if crate::config().app.laravel_cloud {
-                    // Laravel Cloud's Logs page shows what a task writes, as it does for Laravel Classic...
-                    let socket = crate::foundation::cloud::Socket::new(&crate::config().cloud.socket);
-                    let _ = socket.send(format!("{stdout}{stderr}").as_bytes());
-                }
-                return Ok(Some(i32::from(code)));
+            Action::Job(job) => {
+                (job.dispatch)(self.connection.as_deref(), self.queue.as_deref()).await?;
+                return Ok(Some(0));
             }
+            Action::Command(name) if captured => return self.run_command_in_process(name, invoke).await,
             Action::Command(name) => {
                 let mut command = Command::new(std::env::current_exe()?);
                 command.arg("--no-interaction").arg(name).args(&self.arguments);
@@ -651,7 +657,11 @@ impl Task {
             Action::Shell(script) => crate::process::shell(script),
         };
 
-        command.current_dir(base_path).stdin(Stdio::null()).kill_on_drop(true);
+        command
+            .current_dir(base_path)
+            .stdin(Stdio::null())
+            .envs(crate::foundation::telemetry::trace_env(&tracing::Span::current()))
+            .kill_on_drop(true);
         if let Some((path, mode)) = &self.output {
             let file = output_file(&base_path.join(path), *mode).await?.into_std().await;
             command.stderr(file.try_clone()?).stdout(file);
@@ -659,6 +669,9 @@ impl Task {
             command
                 .stderr(stream.try_clone()?.into_stdio()?)
                 .stdout(stream.into_stdio()?);
+        } else if matches!(self.action, Action::Command(_)) {
+            // The application's own command writes its log lines to stderr, so keep them in the scheduler's logs...
+            command.stdout(Stdio::null()).stderr(Stdio::inherit());
         } else {
             command.stdout(Stdio::null()).stderr(Stdio::null());
         }
@@ -667,6 +680,37 @@ impl Task {
             crate::Error::from(error).context(format!("failed to start `{}`", self.command_line().unwrap_or_default()))
         })?;
         Ok(status.code())
+    }
+
+    /// Run an application command in this process, as tests do, with its output captured.
+    async fn run_command_in_process(&self, name: &str, invoke: &Invoke) -> Result<Option<i32>> {
+        let file = match &self.output {
+            Some((path, mode)) => Some(output_file(&crate::config().app.base_path.join(path), *mode).await?),
+            None => None,
+        };
+        let mut console = Console::captured();
+        let arguments = [OsString::from("--no-interaction"), OsString::from(name)]
+            .into_iter()
+            .chain(self.arguments.iter().cloned())
+            .collect();
+        let code = (invoke.0)(arguments, &mut console).await;
+        let (stdout, stderr) = console.into_output();
+        if let Some(mut file) = file {
+            use tokio::io::AsyncWriteExt;
+
+            file.write_all(stdout.as_bytes()).await?;
+            file.write_all(stderr.as_bytes()).await?;
+            file.flush().await?;
+        } else {
+            let config = crate::config();
+            if config.app.laravel_cloud {
+                // Laravel Cloud's Logs page shows what a task writes...
+                let socket = crate::foundation::cloud::Socket::new(&config.cloud.socket);
+                let _ = socket.send(format!("{stdout}{stderr}").as_bytes());
+            }
+        }
+
+        Ok(Some(i32::from(code)))
     }
 }
 
@@ -702,7 +746,7 @@ impl Window {
     }
 }
 
-fn cache_store(store: Option<&str>) -> Result<crate::cache::Repository> {
+pub(super) fn cache_store(store: Option<&str>) -> Result<crate::cache::Repository> {
     match store {
         Some(store) => crate::cache::store(store),
         None => crate::cache::manager().default_store(),
@@ -730,4 +774,30 @@ async fn output_file(path: &Path, mode: OutputMode) -> Result<tokio::fs::File> {
         .open(path)
         .await
         .map_err(|error| crate::Error::from(error).context(format!("can't open the output file `{}`", path.display())))
+}
+
+/// A scheduled process that exited with a failing status, or with `None` when a signal killed it.
+#[derive(Debug)]
+struct ProcessExited(Option<i32>);
+
+impl fmt::Display for ProcessExited {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0 {
+            Some(code) => write!(f, "the process exited with status {code}"),
+            None => f.write_str("the process exited with a signal"),
+        }
+    }
+}
+
+impl std::error::Error for ProcessExited {}
+
+inventory::submit! {
+    crate::foundation::telemetry::Summarizer(|error| {
+        use crate::foundation::telemetry::Summary;
+
+        Some(match error.downcast_ref::<ProcessExited>()?.0 {
+            Some(code) => Summary::exit_code(i64::from(code)),
+            None => Summary::new("signal", "the process exited with a signal"),
+        })
+    })
 }

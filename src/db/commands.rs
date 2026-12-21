@@ -1,4 +1,3 @@
-use crate::console::ConsoleInternals as _;
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -7,19 +6,26 @@ use comfy_table::Cell;
 use regex::Regex;
 
 use super::Migrations;
-use super::migrations::Migrator;
 use super::migrations::database::drop_all;
+use super::migrations::schema_dump::{self, SchemaDumps, SchemaFile};
+use super::migrations::{MigrationsInternals as _, Migrator};
 use super::seed;
-use crate::Result;
+use crate::console::ConsoleInternals as _;
 use crate::console::theme::Tone;
 use crate::console::{Commands, Console, clap};
 use crate::container::Inject;
 use crate::db::DatabaseManager;
-use crate::db::seeders::Seeders;
+use crate::db::seeders::{Seeders, SeedersInternals as _};
 use crate::str::Str;
+use crate::{ErrorContext as _, Result};
 
 pub(crate) fn register(commands: &mut Commands) {
-    commands.add::<Make>().add::<Migrate>().add::<Fresh>().add::<Status>();
+    commands
+        .add::<Make>()
+        .add::<Migrate>()
+        .add::<Fresh>()
+        .add::<Status>()
+        .add::<Dump>();
 }
 
 /// Create a migration.
@@ -42,7 +48,7 @@ impl Make {
         let name = self.name.snake();
         if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
             return Err(crate::error::fail(format!(
-                "migration name `{}` can only have letters, digits and underscores",
+                "migration name `{}` can only have letters, digits, and underscores",
                 self.name
             )));
         }
@@ -65,7 +71,7 @@ impl Make {
                 .open(&file)?
                 .write_all(stub.contents().as_bytes())
         };
-        write().map_err(|error| anyhow::Error::new(error).context(format!("failed to write `{path}`")))?;
+        write().with_context(|| format!("failed to write `{path}`"))?;
         console.success(format!("Migration created at `{path}`."));
         Ok(())
     }
@@ -115,9 +121,9 @@ impl Stub {
         };
 
         format!(
-            "use laravel::db::AnyTransaction;
+            "use laravel::db::Transaction;
 
-pub async fn migrate({parameter}: &mut AnyTransaction<'_>) -> laravel::Result<()> {{
+pub async fn migrate({parameter}: &mut Transaction<'_>) -> laravel::Result<()> {{
 {body}
 }}
 "
@@ -129,14 +135,8 @@ pub async fn migrate({parameter}: &mut AnyTransaction<'_>) -> laravel::Result<()
 #[derive(clap::Parser)]
 #[command(name = "migrate")]
 struct Migrate {
-    /// The database connection to use.
-    #[arg(long, value_name = "CONNECTION")]
-    database: Option<String>,
-    /// Run without asking for confirmation in production.
-    #[arg(long)]
-    force: bool,
     #[command(flatten)]
-    seed: SeedAfter,
+    options: MigrateOptions,
 }
 
 #[crate::console::command]
@@ -145,26 +145,13 @@ impl Migrate {
         self,
         manager: Inject<DatabaseManager>,
         migrations: Inject<Migrations>,
+        dumps: Inject<SchemaDumps>,
         seeders: Inject<Seeders>,
         console: &mut Console,
     ) -> Result<u8> {
-        let seeder = self.seed.seeder(&seeders)?;
-        if !confirmed(self.force, console).await? {
-            return Ok(1);
-        }
-
-        let migrator = migrator(&manager, self.database.as_deref(), &migrations)?;
-        on_database(&manager, self.database, async {
-            if !create_missing_database(&manager, &migrator, self.force, console).await? {
-                return Ok(1);
-            }
-            migrate(&migrator, console).await?;
-            if let Some(seeder) = seeder {
-                seed::seed(seeder, console).await?;
-            }
-            Ok(0)
-        })
-        .await
+        self.options
+            .run(false, &manager, &migrations, &dumps, &seeders, console)
+            .await
     }
 }
 
@@ -172,14 +159,8 @@ impl Migrate {
 #[derive(clap::Parser)]
 #[command(name = "migrate:fresh")]
 struct Fresh {
-    /// The database connection to use.
-    #[arg(long, value_name = "CONNECTION")]
-    database: Option<String>,
-    /// Run without asking for confirmation in production.
-    #[arg(long)]
-    force: bool,
     #[command(flatten)]
-    seed: SeedAfter,
+    options: MigrateOptions,
 }
 
 #[crate::console::command]
@@ -188,28 +169,85 @@ impl Fresh {
         self,
         manager: Inject<DatabaseManager>,
         migrations: Inject<Migrations>,
+        dumps: Inject<SchemaDumps>,
         seeders: Inject<Seeders>,
         console: &mut Console,
     ) -> Result<u8> {
-        let seeder = self.seed.seeder(&seeders)?;
-        if !confirmed(self.force, console).await? {
+        self.options
+            .run(true, &manager, &migrations, &dumps, &seeders, console)
+            .await
+    }
+}
+
+/// The options `migrate` and `migrate:fresh` share.
+#[derive(clap::Args)]
+struct MigrateOptions {
+    /// The database connection to use.
+    #[arg(long, value_name = "CONNECTION")]
+    database: Option<String>,
+    /// Run without asking for confirmation in production.
+    #[arg(long)]
+    force: bool,
+    #[command(flatten)]
+    schema: SchemaOptions,
+    #[command(flatten)]
+    seed: SeedAfter,
+}
+
+impl MigrateOptions {
+    /// Migrate the connection, first dropping all its tables when `fresh`, then seed it if asked.
+    async fn run(
+        self,
+        fresh: bool,
+        manager: &DatabaseManager,
+        migrations: &Migrations,
+        dumps: &SchemaDumps,
+        seeders: &Seeders,
+        console: &mut Console,
+    ) -> Result<u8> {
+        let seeder = self.seed.seeder(seeders)?;
+        if !console.confirm_to_proceed(self.force).await? {
             return Ok(1);
         }
 
-        let migrator = migrator(&manager, self.database.as_deref(), &migrations)?;
-        on_database(&manager, self.database, async {
-            if !create_missing_database(&manager, &migrator, self.force, console).await? {
+        let migrator = migrator(manager, self.database.as_deref(), migrations)?;
+        on_database(manager, self.database, async {
+            if !create_missing_database(manager, &migrator, self.force, console).await? {
                 return Ok(1);
             }
-            console.step("Dropping all tables...");
-            drop_all(&migrator.connection).await?;
-            migrate(&migrator, console).await?;
+            if fresh {
+                console.step("Dropping all tables...");
+                drop_all(&migrator.connection).await?;
+            }
+            migrate(&migrator, &self.schema, dumps, console).await?;
             if let Some(seeder) = seeder {
-                seed::seed(seeder, console).await?;
+                return seed::seed(seeder, console).await;
             }
             Ok(0)
         })
         .await
+    }
+}
+
+/// The schema dump options of `migrate` and `migrate:fresh`.
+#[derive(clap::Args)]
+struct SchemaOptions {
+    /// Load this schema dump instead of the connection's.
+    #[arg(long, value_name = "PATH")]
+    schema_path: Option<String>,
+    /// Load the schema dump without running any migrations.
+    #[arg(long)]
+    schema_only: bool,
+}
+
+impl SchemaOptions {
+    /// The dump to load into a new database: `--schema-path` from disk, or the connection's.
+    fn dump(&self, dumps: &SchemaDumps, connection: &str) -> Result<Option<SchemaFile>> {
+        let base_path = &crate::config().app.base_path;
+        match &self.schema_path {
+            Some(path) => SchemaFile::read(&base_path.join(path)),
+            None => dumps.for_connection(connection, base_path),
+        }
     }
 }
 
@@ -249,9 +287,21 @@ impl Status {
         self,
         manager: Inject<DatabaseManager>,
         migrations: Inject<Migrations>,
+        dumps: Inject<SchemaDumps>,
         console: &mut Console,
     ) -> Result<()> {
         let migrator = migrator(&manager, self.database.as_deref(), &migrations)?;
+        #[cfg(any(feature = "database-postgres", feature = "database-mysql"))]
+        if let Some(missing) = migrator.missing_database().await? {
+            return Err(crate::error::fail(format!(
+                "database `{}` doesn't exist on connection `{}`; run `migrate` to create it",
+                missing.name,
+                migrator.connection.name()
+            )));
+        }
+        let squashing = dumps
+            .for_connection(migrator.connection.name(), &crate::config().app.base_path)?
+            .is_some();
         let ran = migrator.ran().await?;
         let latest = ran.iter().map(|ran| ran.name.as_str()).max();
 
@@ -260,30 +310,41 @@ impl Status {
             .into_keys()
             .map(|name| {
                 let status = if latest.is_some_and(|latest| latest > name) {
-                    "Pending, out of order"
+                    "pending, out of order"
                 } else {
-                    "Pending"
+                    "pending"
                 };
                 (name, (String::new(), status))
             })
             .collect();
+        // With a schema dump, a recorded migration without a file is one the dump squashed...
+        let mut squashed = 0;
         for ran in &ran {
             let status = match rows.contains_key(ran.name.as_str()) {
-                true => "Ran",
-                false => "Ran, not registered",
+                true => "ran",
+                false if squashing => {
+                    squashed += 1;
+                    continue;
+                }
+                false => "ran, not registered",
             };
             rows.insert(&ran.name, (ran.batch.to_string(), status));
         }
+        let squashed = match squashed {
+            0 => None,
+            1 => Some("1 migration is squashed into the schema dump.".to_owned()),
+            count => Some(format!("{count} migrations are squashed into the schema dump.")),
+        };
 
         if rows.is_empty() {
-            console.info("No migrations found.");
+            console.info(squashed.as_deref().unwrap_or("No migrations found."));
             return Ok(());
         }
         let colors = console.stdout_colors();
         console.listing(
             vec!["Migration", "Batch", "Status"],
             rows.into_iter().map(|(name, (batch, status))| {
-                let tone = if status == "Ran" { Tone::Success } else { Tone::Warning };
+                let tone = if status == "ran" { Tone::Success } else { Tone::Warning };
                 vec![
                     Cell::new(name),
                     Cell::new(batch),
@@ -291,8 +352,77 @@ impl Status {
                 ]
             }),
         );
+        if let Some(squashed) = squashed {
+            // A blank line sets the count apart from the listing, which is a deliberate exception...
+            // to keeping messages without blank lines around them...
+            console.blank_stderr_line();
+            console.info(squashed);
+        }
         Ok(())
     }
+}
+
+/// Dump the database schema to a file.
+#[derive(clap::Parser)]
+#[command(name = "schema:dump")]
+struct Dump {
+    /// The database connection to use.
+    #[arg(long, value_name = "CONNECTION")]
+    database: Option<String>,
+    /// The path where the schema dump file should be stored.
+    #[arg(long, value_name = "PATH")]
+    path: Option<String>,
+    /// Delete all existing migration files.
+    #[arg(long)]
+    prune: bool,
+    /// Dump the schema without the migration data.
+    #[arg(long)]
+    without_migration_data: bool,
+}
+
+#[crate::console::command]
+impl Dump {
+    async fn handle(self, manager: Inject<DatabaseManager>, console: &mut Console) -> Result<()> {
+        let connection = connection(&manager, self.database.as_deref())?;
+        let base_path = &crate::config().app.base_path;
+        let shown = match &self.path {
+            Some(path) => path.clone(),
+            None => format!("database/schema/{}-schema.sql", connection.name()),
+        };
+        schema_dump::dump(&connection, &base_path.join(&shown), !self.without_migration_data).await?;
+        console.success(format!("Database schema dumped to `{shown}`."));
+
+        if self.prune {
+            let pruned = prune(&base_path.join("database/migrations"))?;
+            console.success(format!("{} pruned.", count(pruned)));
+        }
+        Ok(())
+    }
+}
+
+/// Delete the migrations that `migrations!` compiles from the directory, its top-level `.rs`
+/// files, and keep the directory in Git with a `.gitkeep` file. Returns how many it deleted.
+fn prune(directory: &std::path::Path) -> Result<usize> {
+    let failed = || format!("failed to prune `{}`", directory.display());
+    let mut pruned = 0;
+    if directory.is_dir() {
+        for entry in fs::read_dir(directory).with_context(failed)? {
+            let path = entry.with_context(failed)?.path();
+            let hidden = path
+                .file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with('.'));
+            if path.is_file() && !hidden && path.extension().is_some_and(|extension| extension == "rs") {
+                fs::remove_file(&path).with_context(failed)?;
+                pruned += 1;
+            }
+        }
+    }
+    fs::create_dir_all(directory).with_context(failed)?;
+    let gitkeep = directory.join(".gitkeep");
+    if !gitkeep.exists() {
+        fs::write(gitkeep, "").with_context(failed)?;
+    }
+    Ok(pruned)
 }
 
 /// Offer to create the connection's database when it doesn't exist, as on a new machine. `--force`
@@ -311,13 +441,13 @@ async fn create_missing_database(
     if !force {
         if console.no_interaction {
             return Err(crate::error::fail(format!(
-                "database `{}` doesn't exist on the `{}` connection; use `--force` to create it",
+                "database `{}` doesn't exist on connection `{}`; use `--force` to create it",
                 missing.name,
                 migrator.connection.name()
             )));
         }
         console.warn(format!(
-            "The database `{}` doesn't exist on the `{}` connection.",
+            "Database `{}` doesn't exist on connection `{}`.",
             missing.name,
             migrator.connection.name()
         ));
@@ -340,7 +470,25 @@ async fn create_missing_database(_: &DatabaseManager, _: &Migrator<'_>, _: bool,
     Ok(true)
 }
 
-async fn migrate(migrator: &Migrator<'_>, console: &mut Console) -> Result<()> {
+/// Load the schema dump into a database no migration has run on, then run the pending migrations
+/// unless `--schema-only` says not to.
+async fn migrate(
+    migrator: &Migrator<'_>,
+    schema: &SchemaOptions,
+    dumps: &SchemaDumps,
+    console: &mut Console,
+) -> Result<()> {
+    if let Some(dump) = schema.dump(dumps, migrator.connection.name())?
+        && !migrator.has_run().await?
+    {
+        let path = dump.display_path(&crate::config().app.base_path);
+        console.step(format!("Loading schema dump `{path}`..."));
+        migrator.load_schema(&dump).await?;
+    }
+    if schema.schema_only {
+        return Ok(());
+    }
+
     let ran = migrator
         .migrate(|name| console.step(format!("Migrating `{name}`...")))
         .await?;
@@ -353,11 +501,16 @@ async fn migrate(migrator: &Migrator<'_>, console: &mut Console) -> Result<()> {
 }
 
 fn migrator<'m>(manager: &DatabaseManager, database: Option<&str>, migrations: &'m Migrations) -> Result<Migrator<'m>> {
-    let connection = match database {
-        Some(name) => manager.connection(name)?,
-        None => manager.default_connection()?,
-    };
+    let connection = connection(manager, database)?;
     Ok(Migrator { connection, migrations })
+}
+
+/// The `--database` connection, or the default one.
+fn connection(manager: &DatabaseManager, database: Option<&str>) -> Result<crate::db::Connection> {
+    match database {
+        Some(name) => manager.connection(name),
+        None => manager.default_connection(),
+    }
 }
 
 /// Make `--database` the default connection while migrations or seeders run, so a connection-free
@@ -371,22 +524,6 @@ pub(in crate::db) async fn on_database<F: Future>(
         Some(name) => manager.using_connection(name, future).await,
         None => future.await,
     }
-}
-
-pub(in crate::db) async fn confirmed(force: bool, console: &mut Console) -> Result<bool> {
-    if force || !crate::config().app.env.is_production() {
-        return Ok(true);
-    }
-
-    console.warn("The application is in production.");
-    let confirmed = console
-        .confirm("Are you sure you want to run this command?")
-        .default(false)
-        .await?;
-    if !confirmed {
-        console.info("Command cancelled.");
-    }
-    Ok(confirmed)
 }
 
 fn count(migrations: usize) -> String {

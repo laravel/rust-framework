@@ -97,6 +97,7 @@ pub async fn index() -> laravel::Result<Json<Paginator<Post>>> {
     let posts = Post::query()
         .filter(Post::published.eq(true))
         .order_by(Post::created_at.desc())
+        .order_by(Post::id.desc())
         .paginate(15)
         .await?;
 
@@ -104,21 +105,31 @@ pub async fn index() -> laravel::Result<Json<Paginator<Post>>> {
 }
 ```
 
-Paginated model queries eager-load any relationships passed to [`with`](model-relationships.md), like `get`. If you want to transform each model before returning the paginator, such as into a smaller response struct, call `map`:
+Paginated model queries eager-load any relationships passed to [`with`](model-relationships.md), like `get`. If you want to expose only selected fields, call `map` and return the resulting paginator as JSON. Using the same `Post` model and imports, the handler becomes:
 
 ```rust
+use serde::Serialize;
+
 #[derive(Serialize)]
 pub struct PostSummary {
     id: i64,
     title: String,
 }
 
-let posts = Post::query()
-    .order_by(Post::id.desc())
-    .paginate(15)
-    .await?
-    .map(|post| PostSummary { id: post.id, title: post.title });
+pub async fn index() -> laravel::Result<Json<Paginator<PostSummary>>> {
+    let posts = Post::query()
+        .filter(Post::published.eq(true))
+        .order_by(Post::created_at.desc())
+        .order_by(Post::id.desc())
+        .paginate(15)
+        .await?
+        .map(|post| PostSummary { id: post.id, title: post.title });
+
+    Ok(Json(posts))
+}
 ```
+
+Each item in `data` now contains only `id` and `title`. Pagination fields such as `current_page` and `total` stay alongside `data` at the top level, and the pagination links are preserved.
 
 <a name="cursor-pagination"></a>
 ### Cursor pagination
@@ -145,7 +156,7 @@ By contrast, `cursor_paginate` queries directly for rows after the previous page
 
 ```sql
 SELECT * FROM posts
-WHERE created_at < ? OR (created_at = ? AND id < ?)
+WHERE (created_at, id) < (?, ?)
 ORDER BY created_at DESC, id DESC
 LIMIT 16
 ```
@@ -199,32 +210,31 @@ By default, pagination URLs inherit the current request path and append only the
 let users = User::query().order_by(User::name).paginate(15).await?.with_query_string();
 ```
 
-To preserve only specific parameters, pass them to `appends`. It accepts key-value pairs such as `[("view", "grid")]` or a serializable struct such as your validated filters, omitting `None` fields. Marking the filter form [`lenient`](validation.md#lenient-input) ensures an invalid bookmark parameter such as `?sort=bogus` is ignored instead of redirecting away from the page:
+To preserve only specific parameters, pass them to `appends`. It accepts key-value pairs such as `[("view", "grid")]` or a serializable struct such as your query filters, omitting `None` fields. Using [`#[laravel::query]`](requests.md#query-string-input) ensures an invalid bookmark parameter such as `?sort=bogus` is ignored instead of failing the page:
 
 ```rust
-use laravel::inertia::{self, Response, props};
+use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
 use serde::Serialize;
 
-#[laravel::input]
+#[laravel::query]
 #[derive(Serialize)]
-#[validate(anyone, lenient)]
 pub struct Filters {
-    #[validate(max_length = 100)]
+    #[validate(max_length(100))]
     search: Option<String>,
-    #[validate(one_of("name", "newest"))]
+    #[validate(one_of(["name", "newest"]))]
     sort: Option<String>,
 }
 
-pub async fn index(Valid(filters): Valid<Filters>) -> laravel::Result<Response> {
+pub async fn index(Query(filters): Query<Filters>) -> laravel::Result<Page> {
     let users = User::query()
-        .filter(filters.search.as_ref().map(|term| User::name.like(format!("%{term}%"))))
+        .filter(User::name.contains_if_some(&filters.search))
         .order_by(User::name)
         .paginate(15)
         .await?
         .appends(&filters);
 
-    inertia::render("Users/Index", props! { users })
+    Ok(inertia::render("Users/Index", props! { users }))
 }
 ```
 
@@ -263,9 +273,8 @@ By default, paginators read the page number or cursor from the request's query s
 ```rust
 use laravel::pagination::Paginator;
 use laravel::prelude::*;
-use serde::Deserialize;
 
-#[derive(Deserialize)]
+#[laravel::input]
 pub struct Search {
     page: Option<u64>,
 }
@@ -367,7 +376,7 @@ For example, on page 10 of 20 with `on_each_side(1)`, the `links` array produces
 ]
 ```
 
-`SimplePaginator` omits `last_page`, `last_page_url`, `links`, and `total` from its JSON output. `CursorPaginator` serializes `data`, `path`, `per_page`, `next_cursor`, `next_page_url`, `prev_cursor`, and `prev_page_url`.
+`SimplePaginator` omits `last_page`, `last_page_url`, `links`, and `total` from its JSON output and includes `current_page_url`. `CursorPaginator` serializes `data`, `path`, `per_page`, `next_cursor`, `next_page_url`, `prev_cursor`, and `prev_page_url`.
 
 <a name="rendering-links-in-views"></a>
 ### Rendering links in views
@@ -454,10 +463,9 @@ If you render pagination links on multiple pages, extract this into a reusable c
 A feed often reads better as one long list that grows as the user scrolls than as numbered pages. Inertia's `<InfiniteScroll>` component loads the next page when the user nears the end of the list. Pass the paginator through `inertia::scroll_with`, which takes a callback that fetches the page:
 
 ```rust
-use laravel::inertia::{self, Response, props};
-use laravel::prelude::*;
+use laravel::inertia::{self, Page, props};
 
-pub async fn index() -> laravel::Result<Response> {
+pub async fn index() -> Page {
     inertia::render("Posts/Index", props! {
         posts => inertia::scroll_with(async || {
             Post::query().order_by(Post::id.desc()).cursor_paginate(15).await
@@ -513,4 +521,4 @@ export default function Index({ posts }) {
 }
 ```
 
-For additional options such as reverse scrolling, scroll buffers, and table layouts, check out [Inertia's infinite scroll documentation](https://inertiajs.com/docs/v3/data-props/infinite-scroll).
+For additional options such as reverse scrolling, scroll buffers, and table layouts, check out [Inertia's infinite scroll documentation](https://laravel.com/inertia/docs/infinite-scroll).

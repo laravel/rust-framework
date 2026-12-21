@@ -12,6 +12,7 @@ mod model;
 mod params;
 mod params_de;
 mod pattern;
+pub(crate) mod precognition;
 mod redirect;
 mod request;
 mod resource;
@@ -27,7 +28,7 @@ pub use self::files::Routing;
 #[doc(hidden)]
 pub use self::handler::HandlerId;
 pub use self::handler::{__debug, Handler, RouteHandler};
-pub use self::middleware::ValidateSignature;
+pub use self::middleware::{ValidateSignature, ValidateSignatureIgnoring};
 #[doc(hidden)]
 pub use self::model::__Parameter;
 #[doc(hidden)]

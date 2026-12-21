@@ -6,19 +6,32 @@ use subtle::ConstantTimeEq;
 use super::{Session, session_cookie};
 use crate::cookie::{decrypt_value, to_header};
 use crate::error::{Result, abort_with};
-use crate::http::request::BodyKind;
+use crate::http::request::{BodyKind, within_body_timeout};
 use crate::http::{Middleware, Next};
 use crate::http::{Request, Response};
 
 const XSRF_COOKIE: &str = "XSRF-TOKEN";
 
-/// Rejects cross-site requests that change state, with a `419` response.
+/// The `403` error that [`PreventRequestForgery`] returns when a request's CSRF token is missing
+/// or doesn't match the session's. Its response includes the `X-CSRF-Error: token-mismatch`
+/// header so frontend clients can tell it apart from other `403` responses.
+///
+/// Match this type in [`Errors::render`](crate::errors::Errors::render) or
+/// [`Errors::respond`](crate::errors::Errors::respond) to handle expired forms without catching
+/// other `403` responses, such as authorization denials.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error, laravel_core::errors::Status)]
+#[error("CSRF token mismatch.")]
+#[status(403)]
+pub struct TokenMismatch;
+
+/// Rejects cross-site requests that change state, with a `403` [`TokenMismatch`] response and an
+/// `X-CSRF-Error: token-mismatch` header.
 ///
 /// `GET`, `HEAD`, and `OPTIONS` requests always pass. Any other request passes when the browser
 /// says it comes from the same origin, with `Sec-Fetch-Site: same-origin`. Otherwise, the request
 /// must carry the session's CSRF token in one of three places: a `_token` field, an
 /// `X-CSRF-TOKEN` header, or the `X-XSRF-TOKEN` header that JavaScript clients, including
-/// Inertia, send from the `XSRF-TOKEN` cookie. The middleware sets that cookie on every response.
+/// Inertia, send from the `XSRF-TOKEN` cookie. Precognition responses leave that cookie unchanged.
 ///
 /// `PreventRequestForgery` reads the session, so it must run after
 /// [`StartSession`](super::StartSession), as it does in the `web` group. Without a session, it
@@ -96,7 +109,8 @@ impl PreventRequestForgery {
     }
 
     async fn tokens_match(request: &mut Request, session: &Session) -> Result<bool> {
-        let token = Self::token(request).await?;
+        let timeout = *request.shared_config().server.body_timeout;
+        let token = within_body_timeout(timeout, Self::token(request)).await?;
 
         Ok(token.is_some_and(|token| bool::from(token.as_bytes().ct_eq(session.token().as_bytes()))))
     }
@@ -106,12 +120,12 @@ impl PreventRequestForgery {
         let is_unread_multipart = request.has_unread_multipart();
 
         let field = if is_unread_multipart {
-            request.peek_field("_token").await
+            request.peek_field("_token").await?
         } else {
             if may_read_body && request.body_kind() != BodyKind::Other {
                 request.load_input().await?;
             }
-            request.string("_token").map(str::to_owned)
+            input_token(request)
         };
 
         if let Some(token) = field.filter(|token| !token.is_empty()) {
@@ -126,7 +140,7 @@ impl PreventRequestForgery {
 
         if is_unread_multipart && may_read_body {
             request.load_input().await?;
-            return Ok(request.string("_token").map(str::to_owned));
+            return Ok(input_token(request));
         }
 
         Ok(None)
@@ -148,14 +162,15 @@ impl Middleware for PreventRequestForgery {
             || Self::tokens_match(&mut request, &session).await?;
 
         if !allowed {
-            crate::abort!(419, "CSRF token mismatch.");
+            return Err(TokenMismatch.into());
         }
 
+        let refresh_cookie = !self.origin_only && !request.is_precognitive();
         let config = request.shared_config();
         let mut response = next.run(request).await;
 
         // JavaScript reads this non-HttpOnly cookie and sends its token back in X-XSRF-TOKEN...
-        if !self.origin_only {
+        if refresh_cookie {
             let cookie = session_cookie(&config, XSRF_COOKIE, session.token())
                 .http_only(false)
                 .build();
@@ -167,6 +182,10 @@ impl Middleware for PreventRequestForgery {
 
         Ok(response)
     }
+}
+
+fn input_token(request: &Request) -> Option<String> {
+    request.top_level_string("_token")
 }
 
 fn xsrf_token(request: &Request) -> Result<Option<String>> {

@@ -3,14 +3,15 @@ use std::time::{Duration, Instant};
 
 use bytes::BytesMut;
 use http::StatusCode;
+use tracing::Instrument as _;
 
 use super::body::Outgoing;
-use super::error::redact;
+use super::error::{display_url, span_url};
 use super::fake::{Answer, Fakes, Recording};
 use super::retry::{Retry, RetryWhen, retry_after};
 use super::service::ConfigureTransport;
 use super::stream::{Body, StreamedResponse, within};
-use super::{Client, Error, InvalidRequest, Request};
+use super::{Client, Error, InvalidRequest, Request, Response};
 
 const ERROR_BODY_LIMIT: usize = 8 * 1024;
 
@@ -22,6 +23,7 @@ pub(super) struct Prepared {
     pub(super) total_timeout: Duration,
     pub(super) streaming: bool,
     pub(super) ensure_successful: bool,
+    pub(super) redact_url: bool,
     pub(super) retry: Option<Retry>,
     pub(super) retry_when: Option<RetryWhen>,
     pub(super) configure_transport: Vec<ConfigureTransport>,
@@ -31,13 +33,13 @@ pub(super) struct Prepared {
 impl Prepared {
     /// Send the request with `client`, attempting it again while it fails and its retries allow.
     pub(super) async fn send(&self, client: &Client, fakes: &Fakes) -> Result<StreamedResponse, Error> {
-        let deadline = Some(self.total_timeout)
+        let mut deadline = Some(self.total_timeout)
             .filter(|total| !total.is_zero())
             .and_then(|total| Instant::now().checked_add(total));
         let mut attempt = 1;
         loop {
             let limit = self.attempt_timeout(deadline);
-            let (outcome, faked) = self.attempt(client, limit, fakes.active().as_deref()).await;
+            let (outcome, faked) = self.attempt(client, limit, fakes.active().as_deref(), attempt).await;
             let Some(wait) = outcome
                 .as_ref()
                 .err()
@@ -46,10 +48,13 @@ impl Prepared {
                 return outcome;
             };
 
-            if !faked {
+            if faked {
+                // A fake answers at once, so a test doesn't wait for its retries, but the skipped...
+                // wait still counts toward the total timeout, as a real one would...
+                deadline = deadline.and_then(|deadline| deadline.checked_sub(wait));
+            } else {
                 tokio::time::sleep(wait).await;
             }
-            tracing::Span::current().record("http.request.resend_count", i64::from(attempt));
             attempt += 1;
         }
     }
@@ -87,7 +92,7 @@ impl Prepared {
         let wait = asked.map_or(backoff, |asked| asked.max(backoff));
         let fits = match deadline {
             Some(deadline) => Instant::now().checked_add(wait).is_some_and(|resume| resume < deadline),
-            // A server mustn't hold the request longer than a response may take, or, without a
+            // A server mustn't hold the request longer than a response may take, or, without a...
             // timeout, longer than the backoff would...
             None => asked.is_none_or(|asked| asked <= backoff || (!self.timeout.is_zero() && asked <= self.timeout)),
         };
@@ -95,24 +100,90 @@ impl Prepared {
         fits.then_some(wait)
     }
 
-    /// Send one attempt, and say whether a fake answered it rather than the network.
+    /// Send one attempt in a span of its own, which sends its own `traceparent`, and say whether a
+    /// fake answered it rather than the network.
     async fn attempt(
         &self,
         client: &Client,
         limit: Duration,
         fake: Option<&Recording>,
+        attempt: u32,
+    ) -> (Result<StreamedResponse, Error>, bool) {
+        let (method, url) = (&self.head.method, &self.head.url);
+        let otel_method = crate::foundation::telemetry::http_method(method.as_str());
+        let span = tracing::info_span!(
+            target: "laravel::http::client",
+            "http_client",
+            method = %method,
+            url = %display_url(url, self.redact_url),
+            status = tracing::field::Empty,
+            otel.name = otel_method.name,
+            otel.kind = "client",
+            sentry.name = otel_method.name,
+            sentry.op = "http.client",
+            otel.status_code = tracing::field::Empty,
+            http.request.method = otel_method.attribute,
+            http.request.method_original = otel_method.original,
+            http.response.status_code = tracing::field::Empty,
+            http.request.resend_count = (attempt > 1).then(|| i64::from(attempt - 1)),
+            url.full = %span_url(url, self.redact_url),
+            server.address = url.host_str(),
+            server.port = url.port_or_known_default().map(i64::from),
+        );
+        #[cfg_attr(
+            not(feature = "opentelemetry"),
+            expect(unused_mut, reason = "only propagating traces changes it")
+        )]
+        let mut head = self.head.clone();
+        #[cfg(feature = "opentelemetry")]
+        crate::foundation::telemetry::propagate(&span, &mut head.headers);
+
+        let (mut outcome, faked) = self
+            .send_once(client, &head, limit, fake)
+            .instrument(span.clone())
+            .await;
+        let status = match &outcome {
+            Ok(response) => Some(response.status),
+            Err(error) => error.response().map(Response::status),
+        };
+        if let Some(status) = status.map(|status| status.as_u16()) {
+            span.record("status", status);
+            span.record("http.response.status_code", i64::from(status));
+        }
+        match &mut outcome {
+            Err(error) => crate::foundation::telemetry::fail(&span, &*error),
+            Ok(response) => {
+                if response.failed() {
+                    let summary = crate::foundation::telemetry::Summary::status(response.status.as_u16());
+                    crate::foundation::telemetry::fail(&span, &summary);
+                }
+                if self.streaming {
+                    response.attach_span(span);
+                }
+            }
+        }
+
+        (outcome, faked)
+    }
+
+    async fn send_once(
+        &self,
+        client: &Client,
+        head: &Request,
+        limit: Duration,
+        fake: Option<&Recording>,
     ) -> (Result<StreamedResponse, Error>, bool) {
         let started = Instant::now();
         let (outcome, faked, sent) = match fake {
-            None => (self.dispatch(client, limit).await, false, None),
+            None => (self.dispatch(client, head, limit).await, false, None),
             Some(recording) => {
-                let sent = match self.body.snapshot(self.head.clone()).await {
+                let sent = match self.body.snapshot(head.clone()).await {
                     Ok(sent) => sent,
                     Err(error) => return (Err(error), true),
                 };
-                let (outcome, faked) = match recording.answer(&sent) {
+                let (outcome, faked) = match recording.answer(&sent, self.redact_url) {
                     Answer::Faked(outcome) => (outcome.map(StreamedResponse::from), true),
-                    Answer::Allowed => (self.dispatch(client, limit).await, false),
+                    Answer::Allowed => (self.dispatch(client, head, limit).await, false),
                     Answer::Stray(error) => return (Err(error), true),
                 };
                 (outcome, faked, Some((recording, sent)))
@@ -123,9 +194,14 @@ impl Prepared {
             outcome => outcome,
         };
         if let Some((recording, sent)) = sent {
-            recording.record(&sent, outcome.as_ref().ok().map(StreamedResponse::so_far));
+            recording.record(sent, outcome.as_ref().ok().map(StreamedResponse::so_far));
         }
-        log(&self.head, outcome.as_ref().map(|response| response.status), started);
+        log(
+            head,
+            self.redact_url,
+            outcome.as_ref().map(|response| response.status),
+            started,
+        );
 
         if let Ok(response) = &outcome
             && !client.after_response.is_empty()
@@ -145,23 +221,23 @@ impl Prepared {
     }
 
     /// Send the request over the network, waiting up to `limit` for the response, or for a streamed one to begin.
-    async fn dispatch(&self, client: &Client, limit: Duration) -> Result<StreamedResponse, Error> {
-        let (url, timeout) = (&self.head.url, self.timeout);
+    async fn dispatch(&self, client: &Client, head: &Request, limit: Duration) -> Result<StreamedResponse, Error> {
+        let (url, timeout) = (&head.url, self.timeout);
         let transport = client
             .transport(self)
             .map_err(|invalid| Error::Invalid(invalid.clone()))?;
 
         let builder = transport
-            .request(self.head.method.clone(), url.clone())
-            .headers(self.head.headers.clone());
-        let builder = self.body.apply(&self.head, builder).await?;
+            .request(head.method.clone(), url.clone())
+            .headers(head.headers.clone());
+        let builder = self.body.apply(head, builder).await?;
 
         // A stream's body is handed over unread, and its timeout limits each wait for more...
-        within(limit, url, async {
+        within(limit, url, self.redact_url, async {
             let response = builder.send().await?;
             let (status, headers, url) = (response.status(), response.headers().clone(), response.url().clone());
             let body = if self.streaming {
-                Body::Network(response, timeout)
+                Body::Network(response, timeout, tracing::Span::none())
             } else {
                 Body::Read(response.bytes().await?)
             };
@@ -170,6 +246,7 @@ impl Prepared {
                 status,
                 headers,
                 url,
+                redact_url: self.redact_url,
                 body,
             })
         })
@@ -188,10 +265,10 @@ async fn diagnostic(mut response: StreamedResponse) -> StreamedResponse {
             body.truncate(ERROR_BODY_LIMIT);
             Body::Read(body)
         }
-        Body::Network(mut network, idle) => {
+        Body::Network(mut network, idle, _span) => {
             let mut body = BytesMut::new();
             // A diagnostic body mustn't hide a known status, or grow without a bound...
-            let _ = within(idle, &response.url, async {
+            let _ = within(idle, &response.url, response.redact_url, async {
                 while body.len() < ERROR_BODY_LIMIT {
                     let Some(chunk) = network.chunk().await? else {
                         break;
@@ -209,21 +286,21 @@ async fn diagnostic(mut response: StreamedResponse) -> StreamedResponse {
     response
 }
 
-fn log(request: &Request, outcome: Result<StatusCode, &Error>, started: Instant) {
+fn log(request: &Request, redact_url: bool, outcome: Result<StatusCode, &Error>, started: Instant) {
     let elapsed = started.elapsed();
     let duration_ms = crate::foundation::telemetry::duration_ms(elapsed);
-    let (method, url) = (&request.method, redact(&request.url));
+    let (method, url) = (&request.method, display_url(&request.url, redact_url));
 
     match outcome {
         Ok(status) => {
             let status = status.as_u16();
-            let span = tracing::Span::current();
-            span.record("status", status);
-            span.record("http.response.status_code", i64::from(status));
             tracing::debug!(target: "laravel::http::client", status, duration_ms, "{method} {url} {status} {elapsed:.1?}");
         }
         Err(error) => {
-            tracing::debug!(target: "laravel::http::client", %error, duration_ms, "{method} {url} failed {elapsed:.1?}");
+            crate::foundation::telemetry::logging(
+                error,
+                || tracing::debug!(target: "laravel::http::client", %error, duration_ms, "{method} {url} failed {elapsed:.1?}"),
+            );
         }
     }
 }

@@ -186,9 +186,171 @@ async fn grouped_model_queries_check_existence(app: Application) -> laravel::Res
     .await
 }
 
+#[model]
+pub struct Release {
+    pub id: i64,
+    pub name: String,
+    pub published_at: Option<String>,
+    pub plays: i64,
+}
+
+impl Release {
+    fn popular(query: db::Builder<Self>) -> db::Builder<Self> {
+        query.filter(Self::plays.ge(50)).order_by(Self::plays.desc())
+    }
+}
+
+async fn scopes_and_negated_column_helpers_filter_models_and_tables(app: Application) -> laravel::Result<()> {
+    app.scope(async || {
+        let connection = db::default_connection()?;
+        connection
+            .schema()
+            .create("releases", |table| {
+                table.id();
+                table.string("name");
+                table.string("published_at").nullable();
+                table.big_integer("plays");
+            })
+            .await?;
+
+        let draft = create!(Release {
+            name: "Draft",
+            published_at: None::<String>,
+            plays: 90,
+        })
+        .await?;
+        let quiet = create!(Release {
+            name: "Quiet",
+            published_at: Some("2026-01-01".to_owned()),
+            plays: 10,
+        })
+        .await?;
+        let hit = create!(Release {
+            name: "Hit",
+            published_at: Some("2026-01-02".to_owned()),
+            plays: 80,
+        })
+        .await?;
+        let mega = create!(Release {
+            name: "Mega",
+            published_at: Some("2026-01-03".to_owned()),
+            plays: 200,
+        })
+        .await?;
+
+        let search = Some(String::from("i"));
+        let matches = Release::query()
+            .filter(Release::name.contains_if_some(&search))
+            .filter(Release::plays.eq_if_some(Some(80)))
+            .filter(Release::published_at.eq_if_some(None::<String>))
+            .pluck(Release::name)
+            .await?;
+        assert_eq!(matches, ["Hit"]);
+
+        let names: Vec<String> = Release::query()
+            .filter(Release::published_at.is_not_null())
+            .filter(Release::id.is_not_in([quiet.id, hit.id]))
+            .scope(Release::popular)
+            .get()
+            .await?
+            .into_iter()
+            .map(|release| release.name)
+            .collect();
+        assert_eq!(names, ["Mega"]);
+
+        let table_names: Vec<String> = db::table("releases")
+            .scope(|query| query.filter(db::col("published_at").is_not_null()))
+            .filter(db::col("id").is_not_in([draft.id, mega.id]))
+            .order_by("id")
+            .pluck("name")
+            .await?;
+        assert_eq!(table_names, ["Quiet", "Hit"]);
+
+        Ok(())
+    })
+    .await
+}
+
 on_each_database! {
     typed_columns_compare_with_subqueries => "laravel_model_subqueries",
     unions_of_model_queries_pluck_typed_columns => "laravel_model_union_pluck",
     grouped_model_queries_check_existence => "laravel_model_grouped_exists",
     unions_of_model_queries_order_by_typed_columns => "laravel_model_union_orders",
+    scopes_and_negated_column_helpers_filter_models_and_tables => "laravel_model_scopes",
+    models_read_rows_after_a_column_is_added => "laravel_model_added_column",
+}
+
+/// A migration that adds a column while the application runs, as in a rolling deploy, doesn't
+/// break the model queries the connection already prepared: a model selects its own columns, so
+/// the prepared statements return the same columns as before.
+async fn models_read_rows_after_a_column_is_added(app: Application) -> laravel::Result<()> {
+    app.scope(async || {
+        let ids = create_songs().await?;
+        let titles = || Song::query().order_by(Song::id).pluck(Song::title);
+        assert_eq!(titles().await?, ["One", "Two", "Three", "Four"]);
+        assert_eq!(Song::find(ids[1]).await?.map(|song| song.plays), Some(50));
+
+        db::default_connection()?
+            .schema()
+            .alter("songs", |table| {
+                table.string("genre").nullable();
+            })
+            .await?;
+
+        assert_eq!(titles().await?, ["One", "Two", "Three", "Four"]);
+        assert_eq!(Song::find(ids[1]).await?.map(|song| song.plays), Some(50));
+        let song = create!(Song {
+            title: "Five",
+            plays: 1
+        })
+        .await?;
+        assert_eq!(
+            Song::find(song.id).await?.map(|song| song.title),
+            Some("Five".to_owned())
+        );
+
+        Ok(())
+    })
+    .await
+}
+
+/// A `select *` that a PostgreSQL connection prepared before a column was added prepares again,
+/// instead of failing with "cached plan must not change result type".
+#[cfg(feature = "database-postgres")]
+#[tokio::test]
+#[ignore = "requires LARAVEL_TEST_POSTGRES_URL pointing to a disposable database"]
+async fn tables_read_rows_after_a_column_is_added() -> laravel::Result<()> {
+    #[derive(db::FromRow)]
+    struct Track {
+        title: String,
+    }
+
+    let url = std::env::var("LARAVEL_TEST_POSTGRES_URL")?;
+    let mut connection = crate::support::fresh_database(&url, "laravel_table_added_column").await?;
+    connection.max_connections = 1;
+    app(connection)
+        .scope(async || {
+            create_songs().await?;
+            let titles = async || -> laravel::Result<Vec<String>> {
+                let tracks: Vec<Track> = db::table("songs")
+                    .filter(db::col("plays").gt(0))
+                    .order_by("id")
+                    .get()
+                    .await?;
+                Ok(tracks.into_iter().map(|track| track.title).collect())
+            };
+            assert_eq!(titles().await?, ["One", "Two", "Four"]);
+
+            db::default_connection()?
+                .schema()
+                .alter("songs", |table| {
+                    table.string("genre").nullable();
+                })
+                .await?;
+
+            assert_eq!(titles().await?, ["One", "Two", "Four"]);
+
+            Ok(())
+        })
+        .await
 }

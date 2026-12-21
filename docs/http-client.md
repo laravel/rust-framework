@@ -45,7 +45,7 @@ use laravel::http::client;
 let response = client::get("https://example.com/users").await?;
 ```
 
-Awaiting sends the request and reads the entire response body. HTTP error statuses such as `404` or `500` still return `Ok(response)`; `?` fails only when the request could not be sent or timed out. To turn non-2xx statuses into errors automatically, see [error handling](#error-handling).
+Awaiting sends the request and reads the entire response body. HTTP error statuses like `404` or `500` still return `Ok(response)`; `?` fails only when the request could not be sent or timed out. To turn non-2xx statuses into errors automatically, see [error handling](#error-handling).
 
 You may send requests from handlers, console commands, queued jobs, and listeners. Inside tasks you spawn yourself, use [`laravel::task::spawn`](tasks.md#spawned-tasks) rather than `tokio::spawn` so the task inherits your application's HTTP client context.
 
@@ -178,14 +178,19 @@ Attachment::from_path("storage/app/exports/1234.tmp")
 You can also forward an incoming `UploadedFile` directly from a handler:
 
 ```rust
-use laravel::http::client;
+use laravel::http::{UploadedFile, client};
 use laravel::prelude::*;
 
-pub async fn store(request: Request) -> laravel::Result<Redirect> {
-    let photo = request.file("photo").or_abort(422)?;
+#[laravel::input]
+#[validate(authenticated)]
+pub struct StorePhoto {
+    #[validate(required, image)]
+    photo: UploadedFile,
+}
 
+pub async fn store(Valid(form): Valid<StorePhoto>) -> laravel::Result<Redirect> {
     client::post("https://storage.example.com/photos")
-        .attach("photo", photo)
+        .attach("photo", &form.photo)
         .await?;
 
     Ok(Redirect::back())
@@ -250,6 +255,19 @@ use laravel::http::client;
 
 let response = client::get("https://api.example.com/events")
     .header("x-api-key", "your-api-key")
+    .await?;
+```
+
+Some services put a secret directly in the URL path, such as Discord or Slack incoming webhooks. Call `redact_url` so traces, debug logs, debug output, and error messages keep only the URL's scheme and host (such as `https://discord.com`) instead of recording the path:
+
+```rust
+use laravel::http::client;
+use serde_json::json;
+
+client::post(webhook_url)
+    .redact_url()
+    .json(json!({ "content": "Deployed to production." }))
+    .ensure_successful()
     .await?;
 ```
 
@@ -331,7 +349,7 @@ client::get("https://api.github.com/repos/{owner}/{repo}")
     .await?;
 ```
 
-`url_parameters` accepts pairs or a `Serialize` struct like `query`. Use `{+name}` to expand a parameter without path-segment encoding, such as a full base URL.
+`url_parameters` accepts pairs or a `Serialize` struct like `query`. Use `{+name}` to expand a parameter without path-segment encoding (for example, a full base URL).
 
 <a name="timeouts"></a>
 ### Timeouts
@@ -457,15 +475,15 @@ the HTTP request to https://api.example.com/users returned 404 Not Found: {"mess
 <a name="concurrent-requests"></a>
 ## Concurrent requests
 
-When you need responses from multiple independent endpoints, send them concurrently with [`task::try_join!`](tasks.md#concurrent-operations) by calling `.send()` to obtain each request's future:
+When you need responses from multiple independent endpoints, pass the requests to [`task::try_join!`](tasks.md#concurrent-operations) to send them concurrently:
 
 ```rust
 use laravel::http::client;
 use laravel::task;
 
 let (repository, release) = task::try_join!(
-    client::get("https://api.github.com/repos/laravel/framework").send(),
-    client::get("https://api.github.com/repos/laravel/framework/releases/latest").send(),
+    client::get("https://api.github.com/repos/laravel/framework"),
+    client::get("https://api.github.com/repos/laravel/framework/releases/latest"),
 )?;
 ```
 
@@ -489,7 +507,7 @@ let responses: Vec<_> = stream::iter(["laravel", "symfony", "rust-lang"])
 <a name="streaming-responses"></a>
 ## Streaming responses
 
-For large downloads or streaming APIs (such as AI chat completions), call `stream()` instead of awaiting the full body into memory. `stream()` resolves to a `StreamedResponse` as soon as response headers arrive.
+For large downloads or streaming APIs (like AI chat completions), call `stream()` instead of awaiting the full body into memory. `stream()` resolves to a `StreamedResponse` as soon as response headers arrive.
 
 Call `chunks()` to iterate over the response body one chunk of bytes at a time:
 
@@ -539,13 +557,13 @@ For example, this handler proxies a streaming OpenAI completion to the browser a
 use laravel::config::Section;
 use laravel::http::client;
 use laravel::http::sse::EventStream;
-use laravel::stream::StreamExt;
+use laravel::stream::TryStreamExt;
 use serde_json::json;
 
 use crate::config::services::OpenAi;
 
 pub async fn chat(openai: Section<OpenAi>) -> laravel::Result<EventStream> {
-    let events = client::post("https://api.openai.com/v1/chat/completions")
+    let mut events = client::post("https://api.openai.com/v1/chat/completions")
         .token(&openai.key)
         .json(json!({
             "model": "gpt-6.2-sol",
@@ -557,19 +575,21 @@ pub async fn chat(openai: Section<OpenAi>) -> laravel::Result<EventStream> {
         .await?
         .events();
 
-    let pieces = events
-        .take_while(|event| {
-            std::future::ready(!matches!(event, Ok(event) if event.data() == "[DONE]"))
-        })
-        .filter_map(async |event| {
-            let delta: serde_json::Value = event.ok()?.json().ok()?;
+    Ok(EventStream::channel(async move |sender| {
+        while let Some(event) = events.try_next().await? {
+            if event.data() == "[DONE]" {
+                break;
+            }
 
-            delta["choices"][0]["delta"]["content"]
-                .as_str()
-                .map(str::to_owned)
-        });
+            let delta: serde_json::Value = event.json()?;
 
-    Ok(EventStream::new(pieces))
+            if let Some(content) = delta["choices"][0]["delta"]["content"].as_str() {
+                sender.send(content).await?;
+            }
+        }
+
+        Ok(())
+    }))
 }
 ```
 
@@ -713,7 +733,7 @@ Even when requests are sent through a dedicated `Client`, `client::fake()` still
 
 The HTTP client emits a `debug` log entry on the `laravel::http::client` target for every outgoing request, recording the method, URL, status, and `duration_ms` (or failure reason). Enable it with `LOG_LEVEL=info,laravel::http::client=debug`. Credentials and query strings are automatically stripped from logged URLs and error messages so API keys are never leaked.
 
-When [distributed tracing](tracing.md#traces-across-services) is enabled, every request creates an `http_client` span and propagates the W3C `traceparent` header automatically.
+When [distributed tracing](tracing.md#traces-across-services) is enabled, each attempt of a request creates a span of its own and sends its own W3C `traceparent` header, so a retried request shows one span per attempt.
 
 <a name="testing"></a>
 ## Testing
@@ -912,7 +932,7 @@ let http = client::fake()
     .prevent_stray_requests();
 ```
 
-To allow specific live hosts (such as a local test server) while still blocking all other stray requests, use `allow_stray_requests`:
+To allow specific live hosts (for example, a local test server) while still blocking all other stray requests, use `allow_stray_requests`:
 
 ```rust
 use serde_json::json;

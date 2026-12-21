@@ -26,20 +26,7 @@ impl Match {
 }
 
 pub(super) fn difference(actual: &Value, expected: &Value, path: &str, matching: Match) -> Option<String> {
-    let at = |key: &dyn std::fmt::Display| {
-        if path.is_empty() {
-            key.to_string()
-        } else {
-            format!("{path}.{key}")
-        }
-    };
-    let subject = || {
-        if path.is_empty() {
-            "the JSON".to_owned()
-        } else {
-            format!("`{path}`")
-        }
-    };
+    let at = |key: &dyn fmt::Display| join(path, &key.to_string());
     let exact = matching != Match::Contains;
 
     match (actual, expected) {
@@ -50,7 +37,10 @@ pub(super) fn difference(actual: &Value, expected: &Value, path: &str, matching:
                 None => Some(format!("`{}` is missing", at(key))),
             })
             .or_else(|| {
-                let extra = actual.keys().find(|key| exact && !expected.contains_key(*key))?;
+                if !exact {
+                    return None;
+                }
+                let extra = actual.keys().find(|key| !expected.contains_key(*key))?;
                 Some(format!("it has `{}` too", at(extra)))
             }),
         (Value::Array(items), Value::Array(expected)) => expected
@@ -64,7 +54,7 @@ pub(super) fn difference(actual: &Value, expected: &Value, path: &str, matching:
                 (exact && items.len() > expected.len()).then(|| {
                     format!(
                         "{} has {} item{}, not {}",
-                        subject(),
+                        subject(path),
                         items.len(),
                         if items.len() == 1 { "" } else { "s" },
                         expected.len()
@@ -72,7 +62,7 @@ pub(super) fn difference(actual: &Value, expected: &Value, path: &str, matching:
                 })
             }),
         _ if actual == expected => None,
-        _ => Some(format!("{} is {actual}", subject())),
+        _ => Some(format!("{} is {actual}", subject(path))),
     }
 }
 
@@ -104,13 +94,6 @@ pub(super) fn find_fragment(actual: &Value, fragment: &Value, path: &str) -> Opt
 /// every item.
 pub(super) fn structure_difference(actual: &Value, structure: &Value, path: &str, exact: bool) -> Option<String> {
     let at = |key: &dyn fmt::Display| join(path, &key.to_string());
-    let subject = || {
-        if path.is_empty() {
-            "the JSON".to_owned()
-        } else {
-            format!("`{path}`")
-        }
-    };
 
     let mut named: Vec<(&str, Option<&Value>)> = Vec::new();
     match structure {
@@ -130,26 +113,19 @@ pub(super) fn structure_difference(actual: &Value, structure: &Value, path: &str
 
     for (key, nested) in &named {
         if *key == "*" {
-            let items: Vec<(String, &Value)> = match actual {
-                Value::Array(items) => items
-                    .iter()
-                    .enumerate()
-                    .map(|(index, item)| (index.to_string(), item))
-                    .collect(),
-                Value::Object(object) => object.iter().map(|(key, item)| (key.clone(), item)).collect(),
-                other => return Some(format!("{} is {other}, not a list or object", subject())),
+            let Some(items) = entries(actual) else {
+                return Some(format!("{} is {actual}, not a list or object", subject(path)));
             };
-            let difference = items.into_iter().find_map(|(index, item)| {
+            if let Some(difference) = items.into_iter().find_map(|(index, item)| {
                 structure_difference(item, nested.unwrap_or(&Value::Null), &at(&index), exact)
-            });
-            if difference.is_some() {
-                return difference;
+            }) {
+                return Some(difference);
             }
             continue;
         }
 
         let Value::Object(object) = actual else {
-            return Some(format!("{} is {actual}, not an object with `{key}`", subject()));
+            return Some(format!("{} is {actual}, not an object with `{key}`", subject(path)));
         };
         let Some(value) = object.get(*key) else {
             return Some(format!("`{}` is missing", at(key)));
@@ -159,12 +135,12 @@ pub(super) fn structure_difference(actual: &Value, structure: &Value, path: &str
         }
     }
 
-    let Value::Object(object) = actual else {
-        return None;
-    };
     if !exact || named.iter().any(|(key, _)| *key == "*") {
         return None;
     }
+    let Value::Object(object) = actual else {
+        return None;
+    };
     let extra = object.keys().find(|key| named.iter().all(|(named, _)| named != key))?;
 
     Some(format!("it has `{}` too", at(extra)))
@@ -177,6 +153,61 @@ fn join(path: &str, key: &str) -> String {
         (_, true) => path.to_owned(),
         _ => format!("{path}.{key}"),
     }
+}
+
+/// How a failure message names the value at the dot-notation `path`.
+pub(super) fn subject(path: &str) -> String {
+    if path.is_empty() {
+        "the JSON".to_owned()
+    } else {
+        format!("`{path}`")
+    }
+}
+
+pub(super) fn item_count(value: &Value) -> Option<usize> {
+    match value {
+        Value::Array(items) => Some(items.len()),
+        Value::Object(object) => Some(object.len()),
+        _ => None,
+    }
+}
+
+/// The keys and items of a list or object, where a list's keys are its indexes, or `None` for
+/// any other value.
+fn entries(value: &Value) -> Option<Vec<(String, &Value)>> {
+    match value {
+        Value::Array(items) => Some(
+            items
+                .iter()
+                .enumerate()
+                .map(|(index, item)| (index.to_string(), item))
+                .collect(),
+        ),
+        Value::Object(object) => Some(object.iter().map(|(key, item)| (key.clone(), item)).collect()),
+        _ => None,
+    }
+}
+
+/// Why `value` fails `check`, completing "expected .. to": it doesn't read as a `T`, or the check
+/// rejects it. Returns `None` when the value passes.
+pub(super) fn rejection<T: DeserializeOwned>(value: &Value, check: impl FnOnce(T) -> bool) -> Option<String> {
+    match serde_json::from_value(value.clone()) {
+        Ok(read) => (!check(read)).then(|| format!("pass the check, but it's {value}")),
+        Err(error) => Some(format!(
+            "read as `{}`, but it's {value}: {error}",
+            std::any::type_name::<T>()
+        )),
+    }
+}
+
+#[track_caller]
+pub(super) fn to_json(expected: impl Serialize) -> Value {
+    serde_json::to_value(expected).expect("the expected value should serialize")
+}
+
+#[track_caller]
+pub(super) fn fail(json: &Value, outline: &str, message: fmt::Arguments<'_>) -> ! {
+    panic!("{message}:\n{}\n\n{outline}", pretty(json))
 }
 
 pub(super) fn sorted(value: &Value) -> Value {
@@ -213,6 +244,13 @@ pub(super) fn descend<'a>(value: &'a Value, path: &str) -> Option<&'a Value> {
         Value::Array(items) => segment.parse::<usize>().ok().and_then(|index| items.get(index)),
         _ => None,
     })
+}
+
+/// The value at a dot-notation key, whose first segment `entry` reads from a map of names.
+pub(super) fn lookup<'a>(key: &str, entry: impl FnOnce(&str) -> Option<&'a Value>) -> Option<&'a Value> {
+    let (first, rest) = key.split_once('.').unwrap_or((key, ""));
+
+    descend(entry(first)?, rest)
 }
 
 pub(super) fn pretty(value: &impl Serialize) -> String {
@@ -295,17 +333,12 @@ impl AssertableJson {
     }
 
     fn subject(&self, path: &str) -> String {
-        let path = self.full_path(path);
-        if path.is_empty() {
-            "the JSON".to_owned()
-        } else {
-            format!("`{path}`")
-        }
+        subject(&self.full_path(path))
     }
 
     #[track_caller]
     fn fail(&self, message: fmt::Arguments<'_>) -> ! {
-        panic!("{message}:\n{}\n\n{}", pretty(&*self.json), self.outline)
+        fail(&self.json, &self.outline, message)
     }
 
     /// Assert that the path has a value, which may be `null`.
@@ -326,8 +359,9 @@ impl AssertableJson {
     /// Panics when the assertion fails.
     #[track_caller]
     pub fn has_any(&self, paths: &[&str]) -> &Self {
-        let found: Vec<bool> = paths.iter().map(|path| self.prop(path).is_some()).collect();
-        if !found.contains(&true) {
+        // Read every path, not only up to the first found, so each counts as asserted on...
+        let found = paths.iter().filter(|path| self.prop(path).is_some()).count();
+        if found == 0 {
             let paths: Vec<String> = paths.iter().map(|path| format!("`{}`", self.full_path(path))).collect();
             self.fail(format_args!("expected the JSON to have one of {}", paths.join(", ")));
         }
@@ -352,7 +386,7 @@ impl AssertableJson {
     /// Panics when the assertion fails.
     #[track_caller]
     pub fn has_count_in(&self, path: &str, counts: impl RangeBounds<usize> + fmt::Debug) -> &Self {
-        let actual = self.items(path).len();
+        let actual = item_count(self.expect_collection(path)).expect("a list or object has a length");
         if !counts.contains(&actual) {
             let expected = match (counts.start_bound(), counts.end_bound()) {
                 (Bound::Included(start), Bound::Included(end)) if start == end => start.to_string(),
@@ -366,16 +400,16 @@ impl AssertableJson {
         self
     }
 
-    /// The keys of the list or object at the path. A list's keys are its indexes.
     #[track_caller]
-    fn items(&self, path: &str) -> Vec<String> {
-        match self.expect_prop(path) {
-            Value::Array(items) => (0..items.len()).map(|index| index.to_string()).collect(),
-            Value::Object(object) => object.keys().cloned().collect(),
-            other => self.fail(format_args!(
-                "expected {} to be a list or object, but it's {other}",
+    fn expect_collection(&self, path: &str) -> &Value {
+        let value = self.expect_prop(path);
+        if value.is_array() || value.is_object() {
+            value
+        } else {
+            self.fail(format_args!(
+                "expected {} to be a list or object, but it's {value}",
                 self.subject(path)
-            )),
+            ))
         }
     }
 
@@ -404,7 +438,7 @@ impl AssertableJson {
     /// Panics when the assertion fails, or the expected value can't be serialized.
     #[track_caller]
     pub fn equals(&self, path: &str, expected: impl Serialize) -> &Self {
-        let expected = serde_json::to_value(expected).expect("the expected value should serialize");
+        let expected = to_json(expected);
         let actual = self.expect_prop(path);
 
         if actual != &expected {
@@ -426,21 +460,8 @@ impl AssertableJson {
     /// Panics when the path has no value, the value doesn't read as a `T`, or the check fails.
     #[track_caller]
     pub fn satisfies<T: DeserializeOwned>(&self, path: &str, check: impl FnOnce(T) -> bool) -> &Self {
-        let actual = self.expect_prop(path);
-        let value = match serde_json::from_value(actual.clone()) {
-            Ok(value) => value,
-            Err(error) => self.fail(format_args!(
-                "expected {} to read as `{}`, but it's {actual}: {error}",
-                self.subject(path),
-                std::any::type_name::<T>()
-            )),
-        };
-
-        if !check(value) {
-            self.fail(format_args!(
-                "expected {} to pass the check, but it's {actual}",
-                self.subject(path)
-            ));
+        if let Some(rejection) = rejection(self.expect_prop(path), check) {
+            self.fail(format_args!("expected {} to {rejection}", self.subject(path)));
         }
         self
     }
@@ -452,14 +473,11 @@ impl AssertableJson {
     /// Panics when the assertion fails, or the expected value can't be serialized.
     #[track_caller]
     pub fn contains(&self, path: &str, item: impl Serialize) -> &Self {
-        let item = serde_json::to_value(item).expect("the expected value should serialize");
-        let found = match self.expect_prop(path) {
+        let item = to_json(item);
+        let found = match self.expect_collection(path) {
             Value::Array(items) => items.contains(&item),
             Value::Object(object) => object.values().any(|value| value == &item),
-            other => self.fail(format_args!(
-                "expected {} to be a list or object, but it's {other}",
-                self.subject(path)
-            )),
+            _ => unreachable!("expect_collection returns a list or object"),
         };
 
         if !found {
@@ -490,11 +508,17 @@ impl AssertableJson {
     /// Panics when the assertion fails.
     #[track_caller]
     pub fn first(&self, path: &str, assertions: impl for<'a> FnOnce(&'a Self) -> &'a Self) -> &Self {
-        let Some(first) = self.items(path).into_iter().next() else {
+        let first = match self.expect_collection(path) {
+            Value::Array(items) if !items.is_empty() => Some("0"),
+            Value::Object(object) => object.keys().next().map(String::as_str),
+            _ => None,
+        };
+        let Some(first) = first else {
             self.fail(format_args!("expected {} to have an item", self.subject(path)));
         };
 
-        self.assert_scoped(&join(path, &first), assertions);
+        let next = join(path, first);
+        self.assert_scoped(&next, assertions);
         self
     }
 
@@ -506,7 +530,11 @@ impl AssertableJson {
     /// Panics when the assertion fails.
     #[track_caller]
     pub fn each(&self, path: &str, mut assertions: impl for<'a> FnMut(&'a Self) -> &'a Self) -> &Self {
-        let items = self.items(path);
+        let items: Vec<String> = entries(self.expect_collection(path))
+            .expect("a list or object has entries")
+            .into_iter()
+            .map(|(key, _)| key)
+            .collect();
         if items.is_empty() {
             self.fail(format_args!("expected {} to have an item", self.subject(path)));
         }
@@ -525,7 +553,7 @@ impl AssertableJson {
 
     #[track_caller]
     fn assert_scoped(&self, path: &str, assertions: impl for<'a> FnOnce(&'a Self) -> &'a Self) {
-        self.items(path);
+        self.expect_collection(path);
         let scoped = Self {
             json: Rc::clone(&self.json),
             outline: Rc::clone(&self.outline),
@@ -543,16 +571,13 @@ impl AssertableJson {
         if self.scope.etc.get() {
             return;
         }
-        let keys: Vec<String> = match descend(&self.json, &self.scope.path) {
-            Some(Value::Array(items)) => (0..items.len()).map(|index| index.to_string()).collect(),
-            Some(Value::Object(object)) => object.keys().cloned().collect(),
-            _ => Vec::new(),
-        };
+        let entries = descend(&self.json, &self.scope.path).and_then(entries);
         let interacted = self.scope.interacted.borrow();
-        let unexpected: Vec<String> = keys
-            .iter()
-            .filter(|key| !interacted.contains(*key))
-            .map(|key| format!("`{}`", join(&self.scope.path, key)))
+        let unexpected: Vec<String> = entries
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|(key, _)| !interacted.contains(key))
+            .map(|(key, _)| format!("`{}`", join(&self.scope.path, &key)))
             .collect();
 
         if !unexpected.is_empty() {

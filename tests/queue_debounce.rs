@@ -298,7 +298,7 @@ mod database {
 
     #[derive(db::FromRow)]
     struct Row {
-        available_at: i64,
+        available_at: Timestamp,
     }
 
     async fn available_at(app: &Application) -> Vec<i64> {
@@ -312,7 +312,7 @@ mod database {
             .await
             .unwrap();
 
-        rows.into_iter().map(|row| row.available_at - NOW).collect()
+        rows.into_iter().map(|row| row.available_at.as_second() - NOW).collect()
     }
 
     async fn records(app: &Application) -> Vec<String> {
@@ -357,11 +357,11 @@ mod database {
         assert_eq!(
             app.resolve::<Seen>().await.0.all(),
             [
-                "integration::queue_debounce::RebuildSitemap succeeded",
-                "integration::queue_debounce::Reindex debounced",
-                "integration::queue_debounce::Reindex succeeded",
-                "integration::queue_debounce::Reindex succeeded",
-                "integration::queue_debounce::RebuildSitemap debounced",
+                "queue::queue_debounce::RebuildSitemap succeeded",
+                "queue::queue_debounce::Reindex debounced",
+                "queue::queue_debounce::Reindex succeeded",
+                "queue::queue_debounce::Reindex succeeded",
+                "queue::queue_debounce::RebuildSitemap debounced",
             ]
         );
         assert!(available_at(&app).await.is_empty());

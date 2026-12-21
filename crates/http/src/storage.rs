@@ -1,5 +1,6 @@
 //! `laravel::storage`, which the `laravel-rust` package documents.
 
+mod bucket;
 mod disk;
 mod error;
 mod laravel_cloud;
@@ -21,12 +22,14 @@ use crate::{
     Result,
     config::filesystems::{DiskConfig, Filesystems},
     container::Inject,
+    error::ErrorInternals as _,
 };
 /// The contents of a file, as [`get`] and [`Disk::get`] return them. `Bytes` is a cheaply cloned,
 /// reference-counted byte buffer that dereferences to `[u8]`.
 pub use bytes::Bytes;
 use std::{
     collections::BTreeMap,
+    panic::Location,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
 };
@@ -67,10 +70,13 @@ impl StorageManager {
     /// Fails when no disk has the name, or when the disk's configuration is invalid, such as an
     /// S3 disk without a bucket or without the `s3` feature. Also fails when a read-through disk
     /// reads through itself.
+    #[track_caller]
     pub fn disk(&self, name: &str) -> Result<Disk> {
+        let caller = Location::caller();
         let mut registry = self.registry.lock().unwrap_or_else(PoisonError::into_inner);
         registry.resolved = true;
         self.resolve(name, &mut registry.disks, &mut Vec::new())
+            .map_err(|error| error.returned_at(caller))
     }
 
     fn resolve(&self, name: &str, disks: &mut BTreeMap<String, Disk>, visiting: &mut Vec<String>) -> Result<Disk> {
@@ -97,6 +103,7 @@ impl StorageManager {
     /// # Errors
     ///
     /// Fails when [`disk`](Self::disk) fails for that name.
+    #[track_caller]
     pub fn default_disk(&self) -> Result<Disk> {
         self.disk(&self.config.default)
     }
@@ -121,8 +128,12 @@ impl StorageManager {
     /// # Errors
     ///
     /// Fails when the configuration is invalid or names a disk that isn't defined.
+    #[track_caller]
     pub fn build(&self, config: impl Into<DiskConfig>) -> Result<Disk> {
+        let caller = Location::caller();
+
         self.open(&config.into(), |name| self.disk(name))
+            .map_err(|error| error.returned_at(caller))
     }
 
     fn open(&self, config: &DiskConfig, mut named: impl FnMut(&str) -> Result<Disk>) -> Result<Disk> {
@@ -140,16 +151,10 @@ impl StorageManager {
                 if config.bucket.is_empty() || config.region.is_empty() {
                     return Err(error::config("S3 disks need a bucket and a region"));
                 }
-                for url in [&config.endpoint, &config.public_url].into_iter().flatten() {
-                    let parsed = url::Url::parse(url)
-                        .map_err(|parse| error::config(format!("the S3 URL `{url}` isn't valid: {parse}")))?;
-                    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
-                        return Err(error::config(format!("the S3 URL `{url}` isn't an HTTP or HTTPS URL")));
-                    }
-                }
+                require_http_urls("S3", [&config.endpoint, &config.public_url].into_iter().flatten())?;
                 #[cfg(feature = "s3")]
                 {
-                    Backend::Store(Store::S3(s3::S3::new(config.clone())))
+                    Backend::Store(Store::S3(s3::S3::new(config.clone())?))
                 }
                 #[cfg(not(feature = "s3"))]
                 {
@@ -160,16 +165,10 @@ impl StorageManager {
                 if config.bucket.is_empty() {
                     return Err(error::config("Laravel Cloud disks need a bucket"));
                 }
-                for url in std::iter::once(&config.endpoint).chain(&config.public_url) {
-                    let parsed = url::Url::parse(url).map_err(|parse| {
-                        error::config(format!("the Laravel Cloud URL `{url}` isn't valid: {parse}"))
-                    })?;
-                    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
-                        return Err(error::config(format!(
-                            "the Laravel Cloud URL `{url}` isn't an HTTP or HTTPS URL"
-                        )));
-                    }
-                }
+                require_http_urls(
+                    "Laravel Cloud",
+                    std::iter::once(&config.endpoint).chain(&config.public_url),
+                )?;
                 Backend::Store(Store::LaravelCloud(laravel_cloud::LaravelCloud::new(config.clone())))
             }
             DiskConfig::ReadThrough(config) => Backend::ReadThrough {
@@ -208,6 +207,21 @@ impl StorageManager {
         registry.disks.insert(name.into(), disk.clone());
         Ok(FakeDisk(disk))
     }
+}
+
+/// Fails unless every one of a disk's URLs is an HTTP or HTTPS URL with a host.
+fn require_http_urls<'a>(driver: &str, urls: impl IntoIterator<Item = &'a String>) -> Result<()> {
+    for url in urls {
+        let parsed = url::Url::parse(url)
+            .map_err(|parse| error::config(format!("the {driver} URL `{url}` isn't valid: {parse}")))?;
+        if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+            return Err(error::config(format!(
+                "the {driver} URL `{url}` isn't an HTTP or HTTPS URL"
+            )));
+        }
+    }
+
+    Ok(())
 }
 
 /// Resolves the application's storage manager from the application context.
@@ -276,8 +290,11 @@ macro_rules! default_disk_operation {
         /// # Panics
         ///
         /// Panics outside an application context.
-        pub async fn $name($($arg: $ty),*) -> $output {
-            default_disk()?.$name($($arg),*).await
+        #[track_caller]
+        pub fn $name($($arg: $ty),*) -> impl Future<Output = $output> {
+            let disk = default_disk();
+
+            crate::error::returned_here(async move { disk?.$name($($arg),*).await })
         }
     )* };
 }
@@ -328,6 +345,8 @@ default_disk_operation! {
     /// A signed request that uploads a file to the default disk until `expiration`. See
     /// [`Disk::temporary_upload_url`].
     fn temporary_upload_url(path: &str, expiration: impl Into<crate::time::Moment>) -> Result<SignedRequest>;
+    /// Requires a `Content-Type` header on the upload. See [`Disk::temporary_upload_url_with_type`].
+    fn temporary_upload_url_with_type(path: &str, expiration: impl Into<crate::time::Moment>, content_type: &str) -> Result<SignedRequest>;
 }
 
 /// Writes a stream to `path` on the default disk. See [`Disk::write_stream`].
@@ -339,12 +358,15 @@ default_disk_operation! {
 /// # Panics
 ///
 /// Panics outside an application context.
-pub async fn write_stream<S, E>(path: &str, stream: S) -> Result<()>
+#[track_caller]
+pub fn write_stream<S, E>(path: &str, stream: S) -> impl Future<Output = Result<()>> + Send
 where
     S: crate::stream::Stream<Item = std::result::Result<Bytes, E>> + Send + 'static,
     E: Into<crate::Error> + 'static,
 {
-    default_disk()?.write_stream(path, stream).await
+    let disk = default_disk();
+
+    crate::error::returned_here(async move { disk?.write_stream(path, stream).await })
 }
 
 macro_rules! default_disk_listing {
@@ -359,6 +381,7 @@ macro_rules! default_disk_listing {
         /// # Panics
         ///
         /// Panics outside an application context.
+        #[track_caller]
         pub fn $name(path: &str) -> Result<EntryStream> {
             Ok(default_disk()?.$name(path))
         }
@@ -387,6 +410,7 @@ default_disk_listing! {
 /// # Panics
 ///
 /// Panics outside an application context.
+#[track_caller]
 pub fn download(path: &str) -> Result<FileResponse> {
     default_disk()?.download(path)
 }
@@ -401,8 +425,24 @@ pub fn download(path: &str) -> Result<FileResponse> {
 /// # Panics
 ///
 /// Panics outside an application context.
+#[track_caller]
 pub fn response(path: &str) -> Result<FileResponse> {
     default_disk()?.response(path)
+}
+
+/// The filesystem path of `path` on the default disk, when it's a local disk. See
+/// [`Disk::path`].
+///
+/// # Errors
+///
+/// Fails when the default disk can't be resolved or the path is invalid.
+///
+/// # Panics
+///
+/// Panics outside an application context.
+#[track_caller]
+pub fn path(path: &str) -> Result<Option<PathBuf>> {
+    default_disk()?.path(path)
 }
 
 /// Reads a JSON file of up to 8 MiB on the default disk as a `T`. See [`Disk::json`].
@@ -415,6 +455,9 @@ pub fn response(path: &str) -> Result<FileResponse> {
 /// # Panics
 ///
 /// Panics outside an application context.
-pub async fn json<T: serde::de::DeserializeOwned>(path: &str) -> Result<T> {
-    default_disk()?.json(path).await
+#[track_caller]
+pub fn json<T: serde::de::DeserializeOwned>(path: &str) -> impl Future<Output = Result<T>> + Send {
+    let disk = default_disk();
+
+    crate::error::returned_here(async move { disk?.json(path).await })
 }

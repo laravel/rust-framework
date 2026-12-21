@@ -4,7 +4,7 @@ use std::ops::Deref;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use super::{Email, MailManager, Mailable};
+use super::{Address, Email, MailManager, Mailable};
 use crate::context::{Context, Internals};
 use crate::testing::fake_stack::{FakeGuard, FakeStack};
 use crate::time::ExactDuration;
@@ -25,6 +25,8 @@ use crate::time::ExactDuration;
 ///
 /// The fake records the rendered [`Email`] with the mailable that built it. Views render and
 /// fields are checked as they are for real email, and a test can read the mailable's own fields.
+/// A faked `send` or `queue` reads each storage and local attachment as a real send would, and
+/// fails when a file is missing or the attachments total more than 25 MiB.
 ///
 /// `send` and `send_background` count as sent, and `queue` counts as queued. The fake records a
 /// queued email when the current database transaction commits, and a background email when it
@@ -97,6 +99,21 @@ impl MailFake {
         self.assert_sent_where::<M>(|_| true)
     }
 
+    /// Assert that a sent mailable of this type lists the address in `To`, ignoring case and display name.
+    ///
+    /// ```no_run
+    /// # use laravel::mail::{self, Message};
+    /// # let mail = mail::fake();
+    /// mail.assert_sent_to::<Message>("taylor@laravel.com");
+    /// ```
+    ///
+    /// # Panics
+    /// Panics when no sent email of this type lists the recipient in `To`.
+    #[track_caller]
+    pub fn assert_sent_to<M: Mailable>(&self, recipient: impl Into<Address>) -> &Self {
+        self.assert_to::<M>("sent", &self.sent::<M>(), recipient)
+    }
+
     /// Assert that a sent mailable of this type matches the predicate.
     ///
     /// The predicate reads the email, and reads the mailable through
@@ -135,6 +152,21 @@ impl MailFake {
     #[track_caller]
     pub fn assert_queued<M: Mailable>(&self) -> &Self {
         self.assert_queued_where::<M>(|_| true)
+    }
+
+    /// Assert that a queued mailable of this type lists the address in `To`, ignoring case and display name.
+    ///
+    /// ```no_run
+    /// # use laravel::mail::{self, Message};
+    /// # let mail = mail::fake();
+    /// mail.assert_queued_to::<Message>("taylor@laravel.com");
+    /// ```
+    ///
+    /// # Panics
+    /// Panics when no queued email of this type lists the recipient in `To`.
+    #[track_caller]
+    pub fn assert_queued_to<M: Mailable>(&self, recipient: impl Into<Address>) -> &Self {
+        self.assert_to::<M>("queued", &self.queued::<M>(), recipient)
     }
 
     /// Assert that a queued mailable of this type matches the predicate.
@@ -200,6 +232,23 @@ impl MailFake {
             .collect();
 
         matching.into_iter()
+    }
+
+    #[track_caller]
+    fn assert_to<M: Mailable>(
+        &self,
+        delivery: &str,
+        emails: &[impl Deref<Target = Email>],
+        recipient: impl Into<Address>,
+    ) -> &Self {
+        let recipient = recipient.into();
+        assert!(
+            emails.iter().any(|email| email.has_to(recipient.email())),
+            "no `{}` was {delivery} to {recipient}; recorded email: {:?}",
+            type_name::<M>(),
+            self.recorded(),
+        );
+        self
     }
 
     #[track_caller]
@@ -383,9 +432,7 @@ impl Built {
             name: type_name::<M>(),
         }
     }
-}
 
-impl Built {
     /// The mailable's type name.
     pub(crate) const fn name(&self) -> &'static str {
         self.name

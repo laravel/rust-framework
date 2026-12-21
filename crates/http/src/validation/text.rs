@@ -5,10 +5,11 @@ use std::sync::LazyLock;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use regex::Regex;
 use serde::Deserialize;
-use serde_json::Value;
 
 use super::Field;
+use super::decoded::Decoded;
 use super::messages::{Message, float_text};
+use crate::http::input::InputValue;
 
 static ALPHA: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\A[\pL\pM]+\z").expect("valid letter pattern"));
 static ALPHA_NUM: LazyLock<Regex> =
@@ -17,21 +18,21 @@ static ALPHA_DASH: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\A[\pL\pM\pN_-]+\z").expect("valid identifier pattern"));
 
 pub(super) fn min_length(field: &Field<'_>, min: usize) -> Option<Message> {
-    field.value.and_then(Value::as_str).map_or_else(
-        || Some(Message::rule("string")),
+    field.decoded.text_representation().map_or_else(
+        || Some(Message::rule("string").implied_by_type()),
         |text| (text.chars().count() < min).then(|| Message::rule("min_length").with("min", min.to_string())),
     )
 }
 
 pub(super) fn max_length(field: &Field<'_>, max: usize) -> Option<Message> {
-    field.value.and_then(Value::as_str).map_or_else(
-        || Some(Message::rule("string")),
+    field.decoded.text_representation().map_or_else(
+        || Some(Message::rule("string").implied_by_type()),
         |text| (text.chars().count() > max).then(|| Message::rule("max_length").with("max", max.to_string())),
     )
 }
 
 pub(super) fn string(field: &Field<'_>, rule: &'static str, valid: impl FnOnce(&str) -> bool) -> Option<Message> {
-    (!field.value.and_then(Value::as_str).is_some_and(valid)).then(|| Message::rule(rule))
+    (!field.decoded.text_representation().as_deref().is_some_and(valid)).then(|| Message::rule(rule))
 }
 
 pub(super) fn string_or_number(
@@ -39,27 +40,47 @@ pub(super) fn string_or_number(
     rule: &'static str,
     valid: impl FnOnce(&str) -> bool,
 ) -> Option<Message> {
-    (!numeric_text(field).as_deref().is_some_and(valid)).then(|| Message::rule(rule))
+    (!field.decoded.numeric_or_text().as_deref().is_some_and(valid)).then(|| Message::rule(rule))
 }
 
 pub(super) fn string_type(field: &Field<'_>) -> Option<Message> {
-    field
-        .value
-        .is_some_and(|value| !value.is_null() && !value.is_string())
+    if let Some(raw) = field.value {
+        return (!raw.is_null() && !raw.is_string()).then(|| Message::rule("string"));
+    }
+    (!field.decoded.is_missing() && !field.decoded.is_null() && !field.decoded.is_string_like())
         .then(|| Message::rule("string"))
 }
 
 pub(super) fn password(field: &Field<'_>) -> Option<Message> {
     let max = crate::hash::MAX_PASSWORD_BYTES;
     field
-        .value
-        .and_then(Value::as_str)
+        .decoded
+        .as_str()
         .is_some_and(|password| password.len() > max)
         .then(|| Message::rule("max_bytes").with("max", max.to_string()))
 }
 
 pub(super) fn json(field: &Field<'_>) -> Option<Message> {
-    (!field.value.and_then(scalar_text).as_deref().is_some_and(valid_json)).then(|| Message::rule("json"))
+    let text = match field.decoded {
+        Decoded::Raw(raw) => raw_scalar_text(raw),
+        Decoded::Json(value) => match value.as_ref() {
+            serde_json::Value::String(text) => Some(Cow::Borrowed(text.as_str())),
+            serde_json::Value::Number(number) => Some(Cow::Owned(if number.is_f64() {
+                float_text(number.as_f64()?)
+            } else {
+                number.to_string()
+            })),
+            serde_json::Value::Bool(true) => Some(Cow::Borrowed("1")),
+            serde_json::Value::Bool(false) | serde_json::Value::Null => Some(Cow::Borrowed("")),
+            serde_json::Value::Array(_) | serde_json::Value::Object(_) => None,
+        },
+        other => other.numeric_or_text().or(match other {
+            Decoded::Bool(true) => Some(Cow::Borrowed("1")),
+            Decoded::Bool(false) | Decoded::Null => Some(Cow::Borrowed("")),
+            _ => None,
+        }),
+    };
+    (!text.as_deref().is_some_and(valid_json)).then(|| Message::rule("json"))
 }
 
 pub(super) fn digits(field: &Field<'_>, count: usize) -> Option<Message> {
@@ -109,7 +130,9 @@ fn affix(
     expected: bool,
     matches: fn(&str, &str) -> bool,
 ) -> Option<Message> {
-    let valid = numeric_text(field)
+    let valid = field
+        .decoded
+        .numeric_or_text()
         .as_deref()
         .is_some_and(|text| values.iter().filter(|v| !v.is_empty()).any(|v| matches(text, v)) == expected);
     (!valid).then(|| Message::rule(rule).with("values", values.join(", ")))
@@ -120,24 +143,53 @@ pub(super) fn same(field: &Field<'_>, other: &str) -> Option<Message> {
 }
 
 pub(super) fn different(field: &Field<'_>, other: &str) -> Option<Message> {
-    (same_as_other(field, other) && field.get(other).is_some())
-        .then(|| Message::rule("different").with("other", field.other_label(other)))
+    if !field.other_is_present(other) {
+        return None;
+    }
+    same_as_other(field, other).then(|| Message::rule("different").with("other", field.other_label(other)))
 }
 
 fn same_as_other(field: &Field<'_>, other: &str) -> bool {
-    strict_equal(
-        field.value.unwrap_or(&Value::Null),
-        field.get(other).unwrap_or(&Value::Null),
-    )
+    let left = if field.is_present() {
+        field.decoded
+    } else {
+        &Decoded::Null
+    };
+    let right_ref = field.other_is_present(other).then(|| field.other_decoded(other));
+    let right: &Decoded<'_> = right_ref.as_deref().unwrap_or(&Decoded::Null);
+    left == right
 }
 
 pub(super) fn confirmed(field: &Field<'_>) -> Option<Message> {
-    let confirmation =
-        crate::http::input::get(field.input, &format!("{}_confirmation", field.name)).unwrap_or(&Value::Null);
-    field
-        .value
-        .is_none_or(|value| !strict_equal(value, confirmation))
-        .then(|| Message::rule("confirmed"))
+    if !field.is_present() {
+        return Some(Message::rule("confirmed"));
+    }
+    let Some(confirmation) = field.confirmation() else {
+        if field.decoded.is_null() {
+            return None;
+        }
+        return Some(Message::rule("confirmed"));
+    };
+    if let Some(confirm_ops) = field.confirm {
+        let (matched, passwords) = confirm_ops.confirm(confirmation);
+        if let Some(request) = field.request
+            && !passwords.is_empty()
+            && let Some(confirm_path) = field.confirmation_segments()
+        {
+            let prefixed: Vec<Vec<String>> = passwords
+                .into_iter()
+                .map(|mut tail| {
+                    let mut full = confirm_path.clone();
+                    full.append(&mut tail);
+                    full
+                })
+                .collect();
+            request.hide_passwords(prefixed);
+        }
+        return (!matched).then(|| Message::rule("confirmed"));
+    }
+    let matched = field.decoded.matches_confirmation(confirmation);
+    (!matched).then(|| Message::rule("confirmed"))
 }
 
 pub(super) fn hex_color(text: &str) -> bool {
@@ -147,8 +199,7 @@ pub(super) fn hex_color(text: &str) -> bool {
 }
 
 pub(super) fn ulid(text: &str) -> bool {
-    // The parser truncates excess high bits, so check that the ULID fits 128 bits...
-    text.len() == 26 && matches!(text.as_bytes()[0], b'0'..=b'7') && ulid::Ulid::from_string(text).is_ok()
+    text.parse::<crate::str::Ulid>().is_ok()
 }
 
 pub(super) fn base64(text: &str) -> bool {
@@ -187,37 +238,31 @@ pub(super) fn ipv6(text: &str) -> bool {
     text.parse::<Ipv6Addr>().is_ok()
 }
 
-fn numeric_text<'a>(field: &Field<'a>) -> Option<Cow<'a, str>> {
-    field
-        .value
-        .filter(|value| value.is_string() || value.is_number())
-        .and_then(scalar_text)
-}
-
 fn digit_count(field: &Field<'_>) -> Option<usize> {
-    numeric_text(field)
+    field
+        .decoded
+        .numeric_or_text()
         .as_deref()
         .filter(|s| s.bytes().all(|b| b.is_ascii_digit()))
         .map(str::len)
 }
 
 fn choice(field: &Field<'_>, values: &[String]) -> bool {
-    field
-        .value
-        .and_then(scalar_text)
-        .is_some_and(|text| values.iter().any(|v| *v == text))
+    field.is_present() && values.iter().any(|expected| field.decoded.matches_choice(expected))
 }
 
-fn scalar_text(value: &Value) -> Option<Cow<'_, str>> {
-    match value {
-        Value::String(s) => Some(Cow::Borrowed(s)),
-        Value::Number(n) => Some(Cow::Owned(if n.is_f64() {
+pub(super) fn raw_scalar_text(value: &InputValue) -> Option<Cow<'_, str>> {
+    use crate::http::input::InputKind;
+
+    match value.kind() {
+        InputKind::String(s) => Some(Cow::Borrowed(s)),
+        InputKind::Number(n) => Some(Cow::Owned(if n.is_f64() {
             float_text(n.as_f64()?)
         } else {
             n.to_string()
         })),
-        Value::Bool(b) => Some(Cow::Borrowed(if *b { "1" } else { "" })),
-        Value::Null => Some(Cow::Borrowed("")),
+        InputKind::Bool(b) => Some(Cow::Borrowed(if b { "1" } else { "" })),
+        InputKind::Null => Some(Cow::Borrowed("")),
         _ => None,
     }
 }
@@ -291,21 +336,4 @@ pub(super) fn mac_address(s: &str) -> bool {
             b.is_ascii_hexdigit()
         }
     })
-}
-
-fn strict_equal(left: &Value, right: &Value) -> bool {
-    match (left, right) {
-        (Value::Number(left), Value::Number(right)) => super::numeric::same_number(left, right),
-        (Value::Object(left), Value::Object(right)) => {
-            left.len() == right.len()
-                && left
-                    .iter()
-                    .zip(right)
-                    .all(|((lk, lv), (rk, rv))| lk == rk && strict_equal(lv, rv))
-        }
-        (Value::Array(left), Value::Array(right)) => {
-            left.len() == right.len() && left.iter().zip(right).all(|(l, r)| strict_equal(l, r))
-        }
-        _ => left == right,
-    }
 }

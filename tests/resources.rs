@@ -116,9 +116,11 @@ fn configure(routes: impl FnOnce(&mut Router) + 'static) -> ApplicationBuilder {
 
 #[tokio::test]
 async fn every_action_gets_its_conventional_route() {
+    use http::handlers::blog_posts as r#type;
     let app = configure(|route| {
         resource!(photos);
         resource!(http::handlers::blog_posts);
+        resource!(r#type::{show});
         route.post("/publish", photos::publish);
     })
     .create();
@@ -136,6 +138,7 @@ async fn every_action_gets_its_conventional_route() {
         app.request(method.clone(), uri).await.assert_ok().assert_see(expected);
     }
     app.post("/photos/7/publish").await.assert_not_found();
+    app.get("/type/3").await.assert_ok().assert_see("blog_posts.show 3");
     app.get("/blog-posts/3")
         .await
         .assert_ok()

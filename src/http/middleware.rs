@@ -9,6 +9,11 @@
 //! check out the
 //! [middleware guide](https://github.com/laravel/rust-framework/blob/0.x/docs/middleware.md).
 
+#[cfg(feature = "database")]
+mod prevent_stale_database_reads;
+
+#[cfg(feature = "database")]
+pub use self::prevent_stale_database_reads::PreventStaleDatabaseReads;
 pub(crate) use laravel_http::http::middleware::TrustProxies;
 #[doc(inline)]
 pub use laravel_http::http::middleware::{
@@ -16,6 +21,6 @@ pub use laravel_http::http::middleware::{
     SpoofMethods, Throttle, TimedOut, Timeout, TrimStrings, TrustHosts,
 };
 #[doc(inline)]
-pub use laravel_http::routing::ValidateSignature;
+pub use laravel_http::routing::{ValidateSignature, ValidateSignatureIgnoring};
 #[doc(inline)]
-pub use laravel_http::session::PreventRequestForgery;
+pub use laravel_http::session::{PreventRequestForgery, TokenMismatch};

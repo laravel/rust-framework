@@ -31,8 +31,12 @@ pub use self::download::Download;
 pub use self::file::File;
 pub use self::into_response::IntoResponse;
 pub use self::json::Json;
+pub use self::middleware::pipeline::shared;
 #[doc(hidden)]
 pub use self::middleware::pipeline::{__MiddlewareResult, __extract};
+pub use self::middleware::pipeline::{
+    Around, AroundLayer, AroundService, ChainLayer, MiddlewareGroupInternals, call_next,
+};
 pub use self::middleware::pipeline::{
     IntoMiddleware, Layer, Middleware, MiddlewareConfig, MiddlewareGroup, Next, layer,
 };
@@ -44,6 +48,8 @@ pub use self::status::IntoStatusCode;
 pub use self::streamed::{ClientGone, JsonStream, Sender, Streamed};
 pub use self::success::{Created, NoContent};
 pub use self::upload::{PendingStore, UploadedFile};
+#[doc(inline)]
+pub use crate::__redirect as redirect;
 /// Turn an async function into middleware.
 ///
 /// The function takes `request: Request` and `next: Next`. It returns a `Response`, or a

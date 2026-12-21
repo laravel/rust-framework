@@ -32,25 +32,25 @@ mod token;
 mod url;
 
 #[doc(hidden)]
-pub use self::advance::{advance, encode_context, now};
+pub use self::advance::advance;
 #[doc(hidden)]
 pub use self::drivers::Factories;
-pub use self::drivers::{Drivers, StoreDefinition};
+pub use self::drivers::{Drivers, DriversInternals, StoreDefinition};
 pub use self::erased_store::ErasedStore;
 #[doc(hidden)]
 pub use self::fake::Fakes;
 pub use self::fake::{WorkflowFake, fake};
 pub use self::id::RunId;
-pub use self::info::{RunInfo, StepInfo};
+pub use self::info::{RunInfo, RunSummary, StepInfo};
 pub use self::registration::Workflow;
 #[doc(hidden)]
 pub use self::registration::{__Registration, __WorkflowResult};
 pub use self::run::{
     CurrentStep, Inbox, Run, Sleep, Step, StepFailed, TimedWait, Wait, current_step, fatal, retry_after,
 };
+#[doc(hidden)]
+pub use self::start::starting_run;
 pub use self::start::{PendingStart, Started};
-#[cfg(feature = "database")]
-pub use self::store::database::DatabaseStore;
 pub use self::token::Token;
 #[doc(hidden)]
 pub use self::url::TakesResume;
@@ -177,17 +177,17 @@ impl fmt::Display for Status {
     }
 }
 
-/// Give `value` to the runs that wait for `token`, and report whether a run took it.
+/// Give `value` to the run that owns `token`, and report whether one did.
 ///
-/// Runs wait for a token with [`Run::wait_for`] or an [`Inbox`](Run::inbox_for). The token is a
-/// string, or a [`Token<T>`] whose `T` must be the value's type.
+/// A run owns a token from when it first waits for the token with [`Run::wait_for`] or an
+/// [`Inbox`](Run::inbox_for), or from its start when the start
+/// [claims](PendingStart::claim) the token, until it completes, fails, or is cancelled. The token
+/// is a string, or a [`Token<T>`] whose `T` must be the value's type.
 ///
-/// The store adds the value to the token's list. When no run waits for the token yet, the value
-/// stays in the list for the runs that wait later, and `resume` returns [`Resumed::Kept`]. This
-/// way, a webhook that arrives before its run reaches the wait isn't lost. A wait takes the
-/// token's first value, and an inbox reads all of the values in order. A run that has already
-/// taken its value, ended, or been cancelled no longer waits, so the store also keeps a resume
-/// for that run until the run is pruned or `workflow:prune --resumes` deletes the resume.
+/// The run keeps the values it's given in the order they arrived: a wait takes the first, and an
+/// inbox reads them all. When no unfinished run owns the token, such as after the run moved on and
+/// finished, `resume` keeps nothing and returns [`Resumed::NotFound`], so a value never reaches a
+/// run it wasn't sent to.
 ///
 /// Inside a database transaction, the resume happens when the transaction commits. If the
 /// transaction rolls back, the resume doesn't happen.
@@ -204,8 +204,8 @@ impl fmt::Display for Status {
 /// let token = format!("users.{user_id}.subscribed");
 /// let resumed = workflow::resume(token, Subscribed { plan: "pro".into() }).await?;
 ///
-/// if resumed == workflow::Resumed::Kept {
-///     tracing::info!("no run is waiting yet");
+/// if resumed == workflow::Resumed::NotFound {
+///     tracing::info!("no run is waiting for the subscription");
 /// }
 /// # Ok(()) }
 /// ```
@@ -231,18 +231,17 @@ pub fn resume<T: Serialize>(
         let manager = Manager::of(context.services());
         let resume = move || async move {
             let store = manager.store()?;
-            let resumed = store.resume(&token, value).await?;
-            for id in &resumed {
-                if let Some(run) = store.find(*id).await? {
-                    advance::schedule(*id, &run.workflow, &run.connection, &run.queue, None).await?;
+            match store.resume(&token, value).await? {
+                store::Delivery::NotFound => Ok(Resumed::NotFound),
+                store::Delivery::Queued(_) => Ok(Resumed::Delivered),
+                store::Delivery::Due(id) => {
+                    if let Some(run) = store.find(id).await? {
+                        advance::schedule(id, &run.workflow, &run.connection, &run.queue, None).await?;
+                    }
+
+                    Ok(Resumed::Delivered)
                 }
             }
-
-            Ok(if resumed.is_empty() {
-                Resumed::Kept
-            } else {
-                Resumed::Delivered
-            })
         };
 
         #[cfg(feature = "database")]
@@ -259,12 +258,98 @@ pub fn resume<T: Serialize>(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Resumed {
-    /// A run waiting for the token took the value, and the run's next advance is queued.
+    /// The run that owns the token keeps the value, and the run's next advance is queued if it
+    /// was waiting for it.
     Delivered,
-    /// No run waits for the token, so the store keeps the value for the first run that waits.
-    Kept,
+    /// No unfinished run owns the token, so the value went nowhere.
+    NotFound,
     /// The resume waits for the current database transaction to commit.
     Pending,
+}
+
+const DEFAULT_LIMIT: usize = 50;
+
+/// List up to 50 [run summaries](RunSummary) by default, newest first.
+///
+/// ```no_run
+/// use laravel::workflow::{self, RunSummary, Status};
+///
+/// pub async fn failed_charges() -> laravel::Result<Vec<RunSummary>> {
+///     workflow::runs()
+///         .workflow("orders.charge")
+///         .status(Status::Failed)
+///         .attribute("tenant", "acme")
+///         .limit(10)
+///         .await
+/// }
+/// ```
+///
+/// # Errors
+///
+/// Awaiting the list returns an error if the store fails.
+///
+/// # Panics
+///
+/// Panics if called outside an application context.
+#[track_caller]
+pub fn runs() -> PendingRuns {
+    PendingRuns {
+        context: Context::expect("laravel::workflow::runs()"),
+        filter: store::Filter {
+            status: None,
+            workflow: None,
+            attributes: Default::default(),
+            limit: DEFAULT_LIMIT,
+        },
+    }
+}
+
+/// Await the query from [`runs`] to read the matching runs.
+#[derive(Debug)]
+#[must_use = "await the list to read the runs"]
+pub struct PendingRuns {
+    context: Context,
+    filter: store::Filter,
+}
+
+impl PendingRuns {
+    /// Select runs of the workflow registered under this name.
+    pub fn workflow(mut self, name: impl Into<String>) -> Self {
+        self.filter.workflow = Some(name.into());
+        self
+    }
+
+    /// Select runs with this status.
+    pub const fn status(mut self, status: Status) -> Self {
+        self.filter.status = Some(status);
+        self
+    }
+
+    /// Require this attribute. Repeat for each name the run must match.
+    pub fn attribute(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
+        self.filter.attributes.insert(name.into(), value.into());
+        self
+    }
+
+    /// Return at most this many matching runs.
+    pub const fn limit(mut self, limit: usize) -> Self {
+        self.filter.limit = limit;
+        self
+    }
+}
+
+impl std::future::IntoFuture for PendingRuns {
+    type Output = Result<Vec<RunSummary>>;
+    type IntoFuture = futures_util::future::BoxFuture<'static, Self::Output>;
+
+    fn into_future(self) -> Self::IntoFuture {
+        Box::pin(async move {
+            let store = Manager::of(self.context.services()).store()?;
+            let runs = store.list(self.filter).await?;
+
+            Ok(runs.into_iter().map(RunSummary::new).collect())
+        })
+    }
 }
 
 /// Find a run and its steps by the run's ID.
@@ -294,30 +379,23 @@ pub enum Resumed {
 pub fn find(id: RunId) -> impl std::future::Future<Output = Result<Option<RunInfo>>> + Send + 'static {
     let context = Context::expect("laravel::workflow::find()");
 
-    async move {
-        let store = Manager::of(context.services()).store()?;
-        let Some(run) = store.find(id).await? else {
-            return Ok(None);
-        };
-        let entries = store.entries(id).await?;
-
-        Ok(Some(RunInfo::new(run, entries)))
-    }
+    async move { run_info(&*Manager::of(context.services()).store()?, id).await }
 }
 
-/// List the runs that are waiting for a value of `token` now, oldest first.
+/// Find the run that's waiting for a value of `token` now.
 ///
-/// The list includes runs that wait with [`Run::wait_for`] or an [`Inbox`](Run::inbox_for), but
-/// not runs that haven't reached their wait yet. A route may check these runs before it resumes
-/// the token, such as to confirm that the signed-in user may decide on the expense a run is for.
+/// The run waits with [`Run::wait_for`] or an [`Inbox`](Run::inbox_for). A run that owns the token
+/// but hasn't reached its wait yet isn't returned. A route may check the run before it resumes the
+/// token, such as to confirm that the signed-in user may decide on the expense the run is for.
 ///
 /// ```no_run
 /// use laravel::prelude::*;
 /// use laravel::workflow;
 ///
 /// pub async fn decision(Params(expense_id): Params<i64>) -> laravel::Result<Json<workflow::RunInfo>> {
-///     let runs = workflow::waiting_for(format!("expenses.{expense_id}.decision")).await?;
-///     let run = runs.into_iter().next().or_abort(404)?;
+///     let run = workflow::waiting_for(format!("expenses.{expense_id}.decision"))
+///         .await?
+///         .or_abort(404)?;
 ///
 ///     Ok(Json(run))
 /// }
@@ -331,20 +409,59 @@ pub fn find(id: RunId) -> impl std::future::Future<Output = Result<Option<RunInf
 ///
 /// Panics if called outside an application context.
 #[track_caller]
-pub fn waiting_for(token: impl AsRef<str>) -> impl std::future::Future<Output = Result<Vec<RunInfo>>> + Send + 'static {
+pub fn waiting_for(
+    token: impl AsRef<str>,
+) -> impl std::future::Future<Output = Result<Option<RunInfo>>> + Send + 'static {
     let context = Context::expect("laravel::workflow::waiting_for()");
     let token = token.as_ref().to_owned();
 
     async move {
         let store = Manager::of(context.services()).store()?;
-        let mut runs = Vec::new();
-        for id in store.waiting(&token).await? {
-            if let Some(run) = store.find(id).await? {
-                runs.push(RunInfo::new(run, store.entries(id).await?));
-            }
+        match store.waiting(&token).await? {
+            Some(id) => run_info(&*store, id).await,
+            None => Ok(None),
         }
+    }
+}
 
-        Ok(runs)
+async fn run_info(store: &dyn ErasedStore, id: RunId) -> Result<Option<RunInfo>> {
+    let Some(run) = store.find(id).await? else {
+        return Ok(None);
+    };
+
+    Ok(Some(RunInfo::new(run, store.entries(id).await?)))
+}
+
+/// Queue a failed run again, keeping completed steps and resetting failed steps' attempts.
+///
+/// Returns `false` if the run doesn't exist, hasn't failed, or Laravel has purged its data.
+///
+/// ```no_run
+/// # async fn example(run_id: laravel::workflow::RunId) -> laravel::Result<()> {
+/// if !laravel::workflow::retry(run_id).await? {
+///     return Err(laravel::abort_with(409, "This run can't be retried."));
+/// }
+/// # Ok(()) }
+/// ```
+///
+/// # Errors
+///
+/// Returns an error if the store or queue fails.
+///
+/// # Panics
+///
+/// Panics if called outside an application context.
+#[track_caller]
+pub fn retry(id: RunId) -> impl std::future::Future<Output = Result<bool>> + Send + 'static {
+    let context = Context::expect("laravel::workflow::retry()");
+
+    async move {
+        let store = Manager::of(context.services()).store()?;
+        let Some(run) = store.find(id).await? else {
+            return Ok(false);
+        };
+
+        advance::retry(&*store, &run).await
     }
 }
 
@@ -454,9 +571,18 @@ impl Manager {
         }
 
         let created = self.create()?;
-        let mut store = self.store.lock().unwrap_or_else(PoisonError::into_inner);
+        let resolved = {
+            let mut store = self.store.lock().unwrap_or_else(PoisonError::into_inner);
+            match &*store {
+                Some(existing) => Arc::clone(existing),
+                None => {
+                    *store = Some(Arc::clone(&created));
+                    Arc::clone(&created)
+                }
+            }
+        };
 
-        Ok(Arc::clone(store.get_or_insert(created)))
+        Ok(resolved)
     }
 
     fn create(&self) -> Result<Arc<dyn ErasedStore>> {

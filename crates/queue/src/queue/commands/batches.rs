@@ -1,11 +1,11 @@
-use super::failed::{NOT_KEPT, retry_and_report};
+use super::failed::{not_kept, retry_job};
 use crate::Result;
+use crate::console::markup::clean;
 use crate::console::{Commands, Console, clap};
 use crate::container::Inject;
 use crate::queue::QueueManager;
 use crate::queue::batch::BatchId;
 use crate::queue::batch::store::{Prune, Store};
-use crate::queue::payload::unix_now;
 
 pub(super) fn register(commands: &mut Commands) {
     commands.add::<RetryBatch>().add::<PruneBatches>();
@@ -24,8 +24,7 @@ struct RetryBatch {
 impl RetryBatch {
     async fn handle(self, manager: Inject<QueueManager>, console: &mut Console) -> Result<u8> {
         let Some(failed) = manager.failed()? else {
-            console.warn(NOT_KEPT);
-            return Ok(1);
+            return Err(not_kept());
         };
         let store = Store::open(&manager)?;
 
@@ -53,14 +52,29 @@ impl RetryBatch {
                 console.info(format!("Batch `{id}` has no failed jobs."));
                 continue;
             }
+            let mut retried = 0usize;
             for job_id in jobs {
                 match failed.find(job_id).await? {
-                    Some(job) => failing |= !retry_and_report(&manager, &failed, &job, console).await,
+                    Some(job) => match retry_job(&manager, &failed, &job).await {
+                        Ok(()) => retried += 1,
+                        Err(error) => {
+                            console.error(format!(
+                                "failed job `{job_id}` couldn't be retried: {}",
+                                clean(&error.to_string())
+                            ));
+                            failing = true;
+                        }
+                    },
                     None => {
                         console.error(format!("no failed job has the ID `{job_id}`"));
                         failing = true;
                     }
                 }
+            }
+            match retried {
+                0 => {}
+                1 => console.success(format!("1 failed job of batch `{id}` retried.")),
+                count => console.success(format!("{count} failed jobs of batch `{id}` retried.")),
             }
         }
 
@@ -97,8 +111,7 @@ impl PruneBatches {
             let Some(hours) = hours else {
                 continue;
             };
-            let before = unix_now().saturating_sub(i64::from(hours) * 3600);
-            let deleted = store.prune(prune, before).await?;
+            let deleted = store.prune(prune, super::hours_ago(hours)).await?;
             match deleted {
                 0 => console.info(format!("No {kind} batches found.")),
                 1 => console.success(format!("1 {kind} batch deleted.")),

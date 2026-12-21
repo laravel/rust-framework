@@ -1,20 +1,18 @@
-use indexmap::IndexMap;
-use serde_json::Value;
-
+use crate::http::input::InputValue;
 use crate::lang;
 use crate::str::Str;
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct Presentation {
     pub label: Option<String>,
-    pub messages: IndexMap<String, String>,
+    pub invalid: Option<String>,
 }
 
 /// A validation message template and its placeholder replacements.
 ///
 /// Pass a message to [`Field::reject`](super::Field::reject), which fills in the field's label and
-/// applies a named rule's message override. A replacement value is inserted as written, so
-/// placeholders inside it stay as they are.
+/// applies any message attached to the rule with [`Rule::message`](super::Rule::message). A
+/// replacement value is inserted as written, so placeholders inside it stay as they are.
 ///
 /// ```
 /// use laravel::validation::Message;
@@ -45,8 +43,7 @@ impl Message {
     }
 
     /// A built-in rule's message, worded by the application's override or the rule's default.
-    #[doc(hidden)]
-    pub const fn rule(rule: &'static str) -> Self {
+    pub(crate) const fn rule(rule: &'static str) -> Self {
         Self::from_template(Template::Rule(rule))
     }
 
@@ -76,20 +73,29 @@ impl Message {
         self
     }
 
+    pub(super) fn extend_replacements(&mut self, other: Self) {
+        self.replacements.extend(other.replacements);
+    }
+
     pub(crate) fn default_message(&self, path: &str) -> String {
         self.render(path, &Presentation::default(), None)
     }
 
-    /// Render the message for the field at `path`. An `overridden` template wins over the message's own.
+    /// Render the message for the field at `path`. An `overridden` template wins over the message's
+    /// own template, except for type-prerequisite failures (`from_type`), which use the field's
+    /// `invalid` message or the default type message instead of a rule-specific message.
     pub(super) fn render(&self, path: &str, presentation: &Presentation, overridden: Option<&str>) -> String {
-        let template = overridden.unwrap_or_else(|| match &self.template {
-            Template::Text(text) => text,
-            Template::Rule(rule) => presentation
-                .messages
-                .get(*rule)
-                .or_else(|| self.from_type.then(|| presentation.messages.get("invalid")).flatten())
-                .map_or_else(|| default(rule), String::as_str),
-        });
+        let template = match &self.template {
+            Template::Text(text) => overridden.unwrap_or(text),
+            Template::Rule(rule) if self.from_type => presentation.invalid.as_deref().unwrap_or_else(|| default(rule)),
+            Template::Rule(rule) => overridden
+                .or_else(|| {
+                    (*rule == "invalid")
+                        .then_some(presentation.invalid.as_deref())
+                        .flatten()
+                })
+                .unwrap_or_else(|| default(rule)),
+        };
         render(template, path, presentation, &self.replacements)
     }
 }
@@ -106,11 +112,23 @@ impl From<String> for Message {
     }
 }
 
+/// Framework-only [`Message`] operations, unexported by `laravel`.
+pub trait MessageInternals {
+    /// Returns a built-in rule's default message.
+    fn rule(rule: &'static str) -> Self;
+}
+
+impl MessageInternals for Message {
+    fn rule(rule: &'static str) -> Self {
+        Self::rule(rule)
+    }
+}
+
 /// Translates `template` and fills in its placeholders, with the field's translated label for
 /// `:attribute`.
 fn render(template: &str, path: &str, presentation: &Presentation, replacements: &[(&str, String)]) -> String {
     let index = path.split('.').find_map(|part| part.parse::<usize>().ok());
-    let mut parameters = vec![("attribute", label(path, presentation))];
+    let mut parameters = vec![("attribute", label(path, presentation.label.as_deref()))];
     if let Some(index) = index {
         parameters.push(("index", index.to_string()));
         parameters.push(("position", (index as u128 + 1).to_string()));
@@ -125,22 +143,16 @@ fn render(template: &str, path: &str, presentation: &Presentation, replacements:
     lang::replace(&lang::translate(template), &parameters)
 }
 
-/// The field's label, or its path in words, translated into the current language.
-pub(super) fn label(path: &str, presentation: &Presentation) -> String {
-    match &presentation.label {
-        Some(label) => lang::translate(label).into_owned(),
-        None => translated_name(path),
-    }
+/// The declared `label` of the field at `path`, or else its path in words, translated into the
+/// current language.
+pub(super) fn label(path: &str, label: Option<&str>) -> String {
+    label.map_or_else(
+        || lang::translate(&display_name(path)).into_owned(),
+        |label| lang::translate(label).into_owned(),
+    )
 }
 
-/// The field's path in words, translated into the current language.
-pub(super) fn translated_name(path: &str) -> String {
-    let name = display_name(path);
-
-    lang::translate(&name).into_owned()
-}
-
-pub(super) fn display_name(path: &str) -> String {
+fn display_name(path: &str) -> String {
     if path.split('.').any(|segment| segment.parse::<usize>().is_ok()) {
         path.to_owned()
     } else {
@@ -148,18 +160,25 @@ pub(super) fn display_name(path: &str) -> String {
     }
 }
 
-pub(super) fn display_value(value: &Value) -> String {
-    match value {
-        Value::Null => "empty".to_owned(),
-        Value::Array(_) | Value::Object(_) => "array".to_owned(),
-        Value::String(value) => value.clone(),
-        Value::Bool(value) => value.to_string(),
-        Value::Number(number) if number.is_i64() => number.as_i64().expect("the number is an integer").to_string(),
-        Value::Number(number) => float_text(
-            number
-                .as_str()
-                .parse()
-                .expect("JSON numbers have valid floating-point syntax"),
+pub(super) fn display_value(value: &InputValue) -> String {
+    use crate::http::input::InputKind;
+
+    match value.kind() {
+        InputKind::Null => "empty".to_owned(),
+        InputKind::Array(_) | InputKind::Object(_) => "array".to_owned(),
+        InputKind::String(value) => value.to_owned(),
+        InputKind::Bool(value) => value.to_string(),
+        InputKind::File(file) => file.client_name().to_owned(),
+        InputKind::Number(number) => number.as_i64().map_or_else(
+            || {
+                float_text(
+                    number
+                        .as_str()
+                        .parse()
+                        .expect("JSON numbers have valid floating-point syntax"),
+                )
+            },
+            |integer| integer.to_string(),
         ),
     }
 }
@@ -283,6 +302,10 @@ fn default(rule: &str) -> &'static str {
         "prohibited_if" => "The :attribute field is prohibited when :other is :value.",
         "confirmed" => "The :attribute field confirmation does not match.",
         "current_password" => "The password is incorrect.",
+        "password_letters" => "The :attribute field must contain at least one letter.",
+        "password_mixed_case" => "The :attribute field must contain at least one uppercase and one lowercase letter.",
+        "password_numbers" => "The :attribute field must contain at least one number.",
+        "password_symbols" => "The :attribute field must contain at least one symbol.",
         "unique" => "The :attribute has already been taken.",
         "exists" => "The selected :attribute is invalid.",
         "array" => "The :attribute field must be an array.",

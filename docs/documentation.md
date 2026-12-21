@@ -1,5 +1,7 @@
 - ## Getting Started
     - [Installation](installation.md)
+    - [Upgrading](upgrading.md)
+    - [Development](development.md)
     - [Configuration](configuration.md)
     - [Directory Structure](structure.md)
     - [The Prelude](prelude.md)
@@ -41,6 +43,7 @@
     - [Queues](queues.md)
     - [Rate Limiting](rate-limiting.md)
     - [Task Scheduling](scheduling.md)
+    - [WebSockets](websockets.md)
     - [Workflows](workflows.md)
 - ## Database
     - [Getting Started](database.md)
@@ -54,6 +57,7 @@
     - [Getting Started](models.md)
     - [Relationships](model-relationships.md)
     - [Factories](factories.md)
+    - [Search](search.md)
 - ## Security
     - [Authentication](authentication.md)
     - [Authorization](authorization.md)
@@ -62,6 +66,8 @@
     - [Hashing](hashing.md)
     - [Resetting Passwords](passwords.md)
     - [Social Login](social-login.md)
+- ## AI
+    - [AI SDK](ai.md)
 - ## Communication
     - [Mail](mail.md)
     - [Notifications](notifications.md)

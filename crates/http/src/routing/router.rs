@@ -1,12 +1,12 @@
 use std::any::TypeId;
 use std::fmt;
 use std::panic::Location;
+use std::sync::Arc;
 
-use super::handler::{Handler, HandlerId};
-use axum::Extension;
 use axum::routing::{MethodFilter, MethodRouter};
 use http::{Method, StatusCode};
 
+use super::handler::{Handler, HandlerId};
 use super::redirect;
 use super::resource::{Resource, ResourceRoutes};
 use super::table::{CurrentRoute, Group};
@@ -63,8 +63,8 @@ use crate::http::{IntoMiddleware, MiddlewareGroup};
 /// route that doesn't handle `OPTIONS` gets a `200` with that `Allow` header.
 #[derive(Debug, Default)]
 pub struct Router {
-    routes: Vec<Route>,
-    fallbacks: Vec<Route>,
+    pub(super) routes: Vec<Route>,
+    pub(super) fallbacks: Vec<Route>,
     attributes: Attributes,
 }
 
@@ -76,6 +76,7 @@ struct Attributes {
     head: Head,
     excluded: Vec<TypeId>,
     scoped_bindings: ScopedBindings,
+    precognitive: bool,
 }
 
 /// Which nested model bindings of a route must belong to the model of the parameter before them.
@@ -260,8 +261,9 @@ impl Router {
     #[track_caller]
     fn redirect_with(&mut self, from: &str, to: &str, status: StatusCode) -> &mut Route {
         let destination = to.to_owned();
-        let handler = move |Extension(route): Extension<CurrentRoute>| {
-            let destination = redirect::destination(&destination, route.params());
+        let handler = move |request: crate::http::Request| {
+            let params = request.current_route().map_or(&[][..], CurrentRoute::params);
+            let destination = redirect::destination(&destination, params);
             async move { Redirect::to(destination).status(status) }
         };
 
@@ -279,19 +281,20 @@ impl Router {
     /// In a group with a prefix, the fallback handles the URIs under that prefix, so a fallback in
     /// `src/routes/api.rs` handles `/api/...`. The longest matching prefix wins. A later fallback
     /// for the same domain and prefix replaces an earlier one, so the application's fallback takes
-    /// the place of a package's. A fallback accepts the same methods as [`any`](Self::any).
+    /// the place of a package's.
+    ///
+    /// A fallback handles `GET` and `HEAD` requests. Any other request that matches no route gets
+    /// a `404` without running the fallback or its middleware, so a form posted to a missing page
+    /// isn't refused for its CSRF token. The `404` is JSON when the fallback's group is `api`.
     ///
     /// Like other routes, a fallback can add middleware or opt out of it. A fallback has no URL of
     /// its own, so [`url::route`](crate::url::route) doesn't link to it.
     ///
     /// ```
-    /// use laravel::http::middleware::PreventRequestForgery;
     /// use laravel::routing::Router;
     ///
     /// fn routes(route: &mut Router) {
-    ///     route
-    ///         .fallback(|| async { laravel::abort(404) })
-    ///         .without_middleware::<PreventRequestForgery>();
+    ///     route.fallback(|| async { laravel::abort(404) });
     /// }
     /// ```
     #[track_caller]
@@ -300,12 +303,13 @@ impl Router {
         H: Handler<T>,
         T: 'static,
     {
-        // Use explicit methods because route layers can't wrap Axum's method fallback...
-        let fallback = self.route(ANY, "{fallback}", handler, Target::Fallback(HandlerId::of_type::<H>()));
-
-        let index = self.fallbacks.len();
-        self.fallbacks.push(fallback);
-        &mut self.fallbacks[index]
+        let fallback = self.route(
+            &[Method::GET, Method::HEAD],
+            "{fallback}",
+            handler,
+            Target::Fallback(HandlerId::of_type::<H>()),
+        );
+        self.fallbacks.push_mut(fallback)
     }
 
     /// Start a group of routes whose URIs share a prefix.
@@ -340,6 +344,11 @@ impl Router {
     /// Start a group of routes that share middleware.
     pub fn middleware(&mut self, middleware: impl IntoMiddleware) -> RouteGroup<'_> {
         RouteGroup::new(self).middleware(middleware)
+    }
+
+    /// Start a group of routes that accept live validation requests. See [`Route::precognitive`].
+    pub fn precognitive(&mut self) -> RouteGroup<'_> {
+        RouteGroup::new(self).precognitive()
     }
 
     /// Start a group of routes that share head metadata, as [`RouteGroup::with_head`] describes.
@@ -383,8 +392,10 @@ impl Router {
         H: Handler<T>,
         T: 'static,
     {
-        let handler =
-            method_filter(methods).map_or_else(MethodRouter::new, |filter| handler.into_method_router(filter));
+        let (handler, extractors) = method_filter(methods).map_or_else(
+            || (MethodRouter::new(), Arc::from([])),
+            |filter| handler.into_method_router(filter),
+        );
 
         Route {
             methods: methods.to_vec(),
@@ -395,15 +406,13 @@ impl Router {
             head: self.attributes.head.clone(),
             excluded: self.attributes.excluded.clone(),
             scoped_bindings: self.attributes.scoped_bindings,
+            precognitive: self.attributes.precognitive,
             target,
             problem: None,
             handler,
+            extractors,
             location: Location::caller(),
         }
-    }
-
-    pub(crate) fn into_parts(self) -> (Vec<Route>, Vec<Route>) {
-        (self.routes, self.fallbacks)
     }
 }
 
@@ -460,6 +469,12 @@ impl<'a> RouteGroup<'a> {
     /// Add middleware to the group's routes.
     pub fn middleware(mut self, middleware: impl IntoMiddleware) -> Self {
         self.attributes.middleware.append(middleware);
+        self
+    }
+
+    /// Enable [`Route::precognitive`] for each route in this group.
+    pub fn precognitive(mut self) -> Self {
+        self.attributes.precognitive = true;
         self
     }
 
@@ -527,9 +542,8 @@ impl<'a> RouteGroup<'a> {
     /// Register the group's routes.
     pub fn group(self, routes: impl FnOnce(&mut Router)) {
         let mut group = Router {
-            routes: Vec::new(),
-            fallbacks: Vec::new(),
             attributes: self.attributes,
+            ..Router::default()
         };
 
         routes(&mut group);
@@ -551,9 +565,11 @@ pub struct Route {
     pub(crate) head: Head,
     pub(crate) excluded: Vec<TypeId>,
     pub(crate) scoped_bindings: ScopedBindings,
+    pub(crate) precognitive: bool,
     pub(crate) target: Target,
     pub(crate) problem: Option<String>,
     pub(crate) handler: MethodRouter,
+    pub(crate) extractors: Arc<[TypeId]>,
     pub(crate) location: &'static Location<'static>,
 }
 
@@ -597,6 +613,22 @@ impl fmt::Display for Target {
 }
 
 impl Route {
+    /// Enable live validation. A Precognition request extracts the handler's arguments,
+    /// including `Valid<T>` or `ValidRequest<T>`, without running the handler itself.
+    ///
+    /// ```
+    /// # use laravel::{routing::Router, validation::Valid};
+    /// # #[laravel::input] #[validate(anyone)] struct StorePost { title: String }
+    /// # async fn store(form: Valid<StorePost>) {}
+    /// # fn routes(route: &mut Router) {
+    /// route.post("/posts", store).precognitive();
+    /// # }
+    /// ```
+    pub fn precognitive(&mut self) -> &mut Self {
+        self.precognitive = true;
+        self
+    }
+
     /// Add middleware to the route.
     pub fn middleware(&mut self, middleware: impl IntoMiddleware) -> &mut Self {
         self.middleware.append(middleware);

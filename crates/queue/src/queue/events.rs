@@ -51,6 +51,12 @@ pub struct JobProcessed {
     pub outcome: JobOutcome,
     /// How long the attempt took, including its `failed` hook.
     pub duration: ExactDuration,
+    /// The error the attempt ended with, if any.
+    ///
+    /// This is `Some` for [`JobOutcome::Retrying`] and [`JobOutcome::Failed`], and for
+    /// [`JobOutcome::Released`] when a [`TooManyAttempts`](crate::rate_limit::TooManyAttempts)
+    /// error released the job.
+    pub error: Option<crate::Error>,
 }
 
 /// The event dispatched when a job fails for good, after the job's `failed` hook runs.
@@ -79,6 +85,9 @@ pub enum JobOutcome {
     /// A later dispatch of the debounced job replaced this one, so the job was removed without
     /// running.
     Debounced,
+    /// The row of one of the job's models was gone, so the job was removed without running, and
+    /// its chain ended.
+    MissingModels,
     /// The attempt failed, and the job will be retried after its backoff.
     Retrying,
     /// The attempt failed, and the job failed for good.
@@ -92,6 +101,7 @@ impl fmt::Display for JobOutcome {
             Self::Released => "released",
             Self::Deleted => "deleted",
             Self::Debounced => "debounced",
+            Self::MissingModels => "missing models",
             Self::Retrying => "retrying",
             Self::Failed => "failed",
         })

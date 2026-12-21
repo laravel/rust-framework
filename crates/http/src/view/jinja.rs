@@ -5,12 +5,12 @@ mod routes;
 use std::fmt;
 use std::sync::{Arc, PoisonError, RwLock, Weak};
 
-use minijinja::value::{Kwargs, Object, Rest, ValueKind, merge_maps};
+use minijinja::value::{Enumerator, Kwargs, Object, ObjectRepr, Rest, ValueKind, merge_maps};
 use minijinja::{AutoEscape, Environment, ErrorKind, Output, State, UndefinedBehavior, Value};
 
-use super::{Engine, Format, Html, Template, TemplateError, ViewFinder};
+use super::{DataLayers, Engine, Format, Html, Template, TemplateError, ViewFinder};
 use crate::error::Result;
-use crate::html::escape;
+use crate::html::{escape, write_escaped};
 use crate::session::Session;
 
 pub(crate) type Configure = Arc<dyn Fn(&mut Environment<'static>) + Send + Sync>;
@@ -62,7 +62,7 @@ impl MiniJinja {
         let prepare = || {
             Arc::new(Prepared {
                 environment: self.environment(template),
-                shared: json_map(template.data_layers().shared),
+                shared: Value::from_serialize(template.data_layers().shared),
             })
         };
 
@@ -148,6 +148,7 @@ impl MiniJinja {
         environment.add_function("vite_react_refresh", || {
             Value::from_safe_string(super::vite_react_refresh().into_string())
         });
+        environment.add_function("csp_nonce", || super::csp_nonce().unwrap_or_default());
         environment.add_function("head", |state: &State| {
             if state.lookup("inertia_head").is_some() {
                 return Err(minijinja::Error::new(
@@ -179,18 +180,18 @@ impl MiniJinja {
             |state: &State, name: &str| -> Result<Value, minijinja::Error> {
                 Ok(needed_session(state, "session")?
                     .get::<serde_json::Value>(name)
-                    .map_or_else(|| Value::from(()), |value| json_value(&value)))
+                    .map_or_else(|| Value::from(()), |value| Value::from_serialize(&value)))
             },
         );
 
         environment.add_function("error", error);
         environment.add_function("old", |state: &State, name: &str, default: Option<Value>| {
-            session(state)
-                .and_then(|session| session.old::<serde_json::Value>(name))
-                .map_or_else(
-                    || default.unwrap_or_else(|| Value::from(())),
-                    |value| json_value(&value),
-                )
+            let value = old_input(state, name)
+                .or_else(|| session(state).and_then(|session| session.old::<serde_json::Value>(name)));
+            value.map_or_else(
+                || default.unwrap_or_else(|| Value::from(())),
+                |value| Value::from_serialize(&value),
+            )
         });
 
         for configure in template.minijinja {
@@ -203,7 +204,10 @@ impl MiniJinja {
 
 /// `__("Welcome back, :name!", name=user.name)`: the text in the current language, with its
 /// placeholders filled in from the keyword arguments.
-#[expect(clippy::needless_pass_by_value, reason = "MiniJinja passes keyword arguments by value")]
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "MiniJinja passes keyword arguments by value"
+)]
 fn translate(text: &str, replacements: Kwargs) -> Result<String, minijinja::Error> {
     let replacements = replacements
         .args()
@@ -232,12 +236,18 @@ impl Engine for MiniJinja {
         let session = template
             .session()
             .map(|session| Value::from_iter([(SESSION, Value::from_object(TemplateSession(session.clone())))]));
+        let old = template
+            .old_input()
+            .map(|input| Value::from_iter([(OLD_INPUT, Value::from_object(TemplateOldInput(input.clone())))]));
         let context = merge_maps([
             session.unwrap_or_default(),
+            old.unwrap_or_default(),
             prepared.shared.clone(),
-            json_map(layers.request),
-            json_map(layers.view),
+            Value::from_serialize(layers.request),
+            Value::from_serialize(layers.view),
+            error_context(&layers),
             Value::from(markup),
+            Value::from_iter(template.values.iter().cloned()),
         ]);
 
         let failed = |error: minijinja::Error| template_error(error, template, &prepared.environment);
@@ -265,11 +275,93 @@ impl fmt::Debug for MiniJinja {
 
 /// The context key of the session the template was rendered with, which no template variable can name.
 const SESSION: &str = "laravel::session";
+/// The context key of old input attached directly to a view, which no template variable can name.
+const OLD_INPUT: &str = "laravel::old_input";
 
 #[derive(Debug)]
 struct TemplateSession(Session);
 
 impl Object for TemplateSession {}
+
+#[derive(Debug)]
+struct TemplateOldInput(serde_json::Map<String, serde_json::Value>);
+
+impl Object for TemplateOldInput {}
+
+/// Validation errors: one form's errors by field path, or every form's errors by form name. A
+/// missing field yields an empty list and a missing form an empty bag, so templates can loop over
+/// `errors.email` or `form_errors.login.email` without guarding each step, while
+/// `{% if errors %}` and `|items` reflect only what failed.
+#[derive(Debug)]
+enum Errors {
+    Fields(serde_json::Map<String, serde_json::Value>),
+    Forms(serde_json::Map<String, serde_json::Value>),
+}
+
+impl Errors {
+    const fn map(&self) -> &serde_json::Map<String, serde_json::Value> {
+        match self {
+            Self::Fields(map) | Self::Forms(map) => map,
+        }
+    }
+}
+
+impl Object for Errors {
+    fn repr(self: &Arc<Self>) -> ObjectRepr {
+        ObjectRepr::Map
+    }
+
+    fn is_true(self: &Arc<Self>) -> bool {
+        !self.map().is_empty()
+    }
+
+    fn enumerator_len(self: &Arc<Self>) -> Option<usize> {
+        Some(self.map().len())
+    }
+
+    fn enumerate(self: &Arc<Self>) -> Enumerator {
+        Enumerator::Values(self.map().keys().cloned().map(Value::from).collect())
+    }
+
+    fn get_value(self: &Arc<Self>, key: &Value) -> Option<Value> {
+        let value = self.map().get(key.as_str()?);
+
+        Some(match (&**self, value) {
+            (Self::Fields(_), Some(messages)) => Value::from_serialize(messages),
+            (Self::Fields(_), None) => Value::from(Vec::<Value>::new()),
+            (Self::Forms(_), Some(serde_json::Value::Object(bag))) => Value::from_object(Self::Fields(bag.clone())),
+            (Self::Forms(_), Some(other)) => Value::from_serialize(other),
+            (Self::Forms(_), None) => Value::from_object(Self::Fields(serde_json::Map::new())),
+        })
+    }
+}
+
+/// The `errors` and `form_errors` the template reads, unless the view's data gives either one a
+/// value that isn't a map.
+fn error_context(layers: &DataLayers<'_>) -> Value {
+    let find = |name: &str| match layers
+        .view
+        .get(name)
+        .or_else(|| layers.request.get(name))
+        .or_else(|| layers.shared.get(name))
+    {
+        Some(serde_json::Value::Object(map)) => Some(map.clone()),
+        Some(_) => None,
+        None => Some(serde_json::Map::new()),
+    };
+
+    let errors = find("errors").map(|map| ("errors", Value::from_object(Errors::Fields(map))));
+    let forms = find("form_errors").map(|map| ("form_errors", Value::from_object(Errors::Forms(map))));
+
+    Value::from_iter(errors.into_iter().chain(forms))
+}
+
+/// The old input attached directly to the view with `View::with_input`.
+fn old_input(state: &State<'_, '_>, name: &str) -> Option<serde_json::Value> {
+    let lookup = state.lookup(OLD_INPUT)?;
+    let input = lookup.downcast_object_ref::<TemplateOldInput>()?;
+    crate::http::input::get(&input.0, name).cloned()
+}
 
 /// The session that the template was rendered with, never the current request's session. An
 /// email rendered during a request has no session.
@@ -303,37 +395,6 @@ fn strings(args: &[Value]) -> Result<Vec<String>, minijinja::Error> {
         }
     }
     Ok(strings)
-}
-
-fn json_map(map: &serde_json::Map<String, serde_json::Value>) -> Value {
-    map.iter()
-        .map(|(name, value)| (name.clone(), json_value(value)))
-        .collect()
-}
-
-/// Converts a JSON value into a template value.
-///
-/// `Value::from_serialize` can't do this, because `serde_json` serializes a number as a map when
-/// its `arbitrary_precision` feature is on, as it is here.
-pub fn json_value(value: &serde_json::Value) -> Value {
-    match value {
-        serde_json::Value::Null => Value::from(()),
-        serde_json::Value::Bool(value) => Value::from(*value),
-        serde_json::Value::String(value) => Value::from(value.clone()),
-        serde_json::Value::Array(values) => values.iter().map(json_value).collect(),
-        serde_json::Value::Object(map) => json_map(map),
-        serde_json::Value::Number(number) => {
-            if let Some(value) = number.as_i64() {
-                Value::from(value)
-            } else if let Some(value) = number.as_u64() {
-                Value::from(value)
-            } else if let Some(value) = number.as_f64().filter(|value| value.is_finite()) {
-                Value::from(value)
-            } else {
-                Value::from(number.to_string())
-            }
-        }
-    }
 }
 
 fn load(finder: &Weak<ViewFinder>, extension: &str, name: &str) -> Result<Option<String>, minijinja::Error> {
@@ -395,7 +456,7 @@ fn format(output: &mut Output<'_>, state: &State<'_, '_>, value: &Value) -> Resu
         return minijinja::escape_formatter(output, state, value);
     }
     match value.as_str() {
-        Some(text) => Ok(output.write_str(&escape(text))?),
+        Some(text) => Ok(write_escaped(text, output)?),
         None => minijinja::escape_formatter(output, state, value),
     }
 }
@@ -481,6 +542,7 @@ fn hidden_helpers<'e>(
                 .iter()
                 .any(|layer| layer.contains_key(*name))
                 || layers.markup.iter().any(|(markup, _)| markup == name)
+                || template.values.iter().any(|(value, _)| value == name)
         })
         .collect();
     hidden.sort_unstable();

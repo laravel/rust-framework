@@ -24,7 +24,8 @@ use crate::testing::fake_stack::{FakeGuard, FakeStack};
 /// removes this fake, and any fake that was active before it becomes active again. The
 /// application's HTTP requests, console commands, and application scopes share the fake, but
 /// separate applications never do. Faked requests run through the client's hooks and retries as
-/// real requests do, without waiting between attempts.
+/// real requests do, without waiting between attempts. Each skipped wait still counts toward the
+/// request's [`total_timeout`](super::PendingRequest::total_timeout).
 ///
 /// # Panics
 ///
@@ -311,8 +312,8 @@ impl FakeResponse {
         self
     }
 
-    fn into_response(self, request: &Request) -> Response {
-        Response::new(self.status, self.headers, self.body, request.url.clone())
+    fn into_response(self, request: &Request, redact_url: bool) -> Response {
+        Response::new(self.status, self.headers, self.body, request.url.clone(), redact_url)
     }
 }
 
@@ -369,13 +370,13 @@ enum Kind {
 impl FakeHandler {
     /// Answer the request. The framework calls it without holding any fake's lock, so callbacks
     /// may reenter.
-    fn respond(self, request: &Request) -> Result<Response, Error> {
+    fn respond(self, request: &Request, redact_url: bool) -> Result<Response, Error> {
         match self.0 {
-            Kind::Response(response) => Ok(response.into_response(request)),
-            Kind::FailedConnection => Err(Error::Connection(ConnectionError::faked(&request.url))),
-            Kind::Callback(respond) => respond(request).respond(request),
+            Kind::Response(response) => Ok(response.into_response(request, redact_url)),
+            Kind::FailedConnection => Err(Error::Connection(ConnectionError::faked(&request.url, redact_url))),
+            Kind::Callback(respond) => respond(request).respond(request, redact_url),
             Kind::Sequence(sequence) => match next(&sequence) {
-                Some(handler) => handler.respond(request),
+                Some(handler) => handler.respond(request, redact_url),
                 None => Err(Error::Invalid(InvalidRequest::new(format!(
                     "the fake response sequence for {} {} has no responses left: add more, or one \
                      to give `when_empty`",
@@ -490,7 +491,7 @@ pub(crate) enum Answer {
 }
 
 impl Recording {
-    pub(super) fn answer(&self, request: &Request) -> Answer {
+    pub(super) fn answer(&self, request: &Request, redact_url: bool) -> Answer {
         let (handler, allowed, prevent_stray_requests) = {
             let state = self.lock();
             let handler = state
@@ -498,13 +499,13 @@ impl Recording {
                 .iter()
                 .find(|(pattern, _)| matches(pattern, request.url()))
                 .map(|(_, handler)| handler.clone());
-            let allowed = state.allowed.iter().any(|pattern| matches(pattern, request.url()));
+            let allowed = handler.is_none() && state.allowed.iter().any(|pattern| matches(pattern, request.url()));
 
             (handler, allowed, state.prevent_stray_requests)
         };
 
         match handler {
-            Some(handler) => Answer::Faked(handler.respond(request)),
+            Some(handler) => Answer::Faked(handler.respond(request, redact_url)),
             None if allowed => Answer::Allowed,
             None if prevent_stray_requests => Answer::Stray(Error::Invalid(InvalidRequest::stray(format!(
                 "no fake matches the request {} {}, and stray requests are prevented: fake it with \
@@ -512,12 +513,12 @@ impl Recording {
                 request.method(),
                 request.url()
             )))),
-            None => Answer::Faked(Ok(response().into_response(request))),
+            None => Answer::Faked(Ok(response().into_response(request, redact_url))),
         }
     }
 
-    pub(super) fn record(&self, request: &Request, response: Option<Response>) {
-        self.lock().sent.push((request.clone(), response));
+    pub(super) fn record(&self, request: Request, response: Option<Response>) {
+        self.lock().sent.push((request, response));
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {

@@ -1,16 +1,12 @@
-use crate::console::ConsoleInternals as _;
-use std::collections::BTreeMap;
-
 use comfy_table::Cell;
 use jiff::{SignedDuration, Timestamp};
 
 use super::advance::{self, now};
-use super::store::{Entry, Filter, RunRecord};
-use super::store::{EntryStatus, Kind};
+use super::store::{Entry, EntryStatus, Filter, Kind, RunRecord};
 use super::{Manager, RunId, Status};
 use crate::Result;
-use crate::console::theme::{Tone, type_label};
-use crate::console::{Commands, Console, clap};
+use crate::console::theme::{Tone, elapsed, type_label};
+use crate::console::{Commands, Console, ConsoleInternals as _, clap};
 use crate::context::{Context, Internals};
 
 pub fn register(commands: &mut Commands) {
@@ -25,6 +21,14 @@ pub fn register(commands: &mut Commands) {
 
 fn store() -> Result<std::sync::Arc<dyn super::ErasedStore>> {
     Manager::of(Context::expect("a workflow command").services()).store()
+}
+
+/// The run with the ID a user typed, or `None` when no run has it or it isn't a run ID.
+async fn find(store: &dyn super::ErasedStore, id: &str) -> Result<Option<RunRecord>> {
+    match id.parse() {
+        Ok(id) => store.find(id).await,
+        Err(_) => Ok(None),
+    }
 }
 
 fn missing(id: &str) -> String {
@@ -58,7 +62,7 @@ const fn entry_tone(status: EntryStatus) -> Tone {
 /// Which runs `workflow:list` and `workflow:cancel` select.
 #[derive(clap::Args)]
 struct Select {
-    /// Only runs with this status: pending, running, waiting, completed, failed or cancelled.
+    /// Only runs with this status: pending, running, waiting, completed, failed, or cancelled.
     #[arg(long, value_name = "STATUS", value_parser = parse_status)]
     status: Option<Status>,
     /// Only runs of the workflow with this registered name.
@@ -68,7 +72,7 @@ struct Select {
     #[arg(long = "attribute", value_name = "NAME=VALUE", value_parser = parse_attribute)]
     attributes: Vec<(String, String)>,
     /// Select at most this many runs.
-    #[arg(long, default_value_t = 50, value_name = "COUNT")]
+    #[arg(long, default_value_t = super::DEFAULT_LIMIT, value_name = "COUNT")]
     limit: usize,
 }
 
@@ -89,7 +93,7 @@ impl Select {
 
 fn parse_status(status: &str) -> Result<Status, String> {
     Status::from_name(status)
-        .ok_or_else(|| "expected pending, running, waiting, completed, failed or cancelled".to_owned())
+        .ok_or_else(|| "expected pending, running, waiting, completed, failed, or cancelled".to_owned())
 }
 
 fn parse_attribute(attribute: &str) -> Result<(String, String), String> {
@@ -110,35 +114,12 @@ struct List {
     json: bool,
 }
 
-/// A run as `workflow:list --json` prints it.
-#[derive(serde::Serialize)]
-struct Listed<'a> {
-    id: RunId,
-    workflow: &'a str,
-    status: Status,
-    attributes: &'a BTreeMap<String, String>,
-    wake_at: Option<Timestamp>,
-    created_at: Timestamp,
-    finished_at: Option<Timestamp>,
-}
-
 #[crate::console::command]
 impl List {
     async fn handle(self, console: &mut Console) -> Result<()> {
         let runs = store()?.list(self.select.filter()).await?;
         if self.json {
-            let listed: Vec<Listed<'_>> = runs
-                .iter()
-                .map(|run| Listed {
-                    id: run.id,
-                    workflow: &run.workflow,
-                    status: run.status,
-                    attributes: &run.attributes,
-                    wake_at: run.wake_at.filter(|_| !run.status.has_ended()),
-                    created_at: run.created_at,
-                    finished_at: run.finished_at,
-                })
-                .collect();
+            let listed: Vec<_> = runs.into_iter().map(super::RunSummary::new).collect();
             console.line(serde_json::to_string(&listed)?);
             return Ok(());
         }
@@ -178,11 +159,7 @@ struct Show {
 impl Show {
     async fn handle(self, console: &mut Console) -> Result<u8> {
         let store = store()?;
-        let found = match self.id.parse() {
-            Ok(id) => store.find(id).await?,
-            Err(_) => None,
-        };
-        let Some(run) = found else {
+        let Some(run) = find(&*store, &self.id).await? else {
             console.error(missing(&self.id));
             return Ok(1);
         };
@@ -241,7 +218,12 @@ fn show(run: &RunRecord, entries: &[Entry], console: &mut Console) {
             let took = entry
                 .finished_at
                 .map(|finished_at| {
-                    crate::time::ExactDuration::from(finished_at.duration_since(entry.started_at)).to_string()
+                    elapsed(
+                        finished_at
+                            .duration_since(entry.started_at)
+                            .try_into()
+                            .unwrap_or_default(),
+                    )
                 })
                 .unwrap_or_default();
             vec![
@@ -275,22 +257,17 @@ impl Retry {
         let store = store()?;
         let mut failing = false;
         for given in &self.ids {
-            let found = match given.parse() {
-                Ok(id) => store.find(id).await?,
-                Err(_) => None,
-            };
-            let Some(run) = found else {
+            let Some(run) = find(&*store, given).await? else {
                 console.error(missing(given));
                 failing = true;
                 continue;
             };
             let id = run.id;
-            if !store.retry(id, now()).await? {
-                console.error(format!("workflow run `{id}` hasn't failed"));
+            if !advance::retry(&*store, &run).await? {
+                console.error(format!("workflow run `{id}` hasn't failed, or its data was deleted"));
                 failing = true;
                 continue;
             }
-            advance::schedule(id, &run.workflow, &run.connection, &run.queue, None).await?;
             console.success(format!("Workflow run `{id}` retried."));
         }
 
@@ -318,25 +295,22 @@ struct Cancel {
 impl Cancel {
     async fn handle(self, console: &mut Console) -> Result<u8> {
         let context = Context::expect("a workflow command");
+        let store = store()?;
         let mut failing = false;
         let ids = if self.ids.is_empty() {
             if self.select.is_empty() {
-                console.error(
-                    "give the IDs of the runs to cancel, or select them with `--status`, `--name` or `--attribute`",
-                );
-                return Ok(1);
+                return Ok(console.usage_error(
+                    "workflow:cancel",
+                    "give the IDs of the runs to cancel, or select them with `--status`, `--name`, or `--attribute`",
+                ));
             }
             if self.select.status.is_some_and(Status::has_ended) {
-                console.error("a run that has completed, failed or been cancelled can't be cancelled");
-                return Ok(1);
+                return Ok(console.usage_error(
+                    "workflow:cancel",
+                    "a run that has completed, failed, or been cancelled can't be cancelled",
+                ));
             }
-            let ids: Vec<RunId> = store()?
-                .list(self.select.filter())
-                .await?
-                .into_iter()
-                .filter(|run| !run.status.has_ended())
-                .map(|run| run.id)
-                .collect();
+            let ids = select_unfinished(&*store, self.select.filter()).await?;
             if ids.is_empty() {
                 console.info("No unfinished workflow runs found.");
                 return Ok(0);
@@ -352,8 +326,10 @@ impl Cancel {
             ids
         } else {
             if !self.select.is_empty() {
-                console.error("give either the IDs of the runs to cancel or filters, not both");
-                return Ok(1);
+                return Ok(console.usage_error(
+                    "workflow:cancel",
+                    "give either the IDs of the runs to cancel or filters, not both",
+                ));
             }
             let mut ids = Vec::new();
             for given in &self.ids {
@@ -374,7 +350,7 @@ impl Cancel {
                 continue;
             }
             failing = true;
-            if store()?.find(id).await?.is_some() {
+            if store.find(id).await?.is_some() {
                 console.error(format!("workflow run `{id}` has already ended"));
             } else {
                 console.error(missing(&id.to_string()));
@@ -383,6 +359,27 @@ impl Cancel {
 
         Ok(u8::from(failing))
     }
+}
+
+async fn select_unfinished(store: &dyn super::ErasedStore, filter: Filter) -> Result<Vec<RunId>> {
+    let statuses = match filter.status {
+        Some(status) => vec![status],
+        None => vec![Status::Pending, Status::Running, Status::Waiting],
+    };
+    let mut runs = Vec::new();
+    for status in statuses {
+        runs.extend(
+            store
+                .list(Filter {
+                    status: Some(status),
+                    ..filter.clone()
+                })
+                .await?,
+        );
+    }
+    runs.sort_by_key(|run| std::cmp::Reverse(run.id));
+
+    Ok(runs.into_iter().take(filter.limit).map(|run| run.id).collect())
 }
 
 /// Wake overdue workflow runs.
@@ -414,9 +411,6 @@ struct Prune {
     /// Delete runs that finished more than this many hours ago.
     #[arg(long, default_value_t = 24, value_name = "HOURS")]
     hours: u32,
-    /// Also delete resumed values that no run has taken in this many hours.
-    #[arg(long, value_name = "HOURS")]
-    resumes: Option<u32>,
 }
 
 fn hours_ago(hours: u32) -> Timestamp {
@@ -433,14 +427,6 @@ impl Prune {
             0 => console.info("No finished workflow runs found."),
             1 => console.success("1 workflow run deleted."),
             deleted => console.success(format!("{deleted} workflow runs deleted.")),
-        }
-        let Some(hours) = self.resumes else {
-            return Ok(());
-        };
-        match store.prune_resumes(hours_ago(hours)).await? {
-            0 => console.info("No unclaimed resumes found."),
-            1 => console.success("1 unclaimed resume deleted."),
-            deleted => console.success(format!("{deleted} unclaimed resumes deleted.")),
         }
         Ok(())
     }

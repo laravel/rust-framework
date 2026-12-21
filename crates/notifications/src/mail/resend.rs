@@ -25,6 +25,7 @@ use serde_json::{Map, Value, json};
 use super::{Email, SentMessage, Transport, TransportOption};
 use crate::config::mail::Resend;
 use crate::http::client::{self, Client};
+use crate::queue::delivery::Rejection;
 use crate::{Error, Result};
 
 /// A published Resend template that supplies the email's body, with its variables.
@@ -95,7 +96,9 @@ impl ResendTransport {
 impl Transport for ResendTransport {
     async fn send(&self, email: &Email) -> Result<SentMessage> {
         if self.settings.key.is_empty() {
-            return Err(crate::error::fail("the Resend mailer has no API key; set `RESEND_KEY`"));
+            return Err(crate::error::fail(
+                "the Resend mailer has no API key; set `RESEND_API_KEY`",
+            ));
         }
         let body = payload(email).await?;
 
@@ -108,10 +111,9 @@ impl Transport for ResendTransport {
             .send()
             .await
             .map_err(|error| {
-                Error::new(
-                    500,
-                    anyhow::Error::new(error).context("couldn't send the email to Resend"),
-                )
+                use crate::error::ErrorInternals as _;
+
+                Error::wrap(error, "couldn't send the email to Resend")
             })?;
         if !response.successful() {
             return Err(rejection(response));
@@ -201,18 +203,13 @@ async fn payload(email: &Email) -> Result<Value> {
 }
 
 /// Resend's error, with the response as its source so a queued email can tell a rejection from
-/// an outage...
+/// an outage.
 fn rejection(response: client::Response) -> Error {
-    let status = response.status();
     let message = response
         .json::<Value>()
         .ok()
         .and_then(|body| body.get("message").and_then(Value::as_str).map(str::to_owned))
         .unwrap_or_else(|| response.text().into_owned());
-    let reason = format!("Resend rejected the email with HTTP {}: {message}", status.as_u16());
 
-    Error::new(
-        500,
-        anyhow::Error::new(client::Error::Status(Box::new(response))).context(reason),
-    )
+    Error::new(500, Rejection::new("Resend", "email", response, message))
 }

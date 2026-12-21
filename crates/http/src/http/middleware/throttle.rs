@@ -3,16 +3,18 @@
 use std::fmt::Write as _;
 
 use http::HeaderValue;
+use jiff::ZonedDateTimeArithmetic;
 
 use crate::error::Result;
 use crate::http::{Middleware, Next};
 use crate::http::{Request, Response};
+use crate::rate_limit::LimitInternals as _;
 use crate::rate_limit::{Bucket, Limit, Quota};
 
 /// Limits how many requests each client may make, such as 60 a minute.
 ///
 /// `Throttle` counts each logged-in user's requests by the user's type and ID, and each guest's
-/// requests by IP address. A request over the limit doesn't reach the handler. Instead, it gets a
+/// requests by IPv4 address or IPv6 `/64` network. A request over the limit gets a
 /// `429 Too Many Requests` response with a `Retry-After` header. The counts live in the default
 /// cache store.
 ///
@@ -23,17 +25,17 @@ use crate::rate_limit::{Bucket, Limit, Quota};
 /// use laravel::rate_limit::Limit;
 ///
 /// # fn routes(route: &mut Router) {
-/// route.post("/messages", store).middleware(Throttle::new(Limit::per_minute(60)));
+/// route.post("/messages", store).middleware(Throttle::per_minute(60));
 ///
 /// route
 ///     .post("/exports", store)
-///     .middleware(Throttle::new(Limit::per_minute(10)).and(Limit::per_day(100)));
+///     .middleware(Throttle::per_minute(10).and(Limit::per_day(100)));
 /// # }
 /// ```
 ///
 /// Routes with equal throttles share each client's count, unless a [`bucket`](Self::bucket) gives
 /// them separate counts. A throttle in the global middleware runs before the session starts, so it
-/// counts every client by IP address.
+/// counts every client as a guest.
 ///
 /// Each response has `X-RateLimit-Limit` and `X-RateLimit-Remaining` headers. When several
 /// throttles count a request, the headers report the throttle with the fewest requests left.
@@ -62,6 +64,61 @@ impl Throttle {
         }
     }
 
+    /// Limit each client to `max` requests a second.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `max` is zero.
+    #[must_use]
+    #[track_caller]
+    pub fn per_second(max: u32) -> Self {
+        Self::new(Limit::per_second(max))
+    }
+
+    /// Limit each client to `max` requests a minute.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `max` is zero.
+    #[must_use]
+    #[track_caller]
+    pub fn per_minute(max: u32) -> Self {
+        Self::new(Limit::per_minute(max))
+    }
+
+    /// Limit each client to `max` requests an hour.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `max` is zero.
+    #[must_use]
+    #[track_caller]
+    pub fn per_hour(max: u32) -> Self {
+        Self::new(Limit::per_hour(max))
+    }
+
+    /// Limit each client to `max` requests a day.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `max` is zero.
+    #[must_use]
+    #[track_caller]
+    pub fn per_day(max: u32) -> Self {
+        Self::new(Limit::per_day(max))
+    }
+
+    /// Limit each client to `max` requests within `span`, such as `5.minutes()`.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `max` is zero, or `span` is shorter than a millisecond.
+    #[must_use]
+    #[track_caller]
+    pub fn per(max: u32, span: impl Into<ZonedDateTimeArithmetic>) -> Self {
+        Self::new(Limit::per(max, span))
+    }
+
     /// Also limit requests to `limit`. A request must be within every limit, and a request that one
     /// limit rejects doesn't count toward the other limits.
     #[must_use]
@@ -81,16 +138,15 @@ impl Throttle {
     /// # use laravel::routing::Router;
     /// # async fn store() {}
     /// use laravel::http::middleware::Throttle;
-    /// use laravel::rate_limit::Limit;
     ///
     /// # fn routes(route: &mut Router) {
     /// route
     ///     .post("/uploads", store)
-    ///     .middleware(Throttle::new(Limit::per_minute(3)).bucket("uploads"));
+    ///     .middleware(Throttle::per_minute(3).bucket("uploads"));
     ///
     /// route
     ///     .post("/signups", store)
-    ///     .middleware(Throttle::new(Limit::per_minute(1_000)).bucket("signups").global());
+    ///     .middleware(Throttle::per_minute(1_000).bucket("signups").global());
     /// # }
     /// ```
     #[must_use]
@@ -99,16 +155,15 @@ impl Throttle {
         self
     }
 
-    /// Count requests by `key` instead of by the authenticated user or IP address.
+    /// Count requests by `key` instead of by the authenticated user or client network.
     ///
     /// Use `by` inside a custom middleware when a group of clients shares a limit, such as all
     /// members of a team:
     ///
     /// ```
     /// use laravel::http::middleware::Throttle;
-    /// use laravel::rate_limit::Limit;
     ///
-    /// let throttle = Throttle::new(Limit::per_minute(60)).by("team:42");
+    /// let throttle = Throttle::per_minute(60).by("team:42");
     /// ```
     #[must_use]
     pub fn by(mut self, key: impl Into<String>) -> Self {
@@ -149,7 +204,7 @@ impl Throttle {
                     let _ = write!(key, "|user:{id}");
                 }
                 None => {
-                    let _ = write!(key, "|ip:{}", request.ip());
+                    let _ = write!(key, "|ip:{}", request.ip_network());
                 }
             },
         }

@@ -1,44 +1,50 @@
-use super::{ByteStream, EntryStream, Metadata, ReadFile, error};
+use super::bucket::{Bucket, Head, ListPage, Object, Range, backend, invalid_response};
+use super::{Metadata, error};
+use crate::Result;
 use crate::config::filesystems::S3Disk;
-use crate::{Error, Result};
 use aws_sdk_s3::{
     Client,
-    config::{Credentials, Region},
-    primitives::ByteStream as AwsStream,
+    config::{Credentials, Region, timeout::TimeoutConfig},
+    primitives::{ByteStream as AwsStream, DateTime},
     types::{CompletedMultipartUpload, CompletedPart},
 };
 use aws_smithy_http_client::tls::{Provider, rustls_provider::CryptoMode};
-use bytes::{Bytes, BytesMut};
-use futures_util::StreamExt;
+use bytes::Bytes;
 use std::{sync::Arc, time::SystemTime};
 
 #[derive(Clone)]
 pub(crate) struct S3 {
-    pub config: S3Disk,
+    pub config: Arc<S3Disk>,
     client: Arc<tokio::sync::OnceCell<Client>>,
 }
 
-fn backend(error: impl std::error::Error + Send + Sync + 'static) -> Error {
-    anyhow::Error::new(error).context("the storage backend failed").into()
-}
-
 impl S3 {
-    pub fn new(config: S3Disk) -> Self {
-        Self {
-            config,
-            client: Arc::new(tokio::sync::OnceCell::new()),
+    pub fn new(mut config: S3Disk) -> Result<Self> {
+        config.prefix = super::disk::normalize(config.prefix.trim_matches('/'), true)?;
+        if !config.prefix.is_empty() {
+            config.prefix.push('/');
         }
+        Ok(Self {
+            config: Arc::new(config),
+            client: Arc::new(tokio::sync::OnceCell::new()),
+        })
     }
 
-    pub fn failed(&self, operation: &str, path: &str, error: Error) -> Error {
-        if error.is::<super::NotFound>() {
-            return error;
-        }
-
-        error.context(format!("can't {operation} `s3://{}/{path}`", self.config.bucket))
+    pub fn key(&self, path: &str) -> String {
+        format!("{}{path}", self.config.prefix)
     }
 
     pub fn public_url(&self) -> Result<String> {
+        let mut url = self.bucket_url()?;
+        if !self.config.prefix.is_empty() {
+            url.truncate(url.trim_end_matches('/').len());
+            url.push('/');
+            url.push_str(&super::web::encode(&self.config.prefix));
+        }
+        Ok(url)
+    }
+
+    fn bucket_url(&self) -> Result<String> {
         if let Some(url) = &self.config.public_url {
             return Ok(url.clone());
         }
@@ -67,10 +73,18 @@ impl S3 {
     async fn client(&self) -> &Client {
         self.client
             .get_or_init(|| async {
+                let mut timeouts = TimeoutConfig::builder();
+                if let Some(timeout) = self.config.connect_timeout {
+                    timeouts = timeouts.connect_timeout(*timeout);
+                }
+                if let Some(timeout) = self.config.timeout {
+                    timeouts = timeouts.operation_attempt_timeout(*timeout);
+                }
                 let mut config = aws_config::defaults(aws_config::BehaviorVersion::latest())
+                    .timeout_config(timeouts.build())
                     .http_client(
                         aws_smithy_http_client::Builder::new()
-                            .tls_provider(Provider::Rustls(CryptoMode::Ring))
+                            .tls_provider(Provider::Rustls(CryptoMode::AwsLc))
                             .build_https(),
                     )
                     .region(Region::new(self.config.region.clone()));
@@ -93,175 +107,6 @@ impl S3 {
             .await
     }
 
-    pub async fn read_range(&self, path: &str, range: Option<&str>) -> Result<ReadFile> {
-        let client = self.client().await;
-        let mut request = client.get_object().bucket(&self.config.bucket).key(path);
-        let mut selected = None;
-        if let Some(range) = range {
-            let head = client
-                .head_object()
-                .bucket(&self.config.bucket)
-                .key(path)
-                .send()
-                .await
-                .map_err(|e| {
-                    if e.as_service_error().is_some_and(|e| e.is_not_found()) {
-                        error::not_found(path)
-                    } else {
-                        backend(e)
-                    }
-                })?;
-            let size = head.content_length().unwrap_or(0).max(0) as u64;
-            match super::web::byte_range(range, size) {
-                Ok(Some((start, length))) => {
-                    let etag = head
-                        .e_tag()
-                        .ok_or_else(|| backend(std::io::Error::other("S3 HEAD response has no ETag")))?;
-                    request = request
-                        .range(format!("bytes={start}-{}", start + length - 1))
-                        .if_match(etag);
-                    selected = Some((start, length, size));
-                }
-                Err(()) => {
-                    return Ok(ReadFile {
-                        metadata: Metadata {
-                            size,
-                            content_type: head.content_type().map(str::to_owned),
-                            last_modified: head.last_modified().and_then(|time| SystemTime::try_from(*time).ok()),
-                        },
-                        stream: Box::pin(futures_util::stream::empty()),
-                    });
-                }
-                Ok(None) => {}
-            }
-        }
-        let output = request.send().await.map_err(|e| {
-            if e.as_service_error().is_some_and(|e| e.is_no_such_key()) {
-                error::not_found(path)
-            } else {
-                backend(e)
-            }
-        })?;
-        let size = if let Some((start, length, size)) = selected {
-            let expected = format!("bytes {start}-{}/{size}", start + length - 1);
-            if output.content_range() != Some(expected.as_str()) || output.content_length() != Some(length as i64) {
-                return Err(backend(std::io::Error::other("S3 returned an unexpected byte range")));
-            }
-            size
-        } else {
-            output.content_length().unwrap_or(0).max(0) as u64
-        };
-        let metadata = Metadata {
-            size,
-            content_type: output.content_type().map(str::to_owned),
-            last_modified: output.last_modified().and_then(|time| SystemTime::try_from(*time).ok()),
-        };
-        let mut body = output.body;
-        let stream = Box::pin(async_stream::try_stream! {
-            while let Some(chunk) = body.next().await { yield chunk.map_err(backend)?; }
-        });
-        Ok(ReadFile { metadata, stream })
-    }
-
-    pub async fn metadata(&self, path: &str) -> Result<Metadata> {
-        let output = self
-            .client()
-            .await
-            .head_object()
-            .bucket(&self.config.bucket)
-            .key(path)
-            .send()
-            .await
-            .map_err(|e| {
-                if e.as_service_error().is_some_and(|e| e.is_not_found()) {
-                    error::not_found(path)
-                } else {
-                    backend(e)
-                }
-            })?;
-        Ok(Metadata {
-            size: output.content_length().unwrap_or(0).max(0) as u64,
-            content_type: output.content_type().map(str::to_owned),
-            last_modified: output.last_modified().and_then(|time| SystemTime::try_from(*time).ok()),
-        })
-    }
-
-    pub async fn write(&self, path: &str, mut stream: ByteStream) -> Result<()> {
-        const PART: usize = 8 * 1024 * 1024;
-        let client = self.client().await;
-        let mut buffer = BytesMut::with_capacity(PART);
-        let mut upload: Option<Upload> = None;
-        let mut parts = Vec::new();
-        while let Some(chunk) = stream.next().await {
-            let mut chunk = chunk?;
-            while !chunk.is_empty() {
-                let count = (PART - buffer.len()).min(chunk.len());
-                buffer.extend_from_slice(&chunk.split_to(count));
-                if buffer.len() == PART {
-                    if upload.is_none() {
-                        let output = client
-                            .create_multipart_upload()
-                            .bucket(&self.config.bucket)
-                            .key(path)
-                            .set_content_type(mime_guess::from_path(path).first_raw().map(str::to_owned))
-                            .send()
-                            .await
-                            .map_err(backend)?;
-                        let id = output
-                            .upload_id()
-                            .ok_or_else(|| crate::error::fail("S3 didn't return a multipart upload ID"))?;
-                        upload = Some(Upload {
-                            client: client.clone(),
-                            bucket: self.config.bucket.clone(),
-                            key: path.into(),
-                            id: Some(id.into()),
-                        });
-                    }
-                    let active = upload.as_ref().expect("upload initialized");
-                    parts.push(active.part(buffer.split().freeze(), parts.len() + 1).await?);
-                }
-            }
-        }
-        if let Some(mut upload) = upload {
-            if !buffer.is_empty() {
-                parts.push(upload.part(buffer.freeze(), parts.len() + 1).await?);
-            }
-            client
-                .complete_multipart_upload()
-                .bucket(&upload.bucket)
-                .key(&upload.key)
-                .upload_id(upload.id.as_deref().expect("active upload"))
-                .multipart_upload(CompletedMultipartUpload::builder().set_parts(Some(parts)).build())
-                .send()
-                .await
-                .map_err(backend)?;
-            upload.id = None;
-        } else {
-            client
-                .put_object()
-                .bucket(&self.config.bucket)
-                .key(path)
-                .set_content_type(mime_guess::from_path(path).first_raw().map(str::to_owned))
-                .body(AwsStream::from(buffer.freeze()))
-                .send()
-                .await
-                .map_err(backend)?;
-        }
-        Ok(())
-    }
-
-    pub async fn delete(&self, path: &str) -> Result<()> {
-        self.client()
-            .await
-            .delete_object()
-            .bucket(&self.config.bucket)
-            .key(path)
-            .send()
-            .await
-            .map_err(backend)?;
-        Ok(())
-    }
-
     pub async fn copy_from(&self, source: &Self, path: &str, destination: &str) -> Result<bool> {
         if self.config.endpoint != source.config.endpoint || self.config.region != source.config.region {
             return Ok(false);
@@ -269,17 +114,13 @@ impl S3 {
         if source.metadata(path).await?.size > 5 * 1024 * 1024 * 1024 {
             return Ok(false);
         }
-        let key = path
-            .split('/')
-            .map(crate::routing::url::encode_segment)
-            .collect::<Vec<_>>()
-            .join("/");
+        let key = super::web::encode(&source.key(path));
         let result = self
             .client()
             .await
             .copy_object()
             .bucket(&self.config.bucket)
-            .key(destination)
+            .key(self.key(destination))
             .copy_source(format!("{}/{key}", source.config.bucket))
             .send()
             .await;
@@ -299,116 +140,38 @@ impl S3 {
         }
     }
 
-    pub async fn directory_exists(&self, path: &str) -> Result<bool> {
-        let page = self
-            .client()
-            .await
-            .list_objects_v2()
-            .bucket(&self.config.bucket)
-            .prefix(format!("{path}/"))
-            .max_keys(1)
-            .send()
-            .await
-            .map_err(backend)?;
-        Ok(!page.contents().is_empty())
-    }
-
-    pub async fn make_directory(&self, path: &str) -> Result<()> {
-        self.client()
-            .await
-            .put_object()
-            .bucket(&self.config.bucket)
-            .key(format!("{path}/"))
-            .body(AwsStream::from(Bytes::new()))
-            .send()
-            .await
-            .map_err(backend)?;
-        Ok(())
-    }
-
-    pub async fn delete_directory(&self, path: &str) -> Result<()> {
-        let client = self.client().await;
-        let prefix = format!("{path}/");
-        let mut token = None;
-        loop {
-            let page = client
-                .list_objects_v2()
-                .bucket(&self.config.bucket)
-                .prefix(&prefix)
-                .set_continuation_token(token)
-                .max_keys(1000)
-                .send()
-                .await
-                .map_err(backend)?;
-            for object in page.contents() {
-                if let Some(key) = object.key() {
-                    self.delete(key).await?;
-                }
-            }
-            token = page.next_continuation_token().map(str::to_owned);
-            if token.is_none() {
-                break;
-            }
-        }
-        Ok(())
-    }
-
-    pub fn list(self, path: String, recursive: bool, directories: bool) -> EntryStream {
-        let prefix = if path.is_empty() { path } else { format!("{path}/") };
-        self.list_prefix(prefix, recursive, directories)
-    }
-
-    fn list_prefix(self, prefix: String, recursive: bool, directories: bool) -> EntryStream {
-        Box::pin(async_stream::try_stream! {
-            let client = self.client().await;
-            let mut token = None;
-            loop {
-                let mut request = client.list_objects_v2().bucket(&self.config.bucket).prefix(&prefix).set_continuation_token(token).max_keys(1000);
-                if !recursive || directories { request = request.delimiter("/"); }
-                let page = request.send().await.map_err(backend)?;
-                if directories {
-                    for directory in page.common_prefixes() {
-                        if let Some(prefix) = directory.prefix() {
-                            yield prefix.trim_end_matches('/').to_owned();
-                            if recursive {
-                                let mut entries = self.clone().list_prefix(prefix.into(), true, true);
-                                while let Some(entry) = entries.next().await { yield entry?; }
-                            }
-                        }
-                    }
-                } else {
-                    for object in page.contents() {
-                        if let Some(key) = object.key() && !key.ends_with('/') { yield key.into(); }
-                    }
-                }
-                token = page.next_continuation_token().map(str::to_owned);
-                if token.is_none() { break; }
-            }
-        })
-    }
-
-    pub async fn presign(&self, path: &str, expires: SystemTime, upload: bool) -> Result<super::web::SignedRequest> {
+    pub(super) async fn presign(
+        &self,
+        path: &str,
+        expires: SystemTime,
+        operation: super::web::Operation<'_>,
+    ) -> Result<super::web::SignedRequest> {
         let duration = expires
             .duration_since(SystemTime::now())
             .map_err(|_| error::unsupported("S3 can't sign a URL whose expiration has passed"))?;
         let config = aws_sdk_s3::presigning::PresigningConfig::expires_in(duration).map_err(backend)?;
         let client = self.client().await;
-        let request = if upload {
-            client
+        let request = match operation {
+            super::web::Operation::Upload(content_type) => client
                 .put_object()
                 .bucket(&self.config.bucket)
-                .key(path)
+                .key(self.key(path))
+                .set_content_type(content_type.map(str::to_owned))
                 .presigned(config)
                 .await
-                .map_err(backend)?
-        } else {
-            client
+                .map_err(backend)?,
+            super::web::Operation::Download {
+                disposition,
+                content_type,
+            } => client
                 .get_object()
                 .bucket(&self.config.bucket)
-                .key(path)
+                .key(self.key(path))
+                .set_response_content_disposition(disposition.map(str::to_owned))
+                .set_response_content_type(content_type.map(str::to_owned))
                 .presigned(config)
                 .await
-                .map_err(backend)?
+                .map_err(backend)?,
         };
         let mut headers = http::HeaderMap::new();
         for (name, value) in request.headers() {
@@ -419,58 +182,249 @@ impl S3 {
         }
         Ok(super::web::SignedRequest {
             url: request.uri().to_string(),
-            method: if upload { http::Method::PUT } else { http::Method::GET },
+            method: operation.method(),
             headers,
         })
     }
 }
 
-struct Upload {
-    client: Client,
-    bucket: String,
-    key: String,
-    id: Option<String>,
-}
-impl Upload {
-    async fn part(&self, bytes: Bytes, number: usize) -> Result<CompletedPart> {
-        if number > 10_000 {
-            return Err(error::unsupported(
-                "S3 streaming writes are limited to 10,000 eight-MiB parts",
-            ));
-        }
+impl Bucket for S3 {
+    async fn head(&self, key: &str) -> Result<Head> {
         let output = self
-            .client
-            .upload_part()
-            .bucket(&self.bucket)
-            .key(&self.key)
-            .upload_id(self.id.as_deref().expect("active upload"))
-            .part_number(number as i32)
-            .body(AwsStream::from(bytes))
+            .client()
+            .await
+            .head_object()
+            .bucket(&self.config.bucket)
+            .key(self.key(key))
+            .send()
+            .await
+            .map_err(|e| {
+                if e.as_service_error().is_some_and(|e| e.is_not_found()) {
+                    error::not_found(key)
+                } else {
+                    backend(e)
+                }
+            })?;
+        Ok(Head {
+            metadata: metadata(output.content_length(), output.content_type(), output.last_modified()),
+            etag: output.e_tag().map(str::to_owned),
+        })
+    }
+
+    async fn get(&self, key: &str, range: Option<&Range>) -> Result<Object> {
+        let mut request = self
+            .client()
+            .await
+            .get_object()
+            .bucket(&self.config.bucket)
+            .key(self.key(key));
+        if let Some(range) = range {
+            request = request.range(range.header()).if_match(&range.etag);
+        }
+        let output = request.send().await.map_err(|e| {
+            if e.as_service_error().is_some_and(|e| e.is_no_such_key()) {
+                error::not_found(key)
+            } else {
+                backend(e)
+            }
+        })?;
+        let metadata = metadata(output.content_length(), output.content_type(), output.last_modified());
+        let content_range = output.content_range().map(str::to_owned);
+        let mut body = output.body;
+        Ok(Object {
+            metadata,
+            content_range,
+            stream: Box::pin(async_stream::try_stream! {
+                while let Some(chunk) = body.next().await { yield chunk.map_err(backend)?; }
+            }),
+        })
+    }
+
+    async fn put(&self, key: &str, body: Bytes) -> Result<()> {
+        self.client()
+            .await
+            .put_object()
+            .bucket(&self.config.bucket)
+            .key(self.key(key))
+            .set_content_type(content_type(key))
+            .body(AwsStream::from(body))
             .send()
             .await
             .map_err(backend)?;
-        let etag = output
+        Ok(())
+    }
+
+    async fn delete(&self, key: &str) -> Result<()> {
+        self.client()
+            .await
+            .delete_object()
+            .bucket(&self.config.bucket)
+            .key(self.key(key))
+            .send()
+            .await
+            .map_err(backend)?;
+        Ok(())
+    }
+
+    async fn list_page(&self, prefix: &str, delimiter: bool, max_keys: u16, token: Option<&str>) -> Result<ListPage> {
+        let mut request = self
+            .client()
+            .await
+            .list_objects_v2()
+            .bucket(&self.config.bucket)
+            .prefix(self.key(prefix))
+            .set_continuation_token(token.map(str::to_owned))
+            .max_keys(i32::from(max_keys));
+        if delimiter {
+            request = request.delimiter("/");
+        }
+        let page = request.send().await.map_err(backend)?;
+        let relative = |key: &str| {
+            key.strip_prefix(&self.config.prefix)
+                .filter(|path| !path.is_empty())
+                .map(str::to_owned)
+        };
+        Ok(ListPage {
+            keys: page
+                .contents()
+                .iter()
+                .filter_map(|object| object.key())
+                .filter_map(relative)
+                .collect(),
+            prefixes: page
+                .common_prefixes()
+                .iter()
+                .filter_map(|prefix| prefix.prefix())
+                .filter_map(relative)
+                .collect(),
+            token: page.next_continuation_token().map(str::to_owned),
+        })
+    }
+
+    async fn start_upload(&self, key: &str) -> Result<String> {
+        let output = self
+            .client()
+            .await
+            .create_multipart_upload()
+            .bucket(&self.config.bucket)
+            .key(self.key(key))
+            .set_content_type(content_type(key))
+            .send()
+            .await
+            .map_err(backend)?;
+        output
+            .upload_id()
+            .map(str::to_owned)
+            .ok_or_else(|| invalid_response("didn't return a multipart upload ID"))
+    }
+
+    async fn upload_part(&self, key: &str, id: &str, number: usize, body: Bytes) -> Result<String> {
+        let output = self
+            .client()
+            .await
+            .upload_part()
+            .bucket(&self.config.bucket)
+            .key(self.key(key))
+            .upload_id(id)
+            .part_number(part_number(number))
+            .body(AwsStream::from(body))
+            .send()
+            .await
+            .map_err(backend)?;
+        output
             .e_tag()
-            .ok_or_else(|| crate::error::fail("S3 didn't return a part ETag"))?;
-        Ok(CompletedPart::builder().part_number(number as i32).e_tag(etag).build())
+            .map(str::to_owned)
+            .ok_or_else(|| invalid_response("didn't return a part ETag"))
+    }
+
+    async fn complete_upload(&self, key: &str, id: &str, etags: &[String]) -> Result<()> {
+        let parts = etags
+            .iter()
+            .enumerate()
+            .map(|(index, etag)| {
+                CompletedPart::builder()
+                    .part_number(part_number(index + 1))
+                    .e_tag(etag)
+                    .build()
+            })
+            .collect();
+        self.client()
+            .await
+            .complete_multipart_upload()
+            .bucket(&self.config.bucket)
+            .key(self.key(key))
+            .upload_id(id)
+            .multipart_upload(CompletedMultipartUpload::builder().set_parts(Some(parts)).build())
+            .send()
+            .await
+            .map_err(backend)?;
+        Ok(())
+    }
+
+    async fn abort_upload(&self, key: &str, id: &str) -> Result<()> {
+        self.client()
+            .await
+            .abort_multipart_upload()
+            .bucket(&self.config.bucket)
+            .key(self.key(key))
+            .upload_id(id)
+            .send()
+            .await
+            .map_err(backend)?;
+        Ok(())
     }
 }
-impl Drop for Upload {
-    fn drop(&mut self) {
-        let Some(id) = self.id.take() else {
-            return;
-        };
-        let (client, bucket, key) = (self.client.clone(), self.bucket.clone(), self.key.clone());
-        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-            runtime.spawn(async move {
-                let _ = client
-                    .abort_multipart_upload()
-                    .bucket(bucket)
-                    .key(key)
-                    .upload_id(id)
-                    .send()
-                    .await;
-            });
-        }
+
+fn metadata(length: Option<i64>, content_type: Option<&str>, last_modified: Option<&DateTime>) -> Metadata {
+    Metadata {
+        size: length.unwrap_or(0).max(0) as u64,
+        content_type: content_type.map(str::to_owned),
+        last_modified: last_modified.and_then(|time| SystemTime::try_from(*time).ok()),
+    }
+}
+
+fn content_type(key: &str) -> Option<String> {
+    mime_guess::from_path(key).first_raw().map(str::to_owned)
+}
+
+/// A part's number, which [`Bucket::write`] keeps within 10,000.
+fn part_number(number: usize) -> i32 {
+    i32::try_from(number).expect("a multipart upload has at most 10,000 parts")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::time::ToSpan;
+    use rstest::rstest;
+    use std::time::Duration;
+
+    const SDK_CONNECT_TIMEOUT: Duration = Duration::from_millis(3100);
+
+    #[rstest]
+    #[case::by_default(S3Disk::new("reports", "us-east-1"), Some(SDK_CONNECT_TIMEOUT), None)]
+    #[case::with_a_timeout(
+        S3Disk::new("reports", "us-east-1").timeout(30.seconds()),
+        Some(SDK_CONNECT_TIMEOUT),
+        Some(Duration::from_secs(30))
+    )]
+    #[case::with_both(
+        S3Disk::new("reports", "us-east-1").connect_timeout(1.seconds()).timeout(30.seconds()),
+        Some(Duration::from_secs(1)),
+        Some(Duration::from_secs(30))
+    )]
+    #[tokio::test]
+    async fn clients_time_out_as_the_disk_says(
+        #[case] disk: S3Disk,
+        #[case] connect: Option<Duration>,
+        #[case] attempt: Option<Duration>,
+    ) {
+        let s3 = S3::new(disk.credentials("storage-test", "storage-test-secret")).unwrap();
+        let timeouts = s3.client().await.config().timeout_config().unwrap();
+
+        assert_eq!(timeouts.connect_timeout(), connect);
+        assert_eq!(timeouts.operation_attempt_timeout(), attempt);
+        assert_eq!(timeouts.read_timeout(), None);
+        assert_eq!(timeouts.operation_timeout(), None);
     }
 }

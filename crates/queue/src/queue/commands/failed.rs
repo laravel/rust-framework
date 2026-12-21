@@ -2,7 +2,6 @@ use crate::console::ConsoleInternals as _;
 use std::time::Duration;
 
 use comfy_table::Cell;
-use jiff::Timestamp;
 use serde_json::Value;
 
 use crate::Result;
@@ -81,8 +80,7 @@ impl Retry {
         }
 
         let Some(failed) = manager.failed()? else {
-            console.warn(NOT_KEPT);
-            return Ok(1);
+            return Err(not_kept());
         };
         let jobs: Vec<_> = if ids.iter().any(|id| id == "all") {
             let jobs = failed.all().await?;
@@ -110,7 +108,7 @@ impl Retry {
                     continue;
                 }
             };
-            failing |= !retry_and_report(&manager, &failed, &job, console).await;
+            failing |= !report_retry(job.id, &retry_job(&manager, &failed, &job).await, console);
         }
 
         Ok(u8::from(failing))
@@ -140,52 +138,31 @@ async fn retry_from_cloud(manager: &QueueManager, url: &str, console: &mut Conso
     let events = Events::new(&cloud.events);
     let mut retried = true;
     for job in jobs {
-        match requeue(manager, &job.connection, &job.queue, &job.payload).await {
-            Ok(()) => {
-                events.retried(&job).await;
-                console.success(format!("Failed job `{}` retried.", job.id));
-            }
-            Err(error) => {
-                console.error(format!(
-                    "failed job `{}` couldn't be retried: {}",
-                    job.id,
-                    clean(&error.to_string())
-                ));
-                retried = false;
-            }
+        let requeued = requeue(manager, &job.connection, &job.queue, &job.payload).await;
+        if requeued.is_ok() {
+            events.retried(&job).await;
         }
+        retried &= report_retry(&job.id, &requeued, console);
     }
 
     retried
 }
 
-pub(super) async fn retry_and_report(
-    manager: &QueueManager,
-    failed: &Failed,
-    job: &FailedJob,
-    console: &mut Console,
-) -> bool {
-    match retry(manager, failed, job).await {
-        Ok(()) => {
-            console.success(format!("Failed job `{}` retried.", job.id));
-            true
-        }
-        Err(error) => {
-            console.error(format!(
-                "failed job `{}` couldn't be retried: {}",
-                job.id,
-                clean(&error.to_string())
-            ));
-            false
-        }
-    }
+pub(super) async fn retry_job(manager: &QueueManager, failed: &Failed, job: &FailedJob) -> Result<()> {
+    requeue(manager, &job.connection, &job.queue, &job.payload).await?;
+    failed.forget(job.id).await.map(drop)
 }
 
-async fn retry(manager: &QueueManager, failed: &Failed, job: &FailedJob) -> Result<()> {
-    requeue(manager, &job.connection, &job.queue, &job.payload).await?;
-    failed.forget(job.id).await?;
+fn report_retry(id: impl std::fmt::Display, retried: &Result<()>, console: &mut Console) -> bool {
+    match retried {
+        Ok(()) => console.success(format!("Failed job `{id}` retried.")),
+        Err(error) => console.error(format!(
+            "failed job `{id}` couldn't be retried: {}",
+            clean(&error.to_string())
+        )),
+    }
 
-    Ok(())
+    retried.is_ok()
 }
 
 /// Push a failed job's payload back to its queue as though it were just dispatched.
@@ -194,7 +171,13 @@ async fn requeue(manager: &QueueManager, connection: &str, queue: &str, payload:
     payload.dispatched_at = unix_now();
     payload.deduplication_id = None;
 
-    manager.push(connection, queue, &payload, Duration::ZERO).await
+    if !manager.push(connection, queue, &mut payload, Duration::ZERO).await? {
+        return Err(crate::error::fail(format!(
+            "another dispatch of `{}` holds its unique lock",
+            payload.job
+        )));
+    }
+    Ok(())
 }
 
 /// Delete a failed queue job.
@@ -209,8 +192,7 @@ struct Forget {
 impl Forget {
     async fn handle(self, manager: Inject<QueueManager>, console: &mut Console) -> Result<u8> {
         let Some(failed) = manager.failed()? else {
-            console.warn(NOT_KEPT);
-            return Ok(1);
+            return Err(not_kept());
         };
         let forgotten = match self.id.parse() {
             Ok(id) => failed.forget(id).await?,
@@ -242,10 +224,7 @@ impl Flush {
             console.warn(NOT_KEPT);
             return Ok(());
         };
-        let before = self
-            .hours
-            .map(|hours| unix_now().saturating_sub(i64::from(hours) * 3600));
-        let deleted = failed.flush(before).await?;
+        let deleted = failed.flush(self.hours.map(super::hours_ago)).await?;
 
         match deleted {
             0 => console.info("No failed jobs found."),
@@ -256,7 +235,12 @@ impl Flush {
     }
 }
 
-pub(super) const NOT_KEPT: &str = "Failed jobs aren't kept. `config.queue.failed` is `FailedJobs::Discard`.";
+const NOT_KEPT: &str = "Failed jobs aren't kept. `config.queue.failed` is `FailedJobs::Discard`.";
+
+/// The failure of a command that needs a failed job when none are kept.
+pub(super) fn not_kept() -> crate::Error {
+    crate::error::fail("failed jobs aren't kept; `config.queue.failed` is `FailedJobs::Discard`")
+}
 
 fn job_name(job: &FailedJob) -> String {
     serde_json::from_str::<Value>(&job.payload)
@@ -269,12 +253,8 @@ fn job_name(job: &FailedJob) -> String {
 }
 
 fn failed_at(job: &FailedJob) -> String {
-    Timestamp::from_second(job.failed_at).map_or_else(
-        |_| job.failed_at.to_string(),
-        |time| {
-            time.to_zoned_datetime(crate::now().time_zone().clone())
-                .strftime("%Y-%m-%d %H:%M:%S")
-                .to_string()
-        },
-    )
+    job.failed_at
+        .to_zoned_datetime(crate::now().time_zone().clone())
+        .strftime("%Y-%m-%d %H:%M:%S")
+        .to_string()
 }

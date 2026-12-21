@@ -1,6 +1,6 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use ulid::Ulid;
+use super::Ulid;
 use uuid::Uuid;
 
 const LETTERS: &str = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
@@ -31,9 +31,26 @@ pub fn random(length: usize) -> String {
 ///
 /// Fails when the operating system can't provide random bytes.
 pub fn try_random(length: usize) -> Result<String, getrandom::Error> {
-    let alphabet: Vec<char> = format!("{LETTERS}{DIGITS}").chars().collect();
+    const ALPHABET: &[u8; 62] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+    // Bytes at or above the largest multiple of 62 would favor the first characters, so they're skipped...
+    const LIMIT: u8 = 248;
 
-    (0..length).map(|_| Ok(alphabet[below(alphabet.len())?])).collect()
+    // Each draw fills a buffer, so a session ID or CSRF token costs one system call, not one per character...
+    let mut string = String::with_capacity(length);
+    let mut bytes = [0; 64];
+    while string.len() < length {
+        getrandom::fill(&mut bytes)?;
+        let missing = length - string.len();
+        string.extend(
+            bytes
+                .iter()
+                .filter(|&&byte| byte < LIMIT)
+                .take(missing)
+                .map(|&byte| char::from(ALPHABET[usize::from(byte % 62)])),
+        );
+    }
+
+    Ok(string)
 }
 
 /// Generates a random password of `length` characters from letters, digits, and symbols.
@@ -52,19 +69,15 @@ pub fn try_random(length: usize) -> Result<String, getrandom::Error> {
 /// Panics when the operating system can't provide random bytes.
 #[must_use]
 pub fn password(length: usize) -> String {
-    let pools: [Vec<char>; 3] = [LETTERS, DIGITS, SYMBOLS].map(|pool| pool.chars().collect());
-    let all: Vec<char> = pools.concat();
+    let pools = [LETTERS.as_bytes(), DIGITS.as_bytes(), SYMBOLS.as_bytes()];
+    let all = pools.concat();
 
-    let mut password: Vec<char> = shuffled(pools.iter().collect())
-        .into_iter()
-        .take(length)
-        .map(|pool| pick(pool))
-        .collect();
+    let mut password: Vec<u8> = shuffled(pools.into()).into_iter().take(length).map(pick).collect();
     while password.len() < length {
         password.push(pick(&all));
     }
 
-    shuffled(password).into_iter().collect()
+    String::from_utf8(shuffled(password)).expect("ASCII password")
 }
 
 /// Generates a random version 4 UUID.
@@ -123,7 +136,7 @@ pub fn uuid7() -> Uuid {
 /// Panics when the operating system can't provide random bytes.
 #[must_use]
 pub fn ulid() -> Ulid {
-    Ulid::from_parts(milliseconds(), u128::from_be_bytes(bytes()))
+    ::ulid::Ulid::from_parts(milliseconds(), u128::from_be_bytes(bytes())).into()
 }
 
 fn milliseconds() -> u64 {

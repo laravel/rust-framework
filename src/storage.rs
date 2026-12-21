@@ -25,9 +25,10 @@
 //! A local write replaces its file only after every byte is written. On Unix, it creates files
 //! with mode `0644` on public disks and `0600` on others. Once a local operation starts,
 //! cancelling its caller doesn't stop it, so a directory deletion can finish after the caller
-//! stops waiting. S3 writes upload large files in 8 MiB parts, at most 10,000 of them, which
-//! limits a streamed upload to about 78 GiB. A failed upload is aborted, but a crashed process can
-//! leave an unfinished upload in the bucket, which a bucket lifecycle rule can remove.
+//! stops waiting. S3 and Laravel Cloud writes upload large files in 8 MiB parts, at most 10,000
+//! of them, which limits a streamed upload to about 78 GiB. A failed upload is aborted, but a
+//! crashed process can leave an unfinished upload in the bucket, which a bucket lifecycle rule can
+//! remove.
 //!
 //! Moving a file within a local disk renames it and keeps its metadata. Other transfers copy the
 //! bytes and may not keep all of the metadata. A local disk from [`build`] isn't mounted, so it
@@ -48,6 +49,7 @@
 //! | Existence or metadata | Primary, then fallback, without copying |
 //! | Public or temporary download URL | Primary if the file exists there, otherwise fallback, without copying |
 //! | Temporary upload URL | Primary |
+//! | Local filesystem path | Primary |
 //! | Delete a file or directory | Fallback first, then primary |
 //!
 //! If an operation fails after changing one disk, the change stays. `copy` writes to the primary
@@ -81,6 +83,7 @@ pub use laravel_http::storage::{
     ByteStream, Bytes, Contents, Disk, EntryStream, FakeDisk, FileResponse, InvalidPath, Metadata, NotFound, ReadFile,
     SignedRequest, StorageManager, TooLarge, all_directories, all_files, build, copy, default_disk, delete,
     delete_directory, directories, directory_exists, disk, download, exists, fake, files, get, get_with_limit, json,
-    last_modified, make_directory, manager, metadata, mime_type, missing, move_to, put, put_file, put_file_as,
-    read_stream, response, size, temporary_upload_url, temporary_url, url, write_stream,
+    last_modified, make_directory, manager, metadata, mime_type, missing, move_to, path, put, put_file, put_file_as,
+    read_stream, response, size, temporary_upload_url, temporary_upload_url_with_type, temporary_url, url,
+    write_stream,
 };

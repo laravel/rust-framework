@@ -13,8 +13,13 @@ Most files in your application use the same handful of Laravel types: requests, 
 ```rust
 use laravel::prelude::*;
 
+#[laravel::input]
+pub struct Rename {
+    name: Option<String>,
+}
+
 pub async fn store(request: Request) -> laravel::Result<Redirect> {
-    let name = request.string("name").or_abort(422)?;
+    let name = request.parse::<Rename>()?.name.or_abort(422)?;
 
     // ...
 
@@ -29,14 +34,17 @@ Most examples in these docs assume this import.
 
 The prelude includes the types most handlers and route files use:
 
-- `Request`, `Response`, `Redirect`, `Json`, and `StatusCode`
+- `Request`, `Response`, `Redirect`, `Json`, `Query`, and `StatusCode`
 - `Router` and `Params` for your routes
 - `Session`, `Inject`, and `Application`
 - `Valid` for [validated input](validation.md#validation-quickstart), and `Authenticated` for [the logged-in user](authentication.md#retrieving-the-logged-in-user)
+- The `route!` and `redirect!` macros for [route URLs](urls.md#urls-for-routes) and [redirects](responses.md#redirecting-to-routes)
 - The `view` function and `data!` macro for [views](views.md)
+- The `Enum` and `Newtype` derives, for your own enums and single-field structs in [model columns](models.md#enum-columns) and [form fields](validation.md#enum-and-id-fields)
 
 It also adds methods to types you already use:
 
+- `context` and `with_context` on results, for [adding error context](errors.md#adding-context)
 - `or_abort` on options
 - `can` and `authorize` for [authorization](authorization.md#checking-abilities)
 - `features` for [feature flags](feature-flags.md#checking-features)

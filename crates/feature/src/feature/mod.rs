@@ -1,11 +1,9 @@
 //! `laravel::feature`, which the `laravel-rust` package documents.
 
-#[doc(hidden)]
-pub mod any;
+mod any;
 mod check;
 mod middleware;
-#[doc(hidden)]
-pub mod store;
+mod store;
 
 use std::any::{Any, TypeId};
 use std::fmt;
@@ -19,16 +17,12 @@ use crate::auth::Authenticatable;
 use crate::context::{Context, Internals};
 use crate::error::Result;
 
-pub use self::any::{AnyFlag, defined, find};
-#[doc(hidden)]
+pub use self::any::{AnyFlag, defined, find, similar};
 pub use self::check::{Fakes, Memos};
-pub(crate) use self::middleware::Shared;
 #[cfg(feature = "minijinja")]
-#[doc(hidden)]
 pub use self::middleware::add_template_function;
-pub use self::middleware::{__RequestScope, EnsureFeatureIsActive, ShareFeatures};
-use self::store::Store;
-pub use self::store::{Drivers, FeatureStore, StoredValues};
+pub use self::middleware::{__RequestScope, RequireFeature, ShareFeatures};
+pub use self::store::{Drivers, DriversInternals, FeatureStore, Store, StoredValues};
 
 /// Make a function a feature flag.
 ///
@@ -475,6 +469,39 @@ pub trait HasFeatures: Sized + Send + Sync + 'static {
     }
 }
 
+/// Check and change features on an `Option<S>` or `Option<&S>`, treating `None` as a guest.
+///
+/// The prelude imports this trait, so `user.features()` works on `Option<User>` and
+/// `Option<&User>` without an extra import:
+///
+/// ```no_run,standalone_crate
+/// # use laravel::feature::{flag, HasFeatures, OptionalFeatures, ScopeKey};
+/// # pub struct User;
+/// # impl HasFeatures for User {
+/// #     fn feature_key(&self) -> ScopeKey { ScopeKey::new("User", 1) }
+/// # }
+/// # #[flag] fn holiday_banner(user: Option<&User>) -> bool { user.is_none() }
+/// # async fn example(user: Option<User>) -> laravel::Result<()> {
+/// let banner = user.features().active(holiday_banner).await?;
+/// # Ok(()) }
+/// ```
+pub trait OptionalFeatures<S: HasFeatures> {
+    /// Check and change features for the scope, or for a guest when `None`.
+    fn features(&self) -> Features<'_, S>;
+}
+
+impl<S: HasFeatures> OptionalFeatures<S> for Option<S> {
+    fn features(&self) -> Features<'_, S> {
+        Features { scope: self.as_ref() }
+    }
+}
+
+impl<S: HasFeatures> OptionalFeatures<S> for Option<&S> {
+    fn features(&self) -> Features<'_, S> {
+        Features { scope: *self }
+    }
+}
+
 /// A user's key is its type's name and ID, as `User|42`.
 impl<U: Authenticatable> HasFeatures for U {
     /// # Panics
@@ -821,7 +848,7 @@ pub fn fake<F: Feature>(feature: F, value: F::Value) {
         .unwrap_or_else(|error| panic!("the fake value of the `{}` feature doesn't serialize: {error}", F::NAME));
 
     Context::expect("laravel::feature::fake()")
-        .part::<crate::feature::Fakes>()
+        .part::<Fakes>()
         .insert(F::NAME, check::Fake::Value(json));
 }
 
@@ -856,7 +883,7 @@ pub fn fake_using<F: Feature>(feature: F, using: impl for<'a> Fn(F::__Input<'a>)
     let using: check::Using<F> = Box::new(using);
 
     Context::expect("laravel::feature::fake_using()")
-        .part::<crate::feature::Fakes>()
+        .part::<Fakes>()
         .insert(F::NAME, check::Fake::Using(std::sync::Arc::new(using)));
 }
 
@@ -1100,16 +1127,13 @@ type Erased<'a> = Option<&'a (dyn Any + Send + Sync)>;
 #[doc(hidden)]
 #[derive(Debug)]
 pub struct __Registration {
-    #[doc(hidden)]
-    pub name: &'static str,
-    #[doc(hidden)]
-    pub type_name: fn() -> &'static str,
+    pub(crate) name: &'static str,
+    pub(crate) type_name: fn() -> &'static str,
     pub(crate) scope: fn() -> TypeId,
     pub(crate) scope_name: fn() -> &'static str,
     pub(crate) rich: bool,
     pub(crate) lookup: fn(&Context, Erased<'_>) -> Result<check::Lookup<serde_json::Value>>,
     pub(crate) settle: Settle,
-    pub(crate) value: for<'a> fn(Erased<'a>) -> BoxFuture<'a, Result<serde_json::Value>>,
     pub(crate) write: for<'a> fn(Erased<'a>, Option<serde_json::Value>) -> BoxFuture<'a, Result<()>>,
     pub(crate) write_everyone: fn(Option<serde_json::Value>) -> BoxFuture<'static, Result<()>>,
 }
@@ -1134,7 +1158,6 @@ impl __Registration {
             rich: <F::Value as sealed::Sealed>::RICH,
             lookup: lookup_json::<F>,
             settle: settle_json::<F>,
-            value: value_json::<F>,
             write: write_json::<F>,
             write_everyone: write_everyone_json::<F>,
         }
@@ -1142,6 +1165,13 @@ impl __Registration {
 }
 
 inventory::collect!(__Registration);
+
+/// Every registered feature's stored name and Rust type name, for checking duplicates at boot.
+pub fn registered_names() -> impl Iterator<Item = (&'static str, &'static str)> {
+    inventory::iter::<__Registration>
+        .into_iter()
+        .map(|feature| (feature.name, (feature.type_name)()))
+}
 
 fn lookup_json<F: Feature>(context: &Context, scope: Erased<'_>) -> Result<check::Lookup<serde_json::Value>> {
     Ok(match check::lookup::<F>(context, downcast::<F>(scope)) {
@@ -1162,10 +1192,6 @@ fn settle_json<'a, F: Feature>(
 
         sealed::Sealed::to_json(&value)
     })
-}
-
-fn value_json<F: Feature>(scope: Erased<'_>) -> BoxFuture<'_, Result<serde_json::Value>> {
-    Box::pin(async move { sealed::Sealed::to_json(&check::value::<F>(downcast::<F>(scope)).await?) })
 }
 
 fn write_json<F: Feature>(scope: Erased<'_>, value: Option<serde_json::Value>) -> BoxFuture<'_, Result<()>> {

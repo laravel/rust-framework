@@ -10,34 +10,32 @@ mod jinja;
 pub mod reload;
 mod routes;
 
-use crate::session::SessionInternals as _;
 use std::borrow::Cow;
 use std::panic::Location;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use crate::http::{IntoResponse, Response};
 #[cfg(feature = "minijinja")]
 pub use minijinja;
 use serde::Serialize;
 use serde_json::{Map, Value};
 
 pub use self::attributes::{AttributeValue, Attributes};
-pub use self::config::ViewConfig;
 pub(crate) use self::config::Views;
+pub use self::config::{ViewConfig, ViewConfigInternals};
 #[doc(hidden)]
 pub use self::engine::Format;
 pub use self::engine::{DataLayers, Engine, Template, TemplateError};
 pub use self::finder::{ViewError, ViewFile, ViewFinder, ViewSource};
 #[cfg(feature = "minijinja")]
 pub use self::jinja::MiniJinja;
-#[cfg(feature = "minijinja")]
-pub use self::jinja::json_value;
 use crate::config::Config;
 use crate::context::{Context, Internals};
+use crate::error::ErrorInternals as _;
 use crate::error::Result;
 pub use crate::http::html::Html;
 use crate::http::response_headers::PendingHeaders;
-use crate::session::Session;
+use crate::http::{IntoResponse, Response};
+use crate::session::{Session, SessionInternals as _};
 
 /// A view to render with some data, returned from a handler or rendered with
 /// [`View::render`].
@@ -68,7 +66,11 @@ pub fn view(name: impl Into<String>, data: impl IntoViewData) -> View {
         name: name.into(),
         data: data.into_view_data(),
         markup: Vec::new(),
+        #[cfg(feature = "minijinja")]
+        values: Vec::new(),
+        old_input: None,
         block: None,
+        status: None,
         headers: PendingHeaders::default(),
         location: Location::caller(),
     }
@@ -83,7 +85,7 @@ pub fn view(name: impl Into<String>, data: impl IntoViewData) -> View {
 #[track_caller]
 pub fn exists(name: &str) -> bool {
     Context::expect("laravel::view::exists()")
-        .part::<crate::view::Views>()
+        .part::<Views>()
         .finder
         .find(name)
         .is_ok()
@@ -100,13 +102,32 @@ pub struct View {
     name: String,
     pub(crate) data: ViewData,
     markup: Vec<(String, Html)>,
+    #[cfg(feature = "minijinja")]
+    values: Vec<(String, minijinja::Value)>,
+    old_input: Option<Map<String, Value>>,
     block: Option<String>,
+    status: Option<http::StatusCode>,
     headers: PendingHeaders,
     location: &'static Location<'static>,
 }
 
 impl View {
     crate::http::response_headers::header_methods!(headers);
+
+    /// Respond with another status, such as `422` or `StatusCode::UNPROCESSABLE_ENTITY`.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the number isn't a valid status code.
+    #[track_caller]
+    pub fn with_status(mut self, status: impl crate::http::IntoStatusCode) -> Self {
+        self.status = Some(status.into_status_code());
+        self
+    }
+
+    pub(crate) fn set_old_input(&mut self, input: Map<String, Value>) {
+        self.old_input = Some(input);
+    }
 
     /// Gives the view markup to display without escaping, such as HTML rendered from trusted
     /// Markdown. The markup replaces any data with the same name.
@@ -122,8 +143,50 @@ impl View {
     /// ```
     pub fn with_html(mut self, name: impl Into<String>, markup: Html) -> Self {
         let name = name.into();
+        #[cfg(feature = "minijinja")]
+        self.values.retain(|(existing, _)| *existing != name);
         self.markup.retain(|(existing, _)| *existing != name);
         self.markup.push((name, markup));
+        self
+    }
+
+    /// Gives a `MiniJinja` template a value as it is, without serializing it to JSON, such as an
+    /// object whose methods the template calls. The value replaces any data or markup with the
+    /// same name, and layouts and includes see it too.
+    ///
+    /// ```no_run
+    /// # use std::sync::Arc;
+    /// # use laravel::view::minijinja::value::{Object, Value};
+    /// # use laravel::view::{View, view};
+    /// #[derive(Debug)]
+    /// struct Entry {
+    ///     slug: String,
+    /// }
+    ///
+    /// impl Object for Entry {
+    ///     fn get_value(self: &Arc<Self>, key: &Value) -> Option<Value> {
+    ///         match key.as_str()? {
+    ///             "url" => Some(Value::from(format!("/blog/{}", self.slug))),
+    ///             _ => None,
+    ///         }
+    ///     }
+    /// }
+    ///
+    /// async fn show() -> View {
+    ///     let entry = Entry { slug: "hello".into() };
+    ///
+    ///     view("entries.show", ()).with_value("entry", Value::from_object(entry))
+    /// }
+    /// ```
+    ///
+    /// Only the `MiniJinja` engine reads these values. They aren't part of the view's
+    /// [`data`](Self::data), so test assertions on view data don't see them.
+    #[cfg(feature = "minijinja")]
+    pub fn with_value(mut self, name: impl Into<String>, value: minijinja::Value) -> Self {
+        let name = name.into();
+        self.markup.retain(|(existing, _)| *existing != name);
+        self.values.retain(|(existing, _)| *existing != name);
+        self.values.push((name, value));
         self
     }
 
@@ -184,17 +247,6 @@ impl View {
             .map_err(|error| error.at(self.location))
     }
 
-    /// Renders the view for an email, without the current request's shared data, session, and
-    /// form errors.
-    #[track_caller]
-    #[doc(hidden)]
-    pub fn render_for_mail(&self, format: Format) -> Result<Html> {
-        let context = Context::expect("laravel::view()");
-
-        self.render_with(&context, format, &Map::new(), None)
-            .map_err(|error| error.at(self.location))
-    }
-
     fn render_with(
         &self,
         context: &Context,
@@ -202,7 +254,7 @@ impl View {
         request: &Map<String, Value>,
         session: Option<&Session>,
     ) -> Result<Html> {
-        let views = context.part::<crate::view::Views>();
+        let views = context.part::<Views>();
         let data = self.data.values()?;
         let (file, engine) = views.find(&self.name)?;
 
@@ -214,6 +266,9 @@ impl View {
             request,
             data,
             markup: &self.markup,
+            #[cfg(feature = "minijinja")]
+            values: &self.values,
+            old_input: self.old_input.as_ref(),
             block: self.block.as_deref(),
             format,
             finder: &views.finder,
@@ -230,6 +285,29 @@ impl View {
         );
 
         Ok(html)
+    }
+}
+
+/// What Laravel's own crates do with a [`View`].
+///
+/// The `laravel` crate doesn't export this trait, so applications can't call these methods.
+pub trait ViewInternals {
+    /// Renders the view for an email, without the current request's shared data, session, and
+    /// form errors.
+    ///
+    /// # Errors
+    ///
+    /// Fails as [`View::render`] does.
+    fn render_for_mail(&self, format: Format) -> Result<Html>;
+}
+
+impl ViewInternals for View {
+    #[track_caller]
+    fn render_for_mail(&self, format: Format) -> Result<Html> {
+        let context = Context::expect("laravel::view()");
+
+        self.render_with(&context, format, &Map::new(), None)
+            .map_err(|error| error.at(self.location))
     }
 }
 
@@ -259,7 +337,13 @@ fn request_data<'a>(shared: &'a ViewData, session: Option<&Session>) -> Result<C
 impl IntoResponse for View {
     fn into_response(self) -> Response {
         let mut response = match self.render() {
-            Ok(html) => self.headers.finish(html.into_response()),
+            Ok(html) => {
+                let response = self.headers.finish(html.into_response());
+                match self.status {
+                    Some(status) => response.with_status(status),
+                    None => response,
+                }
+            }
             Err(error) => error.into_response(),
         };
         response.extensions_mut().insert(RenderedView {
@@ -470,11 +554,80 @@ fn shared(context: &Context) -> Arc<ViewData> {
     )
 }
 
+/// The Content Security Policy nonce for the current request, if any.
+#[derive(Default)]
+struct CspNonce(Mutex<Option<String>>);
+
+/// Sets a Content Security Policy nonce for the current request.
+///
+/// Every tag that [`vite`] and [`vite_react_refresh`] render for this request includes `nonce="..."`,
+/// and templates can read the same value with `{{ csp_nonce() }}` for inline `<script>` or
+/// `<style>` tags. Passing an empty string clears the nonce.
+///
+/// ```no_run
+/// use laravel::http::{Next, Request, Response, middleware};
+/// use laravel::view;
+///
+/// #[middleware]
+/// pub async fn csp_headers(request: Request, next: Next) -> Response {
+///     let nonce = laravel::str::random(32);
+///
+///     view::use_csp_nonce(&nonce);
+///
+///     let response = next.run(request).await;
+///
+///     response.with_header(
+///         "content-security-policy",
+///         format!("script-src 'nonce-{nonce}' 'strict-dynamic'; style-src 'nonce-{nonce}'"),
+///     )
+/// }
+/// ```
+///
+/// # Panics
+///
+/// Panics outside of the application.
+#[track_caller]
+pub fn use_csp_nonce(nonce: impl Into<String>) {
+    let context = Context::expect("laravel::view::use_csp_nonce()");
+    let nonce = nonce.into();
+    let stored = context.local::<CspNonce>();
+    *stored.0.lock().unwrap_or_else(PoisonError::into_inner) = (!nonce.is_empty()).then_some(nonce);
+}
+
+/// Returns the Content Security Policy nonce set for the current request with [`use_csp_nonce`],
+/// or `None` when no nonce was set.
+///
+/// # Panics
+///
+/// Panics outside of the application.
+#[track_caller]
+#[must_use]
+pub fn csp_nonce() -> Option<String> {
+    let context = Context::expect("laravel::view::csp_nonce()");
+    nonce_in(&context)
+}
+
+/// The nonce set for the current request, or `None` outside the application, such as when an error
+/// page is rendered after the request's task ended.
+pub(crate) fn current_csp_nonce() -> Option<String> {
+    Context::current().and_then(|context| nonce_in(&context))
+}
+
+fn nonce_in(context: &Context) -> Option<String> {
+    context
+        .local::<CspNonce>()
+        .0
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
+}
+
 /// Returns the `<script>` and `<link>` tags for Vite entry points, such as
 /// `vite(["resources/js/app.ts"])`. In templates, the helper is `vite(..)`.
 ///
 /// The tags load assets from the dev server while `npm run dev` is running, and otherwise from
-/// the manifest that `npm run build` writes.
+/// the manifest that `npm run build` writes. Every tag carries any nonce set with
+/// [`use_csp_nonce`] and any Subresource Integrity hash recorded in the build manifest.
 ///
 /// While the dev server runs in debug mode, the page also reloads once the application restarts
 /// with new code. Before reloading, it dispatches a cancelable `laravel:restarted` event on the
@@ -490,11 +643,12 @@ where
     S: AsRef<str>,
 {
     let context = Context::expect("laravel::view::vite()");
-    let assets = assets(context.config());
+    let nonce = nonce_in(&context);
+    let assets = assets_for(&context, nonce.as_deref());
 
     let mut tags = assets.tags(entries);
     if context.config().app.debug && assets.is_running_hot() {
-        tags.push_str(&reload::script());
+        tags.push_str(&reload::script(nonce.as_deref()));
     }
 
     Html::raw(tags)
@@ -504,13 +658,16 @@ where
 /// Vite's dev server runs. Otherwise, it returns empty markup. In templates, the helper is
 /// `vite_react_refresh()`.
 ///
+/// The preamble carries any nonce set with [`use_csp_nonce`].
+///
 /// # Panics
 ///
 /// Panics outside of the application.
 #[track_caller]
 pub fn vite_react_refresh() -> Html {
     let context = Context::expect("laravel::view::vite_react_refresh()");
-    Html::raw(assets(context.config()).react_refresh())
+    let nonce = nonce_in(&context);
+    Html::raw(assets_for(&context, nonce.as_deref()).react_refresh())
 }
 
 /// Converts a value into a JavaScript expression that is safe in a `<script>` and in any
@@ -557,6 +714,14 @@ pub fn js(value: impl Serialize) -> Result<Html> {
 
 pub(crate) fn assets(config: &Config) -> ::vite::Vite {
     ::vite::Vite::with_public_dir(config.app.public_path("")).watch(config.app.debug)
+}
+
+fn assets_for(context: &Context, nonce: Option<&str>) -> ::vite::Vite {
+    let vite = assets(context.config());
+    match nonce {
+        Some(nonce) => vite.csp_nonce(nonce),
+        None => vite,
+    }
 }
 
 /// Converts a view into event data, which renders the view when the event is sent.

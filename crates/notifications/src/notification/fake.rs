@@ -52,7 +52,7 @@ use crate::testing::fake_stack::{FakeGuard, FakeStack};
 #[track_caller]
 pub fn fake() -> NotificationFake {
     let context = Context::expect("laravel::notification::fake()");
-    let fakes = Fakes::of(&context);
+    let fakes = context.part::<Fakes>();
 
     NotificationFake {
         recording: fakes.push(),
@@ -71,19 +71,15 @@ impl NotificationFake {
     /// The list includes both sent and queued notifications. [`SentNotification::queued`] tells
     /// them apart.
     pub fn sent<T: Send + Sync + 'static>(&self) -> Vec<SentNotification<T>> {
-        let matching: Vec<(Arc<dyn Any + Send + Sync>, Messages)> = self
-            .recording
+        self.recording
             .records()
             .iter()
-            .filter(|record| record.notification.is::<T>())
-            .map(|record| (Arc::clone(&record.notification), record.messages.clone()))
-            .collect();
-
-        matching
-            .into_iter()
-            .filter_map(|(notification, messages)| {
-                let notification = notification.downcast::<T>().ok()?;
-                Some(SentNotification { notification, messages })
+            .filter_map(|record| {
+                let notification = Arc::clone(&record.notification).downcast::<T>().ok()?;
+                Some(SentNotification {
+                    notification,
+                    messages: record.messages.clone(),
+                })
             })
             .collect()
     }
@@ -291,7 +287,7 @@ struct Messages {
     routes: Vec<Route>,
 }
 
-/// A package channel's message, kept for [`SentNotification::message`]...
+/// A package channel's message, kept for [`SentNotification::message`].
 #[derive(Clone)]
 struct ChannelMessage {
     channel: &'static str,
@@ -365,22 +361,7 @@ impl<T> Clone for SentNotification<T> {
 }
 
 /// The application's active notification fakes, newest last.
-#[derive(Debug, Default)]
-pub struct Fakes(FakeStack<Recording>);
-
-impl std::ops::Deref for Fakes {
-    type Target = FakeStack<Recording>;
-
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-
-impl Fakes {
-    pub(super) fn of(context: &Context) -> &Self {
-        context.part()
-    }
-}
+pub type Fakes = FakeStack<Recording>;
 
 #[derive(Debug, Default)]
 pub struct Recording(Mutex<Vec<Record>>);
@@ -396,36 +377,38 @@ impl Recording {
     /// Record each notifiable's messages next to the notification, which they all share.
     pub(super) fn record<T: Send + Sync + 'static>(&self, notification: T, deliveries: Vec<Delivery>, queued: bool) {
         let notification: Arc<dyn Any + Send + Sync> = Arc::new(notification);
-        let records = deliveries.into_iter().map(|delivery| {
-            let mut messages = Messages {
-                mail: None,
-                sms: None,
-                channels: Vec::new(),
-                queued,
-                routes: delivery.routes,
-            };
-            for message in delivery.messages {
-                match message {
-                    Prepared::Mail(rendered) => messages.mail = Some((rendered.email, rendered.mailable)),
-                    Prepared::Sms(sms) => messages.sms = Some(sms.sms),
-                    Prepared::Channel(outgoing) => {
-                        let channel = outgoing.channel();
-                        let (message, summary) = outgoing.into_recorded();
-                        messages.channels.push(ChannelMessage {
-                            channel,
-                            message,
-                            summary,
-                        });
+        let records: Vec<Record> = deliveries
+            .into_iter()
+            .map(|delivery| {
+                let mut messages = Messages {
+                    mail: None,
+                    sms: None,
+                    channels: Vec::new(),
+                    queued,
+                    routes: delivery.routes,
+                };
+                for message in delivery.messages {
+                    match message {
+                        Prepared::Mail(rendered) => messages.mail = Some((rendered.email, rendered.mailable)),
+                        Prepared::Sms(sms) => messages.sms = Some(sms.sms),
+                        Prepared::Channel(outgoing) => {
+                            let channel = outgoing.channel();
+                            let (message, summary) = outgoing.into_recorded();
+                            messages.channels.push(ChannelMessage {
+                                channel,
+                                message,
+                                summary,
+                            });
+                        }
                     }
                 }
-            }
-            Record {
-                notification: Arc::clone(&notification),
-                name: type_name::<T>(),
-                messages,
-            }
-        });
-        let records: Vec<Record> = records.collect();
+                Record {
+                    notification: Arc::clone(&notification),
+                    name: type_name::<T>(),
+                    messages,
+                }
+            })
+            .collect();
 
         self.records().extend(records);
     }

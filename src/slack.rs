@@ -30,7 +30,7 @@
 pub use laravel_notifications::slack::{__Handle, __Registration};
 #[doc(inline)]
 pub use laravel_notifications::slack::{
-    Action, Block, Button, Confirm, ContextElement, ConversationsSelect, Element, Elements, Image, Interaction,
-    IntoMarkdown, Markdown, Message, Overflow, Route, Section, Select, UsersSelect, action, date, interactions, link,
-    markdown, mention,
+    Action, Block, Button, Confirm, ContextElement, ConversationsSelect, Element, Elements, Image, Installation,
+    Interaction, IntoMarkdown, Markdown, Message, Overflow, Route, Section, Select, UsersSelect, Webhook, action,
+    authorize_url, date, install, interactions, link, markdown, mention,
 };

@@ -1,5 +1,5 @@
 use std::any::type_name;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use serde_json::Value;
 
@@ -63,10 +63,17 @@ impl WorkflowFake {
     ///
     /// Panics if a run's input doesn't decode as `W`.
     pub fn started<W: Workflow>(&self) -> Vec<W> {
-        self.recording
+        let starts: Vec<Arc<Start>> = self
+            .recording
             .starts()
             .iter()
             .filter(|start| start.workflow == W::NAME)
+            .cloned()
+            .collect();
+
+        // Decode outside the lock, since deserialization may run application code...
+        starts
+            .into_iter()
             .map(|start| {
                 W::__assemble(start.input.clone(), &start.rows).unwrap_or_else(|error| {
                     panic!(
@@ -164,33 +171,10 @@ impl Fakes {
     pub(super) fn of(context: &Context) -> &Self {
         context.part()
     }
-
-    /// Record a start in the active fake, if there is one.
-    pub(super) fn record(
-        &self,
-        workflow: &'static str,
-        input: &Value,
-        rows: ModelRows,
-        connection: &str,
-        queue: &str,
-    ) -> bool {
-        let Some(recording) = self.active() else {
-            return false;
-        };
-        recording.starts().push(Start {
-            workflow,
-            input: input.clone(),
-            rows,
-            connection: connection.to_owned(),
-            queue: queue.to_owned(),
-        });
-
-        true
-    }
 }
 
 #[derive(Debug, Default)]
-pub struct Recording(Mutex<Vec<Start>>);
+pub struct Recording(Mutex<Vec<Arc<Start>>>);
 
 #[derive(Debug)]
 struct Start {
@@ -202,7 +186,24 @@ struct Start {
 }
 
 impl Recording {
-    fn starts(&self) -> MutexGuard<'_, Vec<Start>> {
+    pub(super) fn record(
+        &self,
+        workflow: &'static str,
+        input: Value,
+        rows: ModelRows,
+        connection: String,
+        queue: String,
+    ) {
+        self.starts().push(Arc::new(Start {
+            workflow,
+            input,
+            rows,
+            connection,
+            queue,
+        }));
+    }
+
+    fn starts(&self) -> MutexGuard<'_, Vec<Arc<Start>>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }

@@ -1,4 +1,3 @@
-use super::ConsoleInternals as _;
 use std::collections::{HashSet, VecDeque};
 use std::io;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -7,7 +6,7 @@ use futures_util::future::BoxFuture;
 use futures_util::stream::{FuturesUnordered, StreamExt};
 use tokio::sync::mpsc;
 
-use super::Console;
+use super::{Console, ConsoleInternals as _};
 
 /// An operating-system signal a command can trap.
 ///
@@ -140,10 +139,14 @@ impl<const N: usize> From<&[Signal; N]> for Signals {
 
 type Callback = Box<dyn FnMut(Signal) + Send>;
 
-struct Registration {
+struct Trap {
     signals: Vec<Signal>,
-    listeners: Vec<Listener>,
     callback: Callback,
+}
+
+struct Registration {
+    trap: Trap,
+    listeners: Vec<Listener>,
 }
 
 /// Send a console's registrations to its command's signal scope.
@@ -190,9 +193,11 @@ impl Callbacks {
 
         self.0
             .send(Registration {
-                signals,
+                trap: Trap {
+                    signals,
+                    callback: Box::new(callback),
+                },
                 listeners,
-                callback: Box::new(callback),
             })
             .map_err(|_| finished())
     }
@@ -234,7 +239,7 @@ impl ScriptedSignals {
 
 pub(crate) struct SignalScope {
     receiver: mpsc::UnboundedReceiver<Registration>,
-    callbacks: Vec<Registration>,
+    callbacks: Vec<Trap>,
     listening: HashSet<Signal>,
     listeners: FuturesUnordered<BoxFuture<'static, Received>>,
     scripted: ScriptedSignals,
@@ -303,13 +308,13 @@ impl SignalScope {
         }
     }
 
-    fn add(&mut self, mut registration: Registration) {
-        for listener in registration.listeners.drain(..) {
+    fn add(&mut self, registration: Registration) {
+        for listener in registration.listeners {
             if self.listening.insert(listener.signal) {
                 self.listeners.push(Box::pin(listener.receive()));
             }
         }
-        self.callbacks.push(registration);
+        self.callbacks.push(registration.trap);
     }
 
     fn traps(&self, signal: Signal) -> bool {
@@ -345,7 +350,6 @@ impl std::fmt::Debug for Listener {
 }
 
 impl Listener {
-    #[doc(hidden)]
     pub fn new(signal: Signal) -> io::Result<Self> {
         #[cfg(unix)]
         {
@@ -371,7 +375,6 @@ impl Listener {
         ))
     }
 
-    #[doc(hidden)]
     pub async fn receive(mut self) -> Received {
         #[cfg(any(unix, windows))]
         if self.receiver.recv().await.is_none() {
@@ -486,6 +489,38 @@ impl Console {
         self.traps.register(self.is_captured(), signals.into(), callback)
     }
 
+    /// Trap Ctrl+C and, on Unix, `SIGTERM`, returning a [`Shutdown`] handle you can poll or await
+    /// to stop a long-running command cleanly.
+    ///
+    /// Unlike [`shutdown`](Self::shutdown), `trap_shutdown` registers a signal trap on the command,
+    /// so it works in tests with
+    /// [`TestCommand::sends_signal`](crate::testing::TestCommand::sends_signal) as well.
+    ///
+    /// ```no_run
+    /// use laravel::console::{Console, command};
+    ///
+    /// /// Process pending items until stopped.
+    /// #[command("work")]
+    /// async fn work(console: &mut Console) -> laravel::Result<u8> {
+    ///     let shutdown = console.trap_shutdown()?;
+    ///
+    ///     while !shutdown.is_requested() {
+    ///         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    ///     }
+    ///
+    ///     Ok(130)
+    /// }
+    /// # fn main() {}
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Fails when the operating system can't register the signal handler or the command has
+    /// already finished.
+    pub fn trap_shutdown(&self) -> std::io::Result<Shutdown> {
+        trap_stop(self).map(Shutdown)
+    }
+
     /// Return a future that completes on Ctrl+C or, on Unix, `SIGTERM`.
     ///
     /// The future doesn't borrow the console, so you may create it before you start a spinner or
@@ -516,6 +551,25 @@ impl Console {
                 shutdown_signal().await;
             }
         }
+    }
+}
+
+/// A handle returned by [`Console::trap_shutdown`] that reports when Ctrl+C or `SIGTERM` has been
+/// received.
+#[derive(Clone, Debug)]
+pub struct Shutdown(tokio::sync::watch::Receiver<bool>);
+
+impl Shutdown {
+    /// Return whether a shutdown signal has been received.
+    #[must_use]
+    pub fn is_requested(&self) -> bool {
+        *self.0.borrow()
+    }
+
+    /// Wait until a shutdown signal is received.
+    pub async fn wait(&self) {
+        let mut receiver = self.0.clone();
+        let _ = receiver.wait_for(|stopped| *stopped).await;
     }
 }
 

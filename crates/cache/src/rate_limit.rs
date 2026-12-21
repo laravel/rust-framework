@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 
 use crate::Result;
 use crate::cache;
-use crate::exceptions::Status;
+use crate::errors::Status;
 use crate::time::ExactDuration;
 
 /// A number of attempts allowed within a span of time, such as 60 a minute.
@@ -92,16 +92,6 @@ impl Limit {
 
         Self { max, millis }
     }
-
-    #[doc(hidden)]
-    pub const fn max(self) -> u32 {
-        self.max
-    }
-
-    #[doc(hidden)]
-    pub const fn millis(self) -> u64 {
-        self.millis
-    }
 }
 
 /// What's left of a [`Limit`] after an attempt within it.
@@ -149,26 +139,6 @@ impl TooManyAttempts {
     pub fn retry_after(&self) -> ExactDuration {
         self.retry_after.into()
     }
-
-    /// The headers of the error's response.
-    #[doc(hidden)]
-    pub fn headers(&self) -> HeaderMap {
-        let seconds = self.retry_after.as_millis().div_ceil(1_000).max(1);
-        let now = crate::clock::system_now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default();
-        let reset = now.as_secs() + u64::try_from(seconds).unwrap_or(u64::MAX);
-
-        let mut headers = HeaderMap::new();
-        headers.insert(
-            http::header::RETRY_AFTER,
-            HeaderValue::from(u64::try_from(seconds).unwrap_or(u64::MAX)),
-        );
-        headers.insert("x-ratelimit-limit", HeaderValue::from(self.limit));
-        headers.insert("x-ratelimit-remaining", HeaderValue::from(0));
-        headers.insert("x-ratelimit-reset", HeaderValue::from(reset));
-        headers
-    }
 }
 
 /// Count an attempt for the key if it's within the limit.
@@ -198,8 +168,7 @@ pub async fn attempt(key: &str, limit: Limit) -> Result<Result<Quota, TooManyAtt
 
 /// Say whether an attempt for the key would be within the limit, without counting one.
 ///
-/// Returns the [`Quota`] left now, or [`TooManyAttempts`]. Count the attempt later with [`hit`],
-/// such as only when a login fails.
+/// Returns the [`Quota`] left now, or [`TooManyAttempts`]. Count the attempt later with [`hit`].
 ///
 /// # Errors
 ///
@@ -293,42 +262,21 @@ impl Bucket {
     }
 
     async fn take(&self, take: Take) -> Result<Result<Quota, TooManyAttempts>> {
-        let cache = cache::manager().default_store()?;
-
-        for lost in 0..TRIES {
-            let now = now();
-            let stored = cache.get::<u64>(&self.key).await?;
+        self.update(|stored, now| {
             let decision = self.rate.decide(stored, now);
             let taken = match take {
                 Take::IfAllowed => decision.is_ok(),
                 Take::Never => false,
                 Take::Always => true,
             };
-            if !taken {
-                return Ok(decision
-                    .map(|_| self.rate.quota(stored, now))
-                    .map_err(|wait| self.too_many(wait)));
-            }
+            let full_at = taken.then(|| self.rate.after_taking(stored, now));
+            let outcome = decision
+                .map(|()| self.rate.quota(full_at.or(stored), now))
+                .map_err(|wait| self.too_many(wait));
 
-            let full_at = self.rate.after_taking(stored, now);
-            let current = stored.map(|stored| stored.to_string());
-            if cache
-                .compare_and_swap(
-                    &self.key,
-                    current.as_deref(),
-                    full_at.to_string(),
-                    lifetime(full_at, now),
-                )
-                .await?
-            {
-                return Ok(decision
-                    .map(|_| self.rate.quota(Some(full_at), now))
-                    .map_err(|wait| self.too_many(wait)));
-            }
-            back_off(lost).await;
-        }
-
-        Err(self.contended())
+            (full_at, outcome)
+        })
+        .await
     }
 
     /// Give back an attempt that [`attempt`](Self::attempt) took.
@@ -338,29 +286,42 @@ impl Bucket {
     /// Fails when the default cache store is unavailable, or when other attempts keep changing the
     /// bucket after 100 tries.
     pub async fn give_back(&self) -> Result<()> {
+        self.update(|stored, now| {
+            let full_at = stored.map(|stored| stored.saturating_sub(self.rate.interval).max(now));
+
+            (full_at, ())
+        })
+        .await
+    }
+
+    /// Read the bucket, and swap in the time `change` says it's full again, or leave it when that's
+    /// `None`. Reads and swaps again when another attempt changed the bucket in between.
+    async fn update<T>(&self, mut change: impl FnMut(Option<u64>, u64) -> (Option<u64>, T)) -> Result<T> {
         let cache = cache::manager().default_store()?;
 
         for lost in 0..TRIES {
             let now = now();
-            let Some(stored) = cache.get::<u64>(&self.key).await? else {
-                return Ok(());
+            let stored = cache.get::<u64>(&self.key).await?;
+            let (full_at, outcome) = change(stored, now);
+            let Some(full_at) = full_at else {
+                return Ok(outcome);
             };
-            let full_at = stored.saturating_sub(self.rate.interval).max(now);
+
+            let current = stored.map(|stored| stored.to_string());
+            let new = full_at.to_string();
             if cache
-                .compare_and_swap(
-                    &self.key,
-                    Some(&stored.to_string()),
-                    full_at.to_string(),
-                    lifetime(full_at, now),
-                )
+                .compare_and_swap(&self.key, current.as_deref(), new, lifetime(full_at, now))
                 .await?
             {
-                return Ok(());
+                return Ok(outcome);
             }
             back_off(lost).await;
         }
 
-        Err(self.contended())
+        Err(crate::error::fail(format!(
+            "the rate limit `{}` kept changing while it was counted",
+            self.key
+        )))
     }
 
     fn too_many(&self, wait: u64) -> TooManyAttempts {
@@ -368,13 +329,6 @@ impl Bucket {
             limit: self.rate.max,
             retry_after: Duration::from_nanos(wait),
         }
-    }
-
-    fn contended(&self) -> crate::Error {
-        crate::error::fail(format!(
-            "the rate limit `{}` kept changing while it was counted",
-            self.key
-        ))
     }
 }
 
@@ -452,6 +406,61 @@ async fn back_off(lost: u32) {
 /// without a value.
 fn lifetime(full_at: u64, now: u64) -> Duration {
     Duration::from_nanos(full_at.saturating_sub(now)).max(Duration::from_millis(1))
+}
+
+/// What Laravel's own crates read from a [`Limit`].
+///
+/// The `laravel` crate doesn't export this trait, so applications can't call these methods.
+pub trait LimitInternals {
+    /// The number of attempts the limit allows.
+    fn max(self) -> u32;
+
+    /// The limit's span in milliseconds.
+    fn millis(self) -> u64;
+}
+
+impl LimitInternals for Limit {
+    fn max(self) -> u32 {
+        self.max
+    }
+
+    fn millis(self) -> u64 {
+        self.millis
+    }
+}
+
+/// What Laravel's own crates read from a [`TooManyAttempts`] error.
+///
+/// The `laravel` crate doesn't export this trait, so applications can't call these methods.
+pub trait TooManyAttemptsInternals {
+    /// The wait to show the client, rounded up to whole seconds.
+    fn retry_after_seconds(&self) -> u64;
+
+    /// The headers of the error's response.
+    fn headers(&self) -> HeaderMap;
+}
+
+impl TooManyAttemptsInternals for TooManyAttempts {
+    fn retry_after_seconds(&self) -> u64 {
+        u64::try_from(self.retry_after.as_nanos().div_ceil(1_000_000_000))
+            .unwrap_or(u64::MAX)
+            .max(1)
+    }
+
+    fn headers(&self) -> HeaderMap {
+        let seconds = self.retry_after_seconds();
+        let now = crate::clock::system_now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default();
+        let reset = now.as_secs().saturating_add(seconds);
+
+        let mut headers = HeaderMap::new();
+        headers.insert(http::header::RETRY_AFTER, HeaderValue::from(seconds));
+        headers.insert("x-ratelimit-limit", HeaderValue::from(self.limit));
+        headers.insert("x-ratelimit-remaining", HeaderValue::from(0));
+        headers.insert("x-ratelimit-reset", HeaderValue::from(reset));
+        headers
+    }
 }
 
 #[cfg(test)]

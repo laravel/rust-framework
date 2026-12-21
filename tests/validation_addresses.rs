@@ -54,18 +54,16 @@ struct Contact {
     email: String,
     #[validate(url, label = "home page")]
     website: Option<String>,
-    #[validate(required, url("https"), messages(url = "Use an HTTPS :attribute."))]
+    #[validate(required, url("https").message("Use an HTTPS :attribute."))]
     callback: String,
     #[serde(default)]
     #[validate(each(
         required,
-        email,
-        label = "contact email",
-        messages(email = "Contact :position needs a valid :attribute.")
-    ))]
+        email.message("Contact :position needs a valid :attribute."),
+    ).label("contact email"))]
     contacts: Vec<String>,
     #[serde(default)]
-    #[validate(each(url("https", "wss"), messages(url = "Endpoint :position is invalid.")))]
+    #[validate(each(url("https", "wss").message("Endpoint :position is invalid.")))]
     endpoints: Vec<Option<String>>,
 }
 

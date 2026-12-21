@@ -174,8 +174,10 @@ impl Urls {
     }
 
     fn url(&self, page: &str) -> String {
-        let mut url = self.path.clone();
-        let mut separator = if url.contains('?') { '&' } else { '?' };
+        let fragment_start = self.path.find('#').unwrap_or(self.path.len());
+        let (base, fragment) = self.path.split_at(fragment_start);
+        let mut url = base.to_owned();
+        let mut separator = if base.contains('?') { '&' } else { '?' };
         let parameters = self.query.iter().map(|(key, value)| (key.as_str(), value.as_str()));
         for (key, value) in parameters.chain([(self.name.as_str(), page)]) {
             url.push(separator);
@@ -184,6 +186,7 @@ impl Urls {
             url.extend(utf8_percent_encode(value, QUERY_COMPONENT));
             separator = '&';
         }
+        url.push_str(fragment);
 
         url
     }
@@ -289,6 +292,11 @@ impl<T> Paginator<T> {
     /// Return the URL of page `page`.
     pub fn url(&self, page: u64) -> String {
         self.pages.url(page)
+    }
+
+    /// Return the query parameter name used in generated page URLs, such as `"page"`.
+    pub fn page_name(&self) -> &str {
+        &self.pages.urls.name
     }
 
     /// Return the URL of the previous page, or `None` on the first page.
@@ -397,6 +405,16 @@ impl<T> Paginator<T> {
 }
 
 impl<T> SimplePaginator<T> {
+    /// The page of `items`, fetched with one item more than the page holds, which tells whether
+    /// another page follows.
+    #[cfg(feature = "database")]
+    fn of(mut items: Vec<T>, pages: Pages) -> Self {
+        let has_more = items.len() as u64 > pages.per_page;
+        items.truncate(usize::try_from(pages.per_page).unwrap_or(usize::MAX));
+
+        Self { items, has_more, pages }
+    }
+
     /// Return the items on this page.
     pub fn items(&self) -> &[T] {
         &self.items
@@ -435,6 +453,11 @@ impl<T> SimplePaginator<T> {
     /// Return the URL of page `page`.
     pub fn url(&self, page: u64) -> String {
         self.pages.url(page)
+    }
+
+    /// Return the query parameter name used in generated page URLs, such as `"page"`.
+    pub fn page_name(&self) -> &str {
+        &self.pages.urls.name
     }
 
     /// Return the URL of the previous page, or `None` on the first page.
@@ -598,6 +621,34 @@ impl<T: Serialize> Serialize for SimplePaginator<T> {
     }
 }
 
+impl<T> laravel_core::http::Paginated for Paginator<T> {
+    fn page_param(&self) -> &str {
+        self.page_name()
+    }
+
+    fn previous_page_url(&self) -> Option<String> {
+        Self::previous_page_url(self)
+    }
+
+    fn next_page_url(&self) -> Option<String> {
+        Self::next_page_url(self)
+    }
+}
+
+impl<T> laravel_core::http::Paginated for SimplePaginator<T> {
+    fn page_param(&self) -> &str {
+        self.page_name()
+    }
+
+    fn previous_page_url(&self) -> Option<String> {
+        Self::previous_page_url(self)
+    }
+
+    fn next_page_url(&self) -> Option<String> {
+        Self::next_page_url(self)
+    }
+}
+
 #[cfg(feature = "inertia")]
 impl<T> ::inertia::ProvidesScrollMetadata for Paginator<T> {
     fn scroll_metadata(&self) -> ::inertia::ScrollMetadata {
@@ -708,10 +759,7 @@ where
         let pages = Pages::new(urls, requested.as_deref(), per_page);
         Box::pin(async move {
             // The page sets its own limit and offset, so the count leaves the query's out...
-            let mut counted = query.clone();
-            counted.select.limit = None;
-            counted.select.offset = None;
-            let total = counted.count().await?;
+            let total = query.clone().without_limit().without_offset().count().await?;
 
             let items = match pages.fetched_offset() {
                 Some(offset) if offset < total => {
@@ -742,18 +790,54 @@ where
         let pages = Pages::new(urls, requested.as_deref(), per_page);
         Box::pin(async move {
             let Some(offset) = pages.fetched_offset() else {
-                return Ok(SimplePaginator {
-                    items: Vec::new(),
-                    has_more: false,
-                    pages,
-                });
+                return Ok(SimplePaginator::of(Vec::new(), pages));
             };
             let limit = pages.per_page.saturating_add(1).min(MAX_ROWS);
-            let mut items = fetch(query.offset(offset).limit(limit)).await?;
-            let has_more = items.len() as u64 > pages.per_page;
-            items.truncate(usize::try_from(pages.per_page).unwrap_or(usize::MAX));
+            let items = fetch(query.offset(offset).limit(limit)).await?;
 
-            Ok(SimplePaginator { items, has_more, pages })
+            Ok(SimplePaginator::of(items, pages))
+        })
+    })
+}
+
+/// A page of items that `fetch` returns with the total, given the offset and the limit of the
+/// page, for framework crates whose pages don't come from a query, such as a search's. The page
+/// links keep the request's whole query string. `laravel` doesn't export it.
+#[cfg(feature = "database")]
+pub fn paginate_with<T, F>(per_page: u64, fetch: F) -> Paginate<Paginator<T>>
+where
+    T: Send + 'static,
+    F: FnOnce(u64, u64) -> BoxFuture<'static, crate::Result<(Vec<T>, u64)>> + Send + 'static,
+{
+    pending("page", move |mut urls, requested| {
+        urls.with_query_string();
+        let pages = Pages::new(urls, requested.as_deref(), per_page);
+        Box::pin(async move {
+            let offset = pages.offset().min(MAX_ROWS);
+            let (items, total) = fetch(offset, pages.per_page.min(MAX_ROWS)).await?;
+
+            Ok(Paginator::of(items, total, pages))
+        })
+    })
+}
+
+/// A page of items that `fetch` returns, given the offset and the limit of the page, as
+/// [`paginate_with`] does. `fetch` gets one more than the page holds, to learn whether another
+/// page follows. `laravel` doesn't export it.
+#[cfg(feature = "database")]
+pub fn simple_paginate_with<T, F>(per_page: u64, fetch: F) -> Paginate<SimplePaginator<T>>
+where
+    T: Send + 'static,
+    F: FnOnce(u64, u64) -> BoxFuture<'static, crate::Result<Vec<T>>> + Send + 'static,
+{
+    pending("page", move |mut urls, requested| {
+        urls.with_query_string();
+        let pages = Pages::new(urls, requested.as_deref(), per_page);
+        Box::pin(async move {
+            let offset = pages.offset().min(MAX_ROWS);
+            let items = fetch(offset, pages.per_page.saturating_add(1).min(MAX_ROWS)).await?;
+
+            Ok(SimplePaginator::of(items, pages))
         })
     })
 }

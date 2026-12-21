@@ -18,7 +18,12 @@ fn a_feature_enables_itself_in_every_internal_crate_that_has_it() {
         for (feature, enables) in &package.features {
             for (rename, dependency) in &package.internal {
                 let forwarded = format!("{rename}/{feature}");
-                if workspace.packages[dependency].features.contains_key(feature) && !enables.contains(&forwarded) {
+                // An optional crate takes the feature with `rename?/feature`, which doesn't enable the crate itself...
+                let optional = format!("{rename}?/{feature}");
+                if workspace.packages[dependency].features.contains_key(feature)
+                    && !enables.contains(&forwarded)
+                    && !enables.contains(&optional)
+                {
                     missing.push(format!(
                         "add \"{forwarded}\" to `{feature} = [..]` in {}",
                         package.manifest.display()
@@ -107,11 +112,16 @@ const GRAPH: &[(&str, &[&str])] = &[
     ("laravel-rust-model-macros", &["laravel-rust-macro-support"]),
     ("laravel-rust-queue-macros", &["laravel-rust-macro-support"]),
     ("laravel-rust-validation-macros", &["laravel-rust-macro-support"]),
+    ("laravel-rust-ai-macros", &["laravel-rust-macro-support"]),
     ("laravel-rust-core", &["laravel-rust-macros"]),
     ("laravel-rust-redis", &["laravel-rust-core"]),
     ("laravel-rust-cache", &["laravel-rust-core", "laravel-rust-redis"]),
     ("laravel-rust-client", &["laravel-rust-core"]),
-    ("laravel-rust-console", &["laravel-rust-core", "laravel-rust-macros"]),
+    ("laravel-rust-reverb", &["laravel-rust-console", "laravel-rust-core"]),
+    (
+        "laravel-rust-console",
+        &["laravel-rust-cache", "laravel-rust-core", "laravel-rust-macros"],
+    ),
     (
         "laravel-rust-database",
         &["laravel-rust-core", "laravel-rust-database-macros"],
@@ -168,6 +178,30 @@ const GRAPH: &[(&str, &[&str])] = &[
         ],
     ),
     (
+        "laravel-rust-search",
+        &[
+            "laravel-rust-cache",
+            "laravel-rust-client",
+            "laravel-rust-console",
+            "laravel-rust-core",
+            "laravel-rust-database",
+            "laravel-rust-events",
+            "laravel-rust-queue",
+        ],
+    ),
+    (
+        "laravel-rust-ai",
+        &[
+            "laravel-rust-ai-macros",
+            "laravel-rust-cache",
+            "laravel-rust-client",
+            "laravel-rust-core",
+            "laravel-rust-database",
+            "laravel-rust-events",
+            "laravel-rust-http",
+        ],
+    ),
+    (
         "laravel-rust-schedule",
         &[
             "laravel-rust-cache",
@@ -175,6 +209,7 @@ const GRAPH: &[(&str, &[&str])] = &[
             "laravel-rust-core",
             "laravel-rust-events",
             "laravel-rust-macros",
+            "laravel-rust-queue",
         ],
     ),
     (
@@ -191,6 +226,7 @@ const GRAPH: &[(&str, &[&str])] = &[
     (
         "laravel-rust",
         &[
+            "laravel-rust-ai",
             "laravel-rust-cache",
             "laravel-rust-client",
             "laravel-rust-console",
@@ -207,7 +243,9 @@ const GRAPH: &[(&str, &[&str])] = &[
             "laravel-rust-queue",
             "laravel-rust-queue-macros",
             "laravel-rust-redis",
+            "laravel-rust-reverb",
             "laravel-rust-schedule",
+            "laravel-rust-search",
             "laravel-rust-validation-macros",
             "laravel-rust-workflow",
         ],
@@ -262,19 +300,21 @@ fn packages_depend_only_on_the_packages_the_graph_lists() {
 /// function beside the type. A member that a macro's output names starts with `__` and isn't
 /// counted.
 const FRAMEWORK_ONLY_MEMBERS: &[(&str, usize)] = &[
-    ("cache", 4),
+    ("ai", 0),
+    ("cache", 0),
     ("client", 5),
-    ("console", 7),
-    ("core", 20),
-    ("database", 31),
-    ("events", 6),
-    ("feature", 3),
-    ("http", 32),
-    ("notifications", 7),
-    ("queue", 16),
+    ("console", 4),
+    ("core", 3),
+    ("database", 11),
+    ("events", 0),
+    ("feature", 0),
+    ("http", 17),
+    ("notifications", 0),
+    ("queue", 3),
     ("redis", 0),
-    ("schedule", 1),
-    ("workflow", 3),
+    ("schedule", 0),
+    ("search", 0),
+    ("workflow", 0),
 ];
 
 #[test]
@@ -326,7 +366,7 @@ fn framework_only_members(directory: &Path) -> Vec<String> {
         let source = std::fs::read_to_string(&path).expect("a source file");
         let lines: Vec<&str> = source.lines().collect();
         for (index, line) in lines.iter().enumerate() {
-            // A member is indented. An item of the crate isn't, and the facade decides who sees it.
+            // A member is indented. An item of the crate isn't, and the facade decides who sees it...
             if line.trim() != "#[doc(hidden)]" || !line.starts_with(' ') {
                 continue;
             }
@@ -356,6 +396,35 @@ fn framework_only_members(directory: &Path) -> Vec<String> {
     }
 
     members
+}
+
+#[test]
+fn every_package_carries_the_license() {
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let license = std::fs::read_to_string(repository.join("LICENSE.md")).expect("the repository's license");
+    let missing: Vec<String> = metadata(repository)["packages"]
+        .as_array()
+        .expect("`cargo metadata` lists the packages")
+        .iter()
+        .map(|package| {
+            Path::new(package["manifest_path"].as_str().expect("a manifest's path")).with_file_name("LICENSE.md")
+        })
+        .filter(|copy| std::fs::read_to_string(copy).ok().as_ref() != Some(&license))
+        .map(|copy| {
+            format!(
+                "cp LICENSE.md {}",
+                copy.strip_prefix(repository)
+                    .expect("a crate in the repository")
+                    .display()
+            )
+        })
+        .collect();
+
+    assert!(
+        missing.is_empty(),
+        "a crate's package holds only its own directory, so each crate needs a copy of the license:\n{}",
+        missing.join("\n")
+    );
 }
 
 /// Each package of the repository, with the repository's packages that it depends on outside tests.

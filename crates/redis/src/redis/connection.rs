@@ -1,5 +1,5 @@
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use ::redis::aio::{ConnectionLike, ConnectionManager, ConnectionManagerConfig, MultiplexedConnection};
 use ::redis::cluster::ClusterClient;
@@ -18,6 +18,7 @@ use super::pending::{PendingCommand, PendingScript};
 use super::subscription::{Subscription, Topics};
 use crate::Result;
 use crate::config::redis::{ConnectionConfig, Source};
+use crate::foundation::telemetry::Summary;
 
 /// A named Redis connection: one server, or a cluster.
 ///
@@ -28,6 +29,8 @@ use crate::config::redis::{ConnectionConfig, Source};
 /// looks the host up again and selects the same database. A command that the demoted primary refused never ran, so
 /// it runs once more on the new connection instead of failing. After a closed socket, the command may have run, so
 /// only reads, such as `GET` and `HGETALL`, run again, and writes fail. Pipelines and transactions never run again.
+/// If the server hasn't answered for over five seconds, the next command sends `PING` first. If the check finds
+/// that the connection is lost, the command runs on a new connection.
 /// When Redis is unreachable, opening the connection tries three more times, waiting up to a second between
 /// attempts, before the command fails.
 ///
@@ -297,19 +300,15 @@ impl Connection {
 
 impl ConnectionLike for Connection {
     fn req_packed_command<'a>(&'a mut self, cmd: &'a Cmd) -> RedisFuture<'a, Value> {
-        let span = self.span(Some(cmd));
+        let target = &self.0.target;
         let send = async move {
-            let started = Instant::now();
-            let reply = match self.0.target.send(cmd).await {
-                reply if should_repeat(cmd, &reply) => self.0.target.send(cmd).await,
+            match target.send(cmd).await {
+                reply if should_repeat(cmd, &reply) => target.send(cmd).await,
                 reply => reply,
-            };
-            self.log(Some(cmd), 1, || error_of(&reply), started);
-
-            reply
+            }
         };
 
-        Box::pin(send.instrument(span))
+        self.traced(Some(cmd), 1, send, error_of)
     }
 
     fn req_packed_commands<'a>(
@@ -318,20 +317,12 @@ impl ConnectionLike for Connection {
         offset: usize,
         count: usize,
     ) -> RedisFuture<'a, Vec<Value>> {
-        let span = self.span(None);
-        let send = async move {
-            let started = Instant::now();
-            let replies = self.0.target.send_pipeline(pipeline, offset, count).await;
-            let error = || match &replies {
-                Ok(replies) => replies.iter().find_map(server_error),
-                Err(error) => Some(error.to_string()),
-            };
-            self.log(None, pipeline.len(), error, started);
+        let send = self.0.target.send_pipeline(pipeline, offset, count);
 
-            replies
-        };
-
-        Box::pin(send.instrument(span))
+        self.traced(None, pipeline.len(), send, |replies| match replies {
+            Ok(replies) => replies.iter().find_map(server_error),
+            Err(error) => Some(failure(error)),
+        })
     }
 
     fn get_db(&self) -> i64 {
@@ -351,6 +342,32 @@ impl std::fmt::Debug for Connection {
 }
 
 impl Connection {
+    /// Run `send` in a span for the command, or for a pipeline when there's no command, then fail the span and
+    /// log the command with the error `error_of` finds in the reply.
+    fn traced<'a, T: Send + 'a>(
+        &'a self,
+        cmd: Option<&'a Cmd>,
+        commands: usize,
+        send: impl Future<Output = RedisResult<T>> + Send + 'a,
+        error_of: impl FnOnce(&RedisResult<T>) -> Option<(Summary, String)> + Send + 'a,
+    ) -> RedisFuture<'a, T> {
+        let span = self.span(cmd);
+        let recorded = span.clone();
+        let traced = async move {
+            let started = Instant::now();
+            let reply = send.await;
+            let error = error_of(&reply);
+            if let Some((summary, _)) = &error {
+                crate::foundation::telemetry::fail(&recorded, summary);
+            }
+            self.log(cmd, commands, error, started);
+
+            reply
+        };
+
+        Box::pin(traced.instrument(span))
+    }
+
     /// A `debug` span for tracing tools, for a command, or for a pipeline when there's no command. The span is
     /// named by the command, such as `GET`. Arguments are left out, since they may hold secrets.
     fn span(&self, cmd: Option<&Cmd>) -> tracing::Span {
@@ -359,12 +376,16 @@ impl Connection {
             "redis",
             otel.name = tracing::field::Empty,
             otel.kind = "client",
+            sentry.name = tracing::field::Empty,
+            sentry.op = "db.redis",
+            otel.status_code = tracing::field::Empty,
             db.system.name = "redis",
             db.operation.name = tracing::field::Empty,
         );
         if !span.is_disabled() {
             let command = cmd.map_or_else(|| "PIPELINE".to_owned(), command_name);
             span.record("otel.name", command.as_str());
+            span.record("sentry.name", command.as_str());
             span.record("db.operation.name", command.as_str());
         }
 
@@ -373,14 +394,14 @@ impl Connection {
 
     /// Log a command, or a pipeline when there's no command, at `debug`. Arguments are left out, since they may
     /// hold secrets.
-    fn log(&self, cmd: Option<&Cmd>, commands: usize, error: impl FnOnce() -> Option<String>, started: Instant) {
+    fn log(&self, cmd: Option<&Cmd>, commands: usize, error: Option<(Summary, String)>, started: Instant) {
         if !tracing::enabled!(target: crate::foundation::telemetry::REDIS_TARGET, tracing::Level::DEBUG) {
             return;
         }
 
         let command = cmd.map_or_else(|| "PIPELINE".to_owned(), command_name);
         let duration_ms = crate::foundation::telemetry::duration_ms(started.elapsed());
-        match error() {
+        match error {
             None => tracing::debug!(
                 target: crate::foundation::telemetry::REDIS_TARGET,
                 connection = %self.0.name,
@@ -389,37 +410,59 @@ impl Connection {
                 duration_ms,
                 "Redis command executed",
             ),
-            Some(error) => tracing::debug!(
-                target: crate::foundation::telemetry::REDIS_TARGET,
-                connection = %self.0.name,
-                command,
-                commands,
-                duration_ms,
-                error,
-                "Redis command failed",
-            ),
+            Some((summary, error)) => {
+                crate::foundation::telemetry::logging_text(error.clone(), summary, || {
+                    tracing::debug!(
+                        target: crate::foundation::telemetry::REDIS_TARGET,
+                        connection = %self.0.name,
+                        command,
+                        commands,
+                        duration_ms,
+                        error,
+                        "Redis command failed",
+                    );
+                });
+            }
         }
     }
 }
 
 fn command_name(cmd: &Cmd) -> String {
     match cmd.args_iter().next() {
-        Some(Arg::Simple(name)) => String::from_utf8_lossy(name).to_ascii_uppercase(),
-        _ => String::new(),
+        Some(Arg::Simple(name)) if !name.is_empty() => String::from_utf8_lossy(name).to_ascii_uppercase(),
+        _ => "REDIS".to_owned(),
     }
 }
 
-fn error_of(reply: &RedisResult<Value>) -> Option<String> {
+/// A failed reply's summary for its span, which never holds the error's message, since Redis can
+/// quote a command's arguments in it, and the message for the log.
+fn error_of(reply: &RedisResult<Value>) -> Option<(Summary, String)> {
     match reply {
         Ok(value) => server_error(value),
-        Err(error) => Some(error.to_string()),
+        Err(error) => Some(failure(error)),
     }
 }
 
-fn server_error(value: &Value) -> Option<String> {
+fn server_error(value: &Value) -> Option<(Summary, String)> {
     match value {
-        Value::ServerError(error) => Some(error.to_string()),
+        Value::ServerError(error) => Some((summary(Some(error.code())), error.to_string())),
         _ => None,
+    }
+}
+
+fn failure(error: &RedisError) -> (Summary, String) {
+    (summary(error.code()), error.to_string())
+}
+
+inventory::submit! {
+    crate::foundation::telemetry::Summarizer(|error| error.downcast_ref::<RedisError>().map(|error| summary(error.code())))
+}
+
+/// The summary for an error with Redis's code, such as `WRONGTYPE`, or with none.
+fn summary(code: Option<&str>) -> Summary {
+    match code.filter(|code| !code.is_empty()) {
+        Some(code) => Summary::new(code, format!("redis error {code}")).with_response_status_code(code),
+        None => Summary::new("_OTHER", "redis error"),
     }
 }
 
@@ -427,17 +470,9 @@ impl Target {
     async fn send(&self, cmd: &Cmd) -> RedisResult<Value> {
         match self {
             Self::Server(server) => {
-                let shared = server.shared();
-                let reply = (*shared).clone().req_packed_command(cmd).await;
-                let lost = match &reply {
-                    Ok(value) => is_read_only(value),
-                    Err(error) => is_unusable(error),
-                };
-                if lost {
-                    server.forget(&shared);
-                }
-
-                reply
+                server
+                    .send(async |mut manager| manager.req_packed_command(cmd).await, is_read_only)
+                    .await
             }
             Self::Cluster(cluster) => cluster.connection().await?.req_packed_command(cmd).await,
         }
@@ -446,17 +481,12 @@ impl Target {
     async fn send_pipeline(&self, pipeline: &Pipeline, offset: usize, count: usize) -> RedisResult<Vec<Value>> {
         match self {
             Self::Server(server) => {
-                let shared = server.shared();
-                let replies = (*shared).clone().req_packed_commands(pipeline, offset, count).await;
-                let lost = match &replies {
-                    Ok(replies) => replies.iter().any(is_read_only),
-                    Err(error) => is_unusable(error),
-                };
-                if lost {
-                    server.forget(&shared);
-                }
-
-                replies
+                server
+                    .send(
+                        async |mut manager| manager.req_packed_commands(pipeline, offset, count).await,
+                        |replies: &Vec<Value>| replies.iter().any(is_read_only),
+                    )
+                    .await
             }
             Self::Cluster(cluster) => {
                 cluster
@@ -473,7 +503,52 @@ struct Server {
     client: Client,
     connect_timeout: Duration,
     response_timeout: Option<Duration>,
-    shared: Mutex<Option<Arc<ConnectionManager>>>,
+    shared: Mutex<Option<Arc<SharedConnection>>>,
+}
+
+/// The connection that commands share, and when the server last answered on it.
+struct SharedConnection {
+    manager: ConnectionManager,
+    answered_at: Mutex<Moment>,
+}
+
+impl SharedConnection {
+    fn answered(&self) {
+        *self.answered_at.lock().unwrap_or_else(PoisonError::into_inner) = Moment::now();
+    }
+
+    fn idle_for(&self) -> Duration {
+        self.answered_at
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .elapsed(Moment::now())
+    }
+}
+
+/// How long the shared connection may go without an answer before it's pinged ahead of the next command.
+/// Keep this below the ten-second idle timeout of hibernating Valkey caches on Laravel Cloud.
+const PING_IDLE_AFTER: Duration = Duration::from_secs(5);
+
+/// A point in time on both clocks so suspend and checkpoint restores that pause `Instant` still count.
+#[derive(Clone, Copy)]
+struct Moment {
+    monotonic: tokio::time::Instant,
+    system: SystemTime,
+}
+
+impl Moment {
+    fn now() -> Self {
+        Self {
+            monotonic: tokio::time::Instant::now(),
+            system: SystemTime::now(),
+        }
+    }
+
+    fn elapsed(self, now: Self) -> Duration {
+        let monotonic = now.monotonic.saturating_duration_since(self.monotonic);
+        let system = now.system.duration_since(self.system).unwrap_or_default();
+        monotonic.max(system)
+    }
 }
 
 impl Server {
@@ -492,7 +567,51 @@ impl Server {
         })
     }
 
-    fn shared(&self) -> Arc<ConnectionManager> {
+    /// The shared connection, pinged first when it sat idle. A server's `timeout` or a proxy may close an idle
+    /// socket, and a command sent after that fails before it's written, with the same error as a command that
+    /// was cut off after it ran. The `PING` is safe to lose, and a lost connection is replaced before the command.
+    async fn checked(&self) -> Arc<SharedConnection> {
+        let shared = self.shared();
+        if shared.idle_for() <= PING_IDLE_AFTER {
+            return shared;
+        }
+
+        match shared.manager.clone().req_packed_command(&::redis::cmd("PING")).await {
+            Ok(_) => {
+                shared.answered();
+                shared
+            }
+            Err(error) if is_unusable(&error) => {
+                self.forget(&shared);
+                self.shared()
+            }
+            Err(_) => shared,
+        }
+    }
+
+    /// Send on the shared connection, and forget it when the reply shows it's lost: an unusable socket, or a
+    /// reply that `read_only` says came from a demoted primary.
+    async fn send<T>(
+        &self,
+        send: impl AsyncFnOnce(ConnectionManager) -> RedisResult<T>,
+        read_only: impl Fn(&T) -> bool,
+    ) -> RedisResult<T> {
+        let shared = self.checked().await;
+        let reply = send(shared.manager.clone()).await;
+        let lost = match &reply {
+            Ok(reply) => read_only(reply),
+            Err(error) => is_unusable(error),
+        };
+        if lost {
+            self.forget(&shared);
+        } else if reply.is_ok() {
+            shared.answered();
+        }
+
+        reply
+    }
+
+    fn shared(&self) -> Arc<SharedConnection> {
         // Created on first use rather than at lookup, since it needs a Tokio runtime...
         let mut shared = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
         let shared = shared.get_or_insert_with(|| {
@@ -505,16 +624,19 @@ impl Server {
             let manager = ConnectionManager::new_lazy_with_config(self.client.clone(), config)
                 .expect("the configuration subscribes to nothing, so it has no push sender to require");
 
-            Arc::new(manager)
+            Arc::new(SharedConnection {
+                manager,
+                answered_at: Mutex::new(Moment::now()),
+            })
         });
 
         Arc::clone(shared)
     }
 
-    /// After a lost connection, give the next command a fresh connection, which looks the host up again...
+    /// After a lost connection, give the next command a fresh connection, which looks the host up again.
     /// A demoted primary keeps its socket open but answers writes with `READONLY`, so reconnecting in place
-    /// would stay on it. Only the connection that failed is forgotten, not one another command already replaced...
-    fn forget(&self, used: &Arc<ConnectionManager>) {
+    /// would stay on it. Only the connection that failed is forgotten, not one another command already replaced.
+    fn forget(&self, used: &Arc<SharedConnection>) {
         let mut shared = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
         if shared.as_ref().is_some_and(|current| Arc::ptr_eq(current, used)) {
             *shared = None;
@@ -562,7 +684,7 @@ impl Cluster {
 
 /// Whether to run a command again on a new connection. A server that a failover demoted to a replica refuses
 /// every write with `READONLY`, so the command never ran. When the socket drops, the command may have run, so
-/// only a read runs again. Server errors arrive as replies, not as `Err`...
+/// only a read runs again. Server errors arrive as replies, not as `Err`.
 fn should_repeat(cmd: &Cmd, reply: &RedisResult<Value>) -> bool {
     match reply {
         Ok(value) => is_read_only(value),
@@ -658,5 +780,21 @@ mod tests {
         assert!(!is_read(::redis::cmd("SET").arg("name").arg("Taylor")));
         assert!(!is_read(::redis::cmd("INCR").arg("visits")));
         assert!(!is_read(::redis::cmd("EVALSHA").arg("abc").arg(0)));
+    }
+
+    #[test]
+    fn moment_elapsed_counts_suspended_time_and_ignores_backward_clock_steps() {
+        let now = Moment::now();
+        let before_suspend = Moment {
+            monotonic: now.monotonic,
+            system: now.system - Duration::from_mins(5),
+        };
+        assert_eq!(before_suspend.elapsed(now), Duration::from_mins(5));
+
+        let after_step_back = Moment {
+            monotonic: now.monotonic + Duration::from_mins(2),
+            system: now.system - Duration::from_hours(1),
+        };
+        assert_eq!(now.elapsed(after_step_back), Duration::from_mins(2));
     }
 }

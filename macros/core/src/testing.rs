@@ -44,14 +44,10 @@ pub(crate) fn expand(args: Args, function: ItemFn) -> syn::Result<TokenStream> {
             "tests take no arguments or one `Application` argument",
         ));
     }
-    let application = !signature.inputs.is_empty();
-    if args.app.is_some() && !application {
-        return Err(syn::Error::new_spanned(
-            signature,
-            "an application factory requires an `Application` argument",
-        ));
-    }
-    if !application && signature.asyncness.is_none() {
+    // A test that names a factory runs in its application's scope, even without the argument...
+    let takes_application = !signature.inputs.is_empty();
+    let scoped = takes_application || args.app.is_some();
+    if !scoped && signature.asyncness.is_none() {
         return Ok(quote! {
             #[::core::prelude::v1::test]
             #function
@@ -62,14 +58,19 @@ pub(crate) fn expand(args: Args, function: ItemFn) -> syn::Result<TokenStream> {
     let name = &sig.ident;
     let output = &sig.output;
     let await_test = sig.asyncness.as_ref().map(|_| quote! { .await });
-    let run = if application {
+    let run = if scoped {
         let factory = args
             .app
             .map_or_else(|| quote! { ::app::testing::create }, |path| quote! { #path });
         let application = Ident::new("application", Span::mixed_site());
+        let argument = takes_application.then(|| quote! { #application.clone() });
         quote! {
             let #application: ::laravel::Application = #factory();
-            #application.scope(async || #name(#application.clone()) #await_test).await
+            ::laravel::testing::__seed_test(
+                &#application,
+                ::core::concat!(::core::module_path!(), "::", ::core::stringify!(#name)),
+            );
+            #application.scope(async || #name(#argument) #await_test).await
         }
     } else {
         quote! { #name().await }
@@ -97,7 +98,6 @@ mod tests {
     fn invalid_signatures_have_actionable_errors() {
         for (args, function, expected) in [
             ("flavor = current_thread", "async fn example() {}", "expected `app ="),
-            ("app = create", "fn example() {}", "requires an `Application` argument"),
             (
                 "",
                 "fn example(a: Application, b: Application) {}",

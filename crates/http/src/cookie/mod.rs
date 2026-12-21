@@ -113,7 +113,7 @@ impl EncryptCookies {
         }
     }
 
-    fn encrypt(&self, headers: &mut HeaderMap, encrypter: &Encrypter) -> Result<()> {
+    fn encrypt(&self, headers: &mut HeaderMap, encrypter: &Encrypter, mut encrypted: Option<Encrypted>) -> Result<()> {
         let header::Entry::Occupied(entry) = headers.entry(header::SET_COOKIE) else {
             return Ok(());
         };
@@ -133,7 +133,13 @@ impl EncryptCookies {
                 continue;
             }
 
-            cookie.set_value(encrypt_value(cookie.name(), cookie.value(), encrypter)?);
+            let ciphertext = match encrypted
+                .take_if(|encrypted| encrypted.name == cookie.name() && encrypted.plaintext == cookie.value())
+            {
+                Some(encrypted) => encrypted.ciphertext,
+                None => encrypt_value(cookie.name(), cookie.value(), encrypter)?,
+            };
+            cookie.set_value(ciphertext);
 
             let encrypted = to_header(&cookie).ok_or_else(|| {
                 crate::error::fail(format!("the encrypted `{}` cookie isn't a valid header", cookie.name()))
@@ -143,6 +149,26 @@ impl EncryptCookies {
         }
 
         Ok(())
+    }
+}
+
+/// A cookie value that a middleware inside [`EncryptCookies`] already encrypted, such as the session cookie, whose
+/// size the cookie session driver measures encrypted. EncryptCookies sends it instead of encrypting the value again,
+/// as long as the response still sets the cookie to the same value.
+#[derive(Debug, Clone)]
+pub(crate) struct Encrypted {
+    name: String,
+    plaintext: String,
+    pub(crate) ciphertext: String,
+}
+
+impl Encrypted {
+    pub(crate) fn new(name: &str, plaintext: &str, encrypter: &Encrypter) -> Result<Self> {
+        Ok(Self {
+            name: name.to_owned(),
+            plaintext: plaintext.to_owned(),
+            ciphertext: encrypt_value(name, plaintext, encrypter)?,
+        })
     }
 }
 
@@ -158,7 +184,8 @@ impl Middleware for EncryptCookies {
 
         let mut response = next.run(request).await;
         queued.attach_to(&mut response);
-        self.encrypt(response.headers_mut(), &encrypter)?;
+        let encrypted = response.extensions_mut().remove::<Encrypted>();
+        self.encrypt(response.headers_mut(), &encrypter, encrypted)?;
 
         Ok(response)
     }
@@ -204,7 +231,9 @@ mod tests {
         headers.append(header::SET_COOKIE, HeaderValue::from_static("no-equals-sign"));
         headers.append(header::SET_COOKIE, HeaderValue::from_bytes(b"name=caf\xc3").unwrap());
 
-        EncryptCookies::default().encrypt(&mut headers, &encrypter()).unwrap();
+        EncryptCookies::default()
+            .encrypt(&mut headers, &encrypter(), None)
+            .unwrap();
 
         assert!(headers.get(header::SET_COOKIE).is_none());
     }
@@ -218,7 +247,9 @@ mod tests {
             HeaderValue::from_bytes("name=café".as_bytes()).unwrap(),
         );
 
-        EncryptCookies::default().encrypt(&mut headers, &encrypter).unwrap();
+        EncryptCookies::default()
+            .encrypt(&mut headers, &encrypter, None)
+            .unwrap();
 
         let header = headers.get(header::SET_COOKIE).expect("the cookie is sent");
         let cookie = parse_set_cookie(header).expect("a cookie");

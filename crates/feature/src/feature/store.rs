@@ -1,6 +1,7 @@
 //! The stores that keep feature values, as JSON text keyed by feature name and scope.
 
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::fmt;
 use std::future::Future;
 use std::ops::Deref;
@@ -235,8 +236,8 @@ impl<S: FeatureStore> ErasedStore for S {
 /// The application's feature store, whichever driver it uses.
 pub struct Store(Box<dyn ErasedStore>);
 
-impl std::fmt::Debug for Store {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for Store {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.debug_struct("Store").finish_non_exhaustive()
     }
 }
@@ -275,9 +276,28 @@ type Factory = Arc<dyn Fn(Container) -> BoxFuture<'static, Result<Store>> + Send
 ///     app.features().extend("local", |_app| async { Ok(LocalStore::default()) });
 /// });
 /// ```
-#[derive(Default)]
 pub struct Drivers {
     factories: HashMap<String, Factory>,
+}
+
+impl Default for Drivers {
+    fn default() -> Self {
+        let mut drivers = Self {
+            factories: HashMap::new(),
+        };
+        drivers.extend("memory", |_app| async { Ok(MemoryStore::default()) });
+        #[cfg(feature = "database")]
+        drivers.extend("database", |app| async move {
+            let config = &app.config().features;
+
+            Ok(DatabaseStore {
+                connection: config.connection.clone(),
+                table: config.table.clone(),
+            })
+        });
+
+        drivers
+    }
 }
 
 impl fmt::Debug for Drivers {
@@ -309,9 +329,20 @@ impl Drivers {
         );
         self
     }
+}
 
-    #[doc(hidden)]
-    pub fn register(mut self, app: &mut Bindings) -> Result<()> {
+/// Framework-only helpers on [`Drivers`].
+pub trait DriversInternals {
+    /// Registers the configured feature store backend.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the configured feature store isn't registered or requires an enabled feature.
+    fn register(self, app: &mut Bindings) -> Result<()>;
+}
+
+impl DriversInternals for Drivers {
+    fn register(mut self, app: &mut Bindings) -> Result<()> {
         let config = &app.config().features;
         let name = match &config.store {
             StoreKind::Memory => "memory",
@@ -319,40 +350,16 @@ impl Drivers {
             StoreKind::Custom(name) => name,
         };
 
-        if let Some(factory) = self.factories.remove(&name.to_ascii_lowercase()) {
-            app.singleton(move |app| factory(app));
-            return Ok(());
-        }
-
-        match &config.store {
-            StoreKind::Memory => {
-                app.instance(Store(Box::new(MemoryStore::default())));
-            }
-            #[cfg(feature = "database")]
-            StoreKind::Database => {
-                app.instance(Store(Box::new(DatabaseStore {
-                    connection: config.connection.clone(),
-                    table: config.table.clone(),
-                })));
-            }
-            #[cfg(not(feature = "database"))]
-            StoreKind::Database => {
-                return Err(anyhow::anyhow!(
-                    "the `database` feature store needs a database driver feature: `database-sqlite`, \
-                     `database-postgres` or `database-mysql`"
-                )
-                .into());
-            }
-            StoreKind::Custom(name) if name == "array" => {
-                return Err(anyhow::anyhow!(
-                    "the feature store `array` isn't registered: the in-memory store is `memory`"
-                )
-                .into());
-            }
-            StoreKind::Custom(name) => {
-                return Err(anyhow::anyhow!("the feature store `{name}` isn't registered").into());
-            }
-        }
+        let Some(factory) = self.factories.remove(&name.to_ascii_lowercase()) else {
+            return Err(crate::Error::msg(match name {
+                "database" => "the `database` feature store needs a database driver feature: `database-sqlite`, \
+                               `database-postgres` or `database-mysql`"
+                    .to_owned(),
+                "array" => "the feature store `array` isn't registered: the in-memory store is `memory`".to_owned(),
+                name => format!("the feature store `{name}` isn't registered"),
+            }));
+        };
+        app.singleton(move |app| factory(app));
 
         Ok(())
     }
@@ -383,14 +390,13 @@ impl FeatureStore for MemoryStore {
     }
 
     async fn add(&self, feature: &str, scope: &ScopeKey, value: &str) -> Result<Option<String>> {
-        let mut rows = self.rows();
-        let key = (feature.to_owned(), scope.clone());
-        if let Some(earlier) = rows.get(&key) {
-            return Ok(Some(earlier.clone()));
+        match self.rows().entry((feature.to_owned(), scope.clone())) {
+            Entry::Occupied(earlier) => Ok(Some(earlier.get().clone())),
+            Entry::Vacant(entry) => {
+                entry.insert(value.to_owned());
+                Ok(None)
+            }
         }
-        rows.insert(key, value.to_owned());
-
-        Ok(None)
     }
 
     async fn set(&self, feature: &str, scope: &ScopeKey, value: &str) -> Result<()> {
