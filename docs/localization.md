@@ -59,7 +59,7 @@ Name each file after its language, such as `es.json`, `fr.json`, or `pt_BR.json`
 
 When the current language has no translation for a text, Laravel looks in the language without its region, so `pt_BR` reads `pt.json`, and then in `APP_FALLBACK_LOCALE`. When no file translates the text, Laravel uses the English text as written.
 
-Laravel reads the files when your application starts, so restart it after you edit them. A file that isn't a JSON object of strings stops the application from starting, with an error naming the file.
+Laravel loads your translation files when the application starts, so restart the server after editing them. If a file isn't a JSON object of strings, startup fails and prints an error naming the file.
 
 <a name="translating-text"></a>
 ## Translating text
@@ -88,11 +88,18 @@ Text may hold placeholders that start with a colon, such as `:name`. Give each o
 let greeting = lang::get!("Welcome back, :name!", name = user.name);
 ```
 
-A placeholder written with a capital, such as `:Name`, capitalizes the value's first letter, and one in capitals, such as `:NAME`, capitalizes all of it. Translations may move placeholders wherever the language needs them:
+A placeholder written with a capital letter, such as `:Name`, capitalizes the value's first letter, and an all-caps placeholder, such as `:NAME`, capitalizes the entire value:
+
+```rust
+let greeting = lang::get!("Welcome, :Name!", name = "taylor"); // "Welcome, Taylor!"
+let shout = lang::get!("Welcome, :NAME!", name = "taylor"); // "Welcome, TAYLOR!"
+```
+
+Translations may reorder placeholders wherever the target language needs them:
 
 ```json
 {
-    "Welcome back, :name!": "¡Bienvenido de nuevo, :name!"
+    ":count items in :folder": "En :folder hay :count elementos"
 }
 ```
 
@@ -134,12 +141,16 @@ Then append it to the global middleware in `src/app.rs`, so it runs on every req
 })
 ```
 
-If your users pick a language in their settings, set that language instead, such as from a `locale` column on your `users` table. To read the current language, such as for the `lang` attribute of your page's `<html>` tag, call `lang::locale()`.
+If your users pick a language in their settings, set that language instead, such as from a `locale` column on your `users` table. To read the current language, such as for the `lang` attribute of your page's `<html>` tag, call `lang::locale()`:
+
+```rust
+let locale = lang::locale();
+```
 
 <a name="validation-messages"></a>
 ## Validation messages
 
-[Validation](validation.md) messages and field labels are translated too, so you translate them the same way as any other text. Add each message you show to your JSON file, keyed by its English template with its placeholders, and add your field labels as their own keys:
+[Validation](validation.md) messages and field labels are translated through the same JSON files. Add each message you want to translate, keyed by its English template with its placeholders, and add your field labels as their own keys:
 
 ```json
 {
@@ -161,6 +172,8 @@ A job runs in the language that was current when it was dispatched. When a reque
 To send an email in a user's own language, set it before you queue the email:
 
 ```rust
+use laravel::{lang, mail};
+
 lang::set_locale(&user.locale);
 
 mail::to(&user).queue(OrderShipped { order_id: order.id }).await?;
