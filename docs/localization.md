@@ -95,8 +95,11 @@ let greeting = lang::get!("Welcome back, :name!", name = user.name);
 A placeholder written with a capital letter, such as `:Name`, capitalizes the value's first letter, and an all-caps placeholder, such as `:NAME`, capitalizes the entire value:
 
 ```rust
-let greeting = lang::get!("Welcome, :Name!", name = "taylor"); // "Welcome, Taylor!"
-let shout = lang::get!("Welcome, :NAME!", name = "taylor"); // "Welcome, TAYLOR!"
+// "Welcome, Taylor!"
+let greeting = lang::get!("Welcome, :Name!", name = "taylor");
+
+// "Welcome, TAYLOR!"
+let shout = lang::get!("Welcome, :NAME!", name = "taylor");
 ```
 
 Translations may reorder placeholders wherever the target language needs them:
@@ -226,7 +229,7 @@ Run the command again after you upgrade Laravel to add any new messages. It sort
 ```json
 {
     "The :attribute field is required.": "El campo :attribute es obligatorio.",
-    "The :attribute field must be a valid email address.": "El campo :attribute debe ser un correo electrónico válido.",
+    "The :attribute field must be accepted.": "El campo :attribute debe ser aceptado.",
     "email address": "correo electrónico"
 }
 ```
