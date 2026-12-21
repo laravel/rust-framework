@@ -112,7 +112,19 @@ Translations may reorder placeholders wherever the target language needs them:
 Text that counts something needs a different wording for one item than for several. Pass the number to `lang::choice!`, followed by the English singular and plural. The number fills in `:count`:
 
 ```rust
-let comments = lang::choice!(count, ":count comment", ":count comments"); // "1 comment" or "5 comments"
+// "1 comment" or "5 comments"...
+let comments = lang::choice!(count, ":count comment", ":count comments");
+```
+
+You may pass additional named placeholders after the plural text, as with `lang::get!`:
+
+```rust
+let summary = lang::choice!(
+    count,
+    ":name left :count comment",
+    ":name left :count comments",
+    name = user.name,
+);
 ```
 
 In your translation files, the plural text is the key, and its value holds each form the language needs:
@@ -130,7 +142,7 @@ In your translation files, the plural text is the key, and its value holds each 
 
 The forms are named after the [Unicode plural categories](https://www.unicode.org/cldr/charts/latest/supplemental/language_plural_rules.html): `zero`, `one`, `two`, `few`, `many`, and `other`. Czech uses `few` for 2 to 4, for example, while Spanish needs only `one` and `other` for most text. Always include `other`, which Laravel uses for any form you leave out.
 
-To word an exact number differently, add a form such as `=0`. This works in English too, with a `lang/en.json` file:
+To word an exact number differently, add a form such as `=0`. You may also use exact forms in English by adding them to `lang/en.json`:
 
 ```json
 {
@@ -217,14 +229,16 @@ Emails and notifications are translated into the language of the request that se
 <a name="recipient-languages"></a>
 ### Writing in the recipient's language
 
-If your users choose a language, give it to the `Address` that a user converts into. Mail you send to the user is then in their language, while the request keeps its own:
+If your users choose a language, attach it to the `Address` that a user converts into. Mail you send to the user is then translated into their language, while the current request remains in the visitor's language:
 
 ```rust
 use laravel::mail::Address;
 
 impl From<&User> for Address {
     fn from(user: &User) -> Self {
-        Address::new(&user.email).with_name(&user.name).with_locale(&user.locale)
+        Address::new(&user.email)
+            .with_name(&user.name)
+            .with_locale(&user.locale)
     }
 }
 ```
@@ -251,9 +265,17 @@ When you notify a group, each person gets the message in their own language. One
 To choose the language for one send, call `locale`:
 
 ```rust
-mail::to(&user).locale("es").queue(OrderShipped { order_id: order.id }).await?;
+use laravel::{mail, notification};
 
-notification::to(&user).locale("es").queue(InvoicePaid { invoice }).await?;
+mail::to(&user)
+    .locale("es")
+    .queue(OrderShipped { order_id: order.id })
+    .await?;
+
+notification::to(&user)
+    .locale("es")
+    .queue(InvoicePaid { invoice })
+    .await?;
 ```
 
 Translate a message's text where you build it: in its template, in a mailable's `build` method, or in a notification's methods. Text you translate before you call `queue` or `send` is in the request's language.
@@ -261,7 +283,7 @@ Translate a message's text where you build it: in its template, in a mailable's 
 <a name="mail-subjects"></a>
 ### Mail subjects
 
-The subject in a mailable's `#[mail(subject = "...")]` is translated too. Its key is the subject as you wrote it, with its placeholders in braces:
+The subject in a mailable's `#[mail(subject = "...")]` attribute is translated too. Use the subject string exactly as written, including its braced placeholders, as the key in your JSON file:
 
 ```json
 {
