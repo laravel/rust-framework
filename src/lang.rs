@@ -15,5 +15,8 @@
 //!
 //! See [Localization](https://github.com/laravel/rust-framework/blob/0.x/docs/localization.md).
 
+pub(crate) mod commands;
+pub(crate) mod messages;
+
 pub(crate) use laravel_core::lang::*;
 pub use laravel_core::lang::{choice, get, locale, set_locale};

@@ -5,6 +5,22 @@ use icu_locale_core::Locale;
 use icu_plurals::{PluralCategory, PluralRules};
 use serde_json::Value;
 
+/// The names of the plural forms, in order.
+pub const CATEGORIES: [&str; 6] = ["zero", "one", "two", "few", "many", "other"];
+
+/// The plural forms that `locale` needs, in order, or `None` when it isn't a locale. The name of a
+/// language, such as `spanish`, isn't one, since codes have two or three letters.
+#[must_use]
+pub fn plural_forms(locale: &str) -> Option<Vec<&'static str>> {
+    let language = locale.split(['-', '_']).next()?;
+    if language.len() > 3 {
+        return None;
+    }
+    let used: Vec<_> = rules(locale)?.categories().map(name).collect();
+
+    Some(CATEGORIES.into_iter().filter(|form| used.contains(form)).collect())
+}
+
 /// A text's translation into one language.
 #[derive(Debug)]
 pub(super) enum Line {
@@ -71,7 +87,7 @@ impl Line {
 }
 
 fn is_form(name: &str) -> bool {
-    matches!(name, "zero" | "one" | "two" | "few" | "many" | "other")
+    CATEGORIES.contains(&name)
         || name
             .strip_prefix('=')
             .is_some_and(|number| number.parse::<Decimal>().is_ok())
@@ -80,16 +96,21 @@ fn is_form(name: &str) -> bool {
 /// The plural category of `count` in `locale`, such as `few` for 3 in Czech. An unknown language
 /// has only `other`.
 fn category(count: &str, locale: &str) -> &'static str {
-    let rules = locale
-        .replace('_', "-")
-        .parse::<Locale>()
-        .ok()
-        .and_then(|locale| PluralRules::try_new_cardinal(locale.into()).ok());
-    let (Some(rules), Ok(count)) = (rules, count.parse::<Decimal>()) else {
+    let (Some(rules), Ok(count)) = (rules(locale), count.parse::<Decimal>()) else {
         return "other";
     };
 
-    match rules.category_for(&count) {
+    name(rules.category_for(&count))
+}
+
+fn rules(locale: &str) -> Option<PluralRules> {
+    let locale: Locale = locale.replace('_', "-").parse().ok()?;
+
+    PluralRules::try_new_cardinal(locale.into()).ok()
+}
+
+const fn name(category: PluralCategory) -> &'static str {
+    match category {
         PluralCategory::Zero => "zero",
         PluralCategory::One => "one",
         PluralCategory::Two => "two",

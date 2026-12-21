@@ -12,7 +12,7 @@ use laravel::notification;
 use laravel::notification::Receives;
 use laravel::queue::{Queueable, job};
 use laravel::routing::Router;
-use laravel::testing::MakesHttpRequests;
+use laravel::testing::{MakesConsoleRequests, MakesHttpRequests};
 use laravel::validation::{Field, RuleError, Validate, ValidationRule};
 use laravel::workflow::{Run, workflow};
 use serde::Deserialize;
@@ -739,4 +739,86 @@ async fn page_links_are_translated() {
 
     assert_eq!(links[0]["label"], "&laquo; Anterior");
     assert_eq!(links[6]["label"], "Next &raquo;", "the files don't translate Next");
+}
+
+#[tokio::test]
+async fn lang_publish_adds_the_missing_messages_and_keeps_the_translations() {
+    let root = root(
+        "publish",
+        &[(
+            "lang/pt_BR.json",
+            r#"{
+                "Zebra": "Zebra",
+                "Next": "Próximo",
+                "apple": "maçã",
+                ":count items": {"other": ":count itens", "one": ":count item", "=0": "Nada"}
+            }"#,
+        )],
+    );
+
+    configure(&root)
+        .create()
+        .command("lang:publish pt-br")
+        .await
+        .assert_successful()
+        .assert_error_output_contains("messages added to `lang/pt_BR.json`.");
+
+    let json = std::fs::read_to_string(root.join("lang/pt_BR.json")).unwrap();
+    let translations: serde_json::Map<String, serde_json::Value> = serde_json::from_str(&json).unwrap();
+    assert_eq!(translations["Next"], "Próximo");
+    assert_eq!(translations["Previous"], "");
+    assert_eq!(translations["The :attribute field is required."], "");
+    assert_eq!(
+        translations["(and :count more errors)"],
+        json!({"one": "", "many": "", "other": ""})
+    );
+    assert!(translations.keys().is_sorted_by_key(|text| text.to_lowercase()));
+    assert!(
+        json.contains(
+            r#"    ":count items": {
+        "=0": "Nada",
+        "one": ":count item",
+        "other": ":count itens"
+    },"#
+        ),
+        "{json}"
+    );
+
+    // The published file loads, and its empty translations fall back...
+    let app = configure(&root).create();
+    app.scope(async || {
+        lang::set_locale("pt_BR");
+        assert_eq!(lang::get!("Next"), "Próximo");
+        assert_eq!(lang::get!("Previous"), "Previous");
+        assert_eq!(
+            lang::choice!(2, "(and :count more error)", "(and :count more errors)"),
+            "(and 2 more errors)"
+        );
+    })
+    .await;
+
+    app.command("lang:publish pt_BR")
+        .await
+        .assert_successful()
+        .assert_error_output_contains("No messages to add to `lang/pt_BR.json`.");
+    assert_eq!(std::fs::read_to_string(root.join("lang/pt_BR.json")).unwrap(), json);
+}
+
+#[tokio::test]
+async fn lang_publish_creates_the_file_only_for_a_language_code() {
+    let root = root("publish-new", &[]);
+    let app = configure(&root).create();
+
+    for name in ["spanish", "../es"] {
+        app.command(&format!("lang:publish {name}"))
+            .await
+            .assert_exit_code(2)
+            .assert_error_output_contains(&format!(
+                "invalid value `{name}` for `<LOCALE>`\nexpected a language code, such as `es` or `pt_BR`"
+            ));
+    }
+    assert!(!root.join("lang").exists());
+
+    app.command("lang:publish es").await.assert_successful();
+    assert!(root.join("lang/es.json").exists());
 }

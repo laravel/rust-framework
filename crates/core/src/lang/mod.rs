@@ -11,6 +11,7 @@ use std::path::Path;
 use serde_json::Value;
 
 use self::plural::Line;
+pub use self::plural::{CATEGORIES as PLURAL_CATEGORIES, plural_forms};
 use crate::context::{Context, Internals};
 use crate::embed::{Embedded, EmbeddedInternals};
 use crate::str::Str;
@@ -236,7 +237,7 @@ fn broader(locale: &str) -> impl Iterator<Item = &str> {
 }
 
 /// The spelling that locales are compared by, so `pt-br` matches `pt_BR`.
-fn normalize(locale: &str) -> String {
+pub fn normalize(locale: &str) -> String {
     locale.replace('-', "_").to_lowercase()
 }
 
@@ -370,7 +371,7 @@ impl Translations {
 }
 
 /// The locale that a file of a `lang` directory translates into, such as `es` for `es.json`.
-fn locale_of(file: &str) -> Option<&str> {
+pub fn locale_of(file: &str) -> Option<&str> {
     file.strip_suffix(".json")
         .filter(|_| !file.starts_with('.') && !file.contains('/'))
 }

@@ -8,6 +8,7 @@
     - [Plurals](#plurals)
     - [Translating in templates](#translating-in-templates)
 - [Choosing the language of a request](#choosing-the-language-of-a-request)
+- [Translating Laravel's messages](#translating-laravels-messages)
 - [Validation messages](#validation-messages)
 - [Queued jobs and emails](#queued-jobs-and-emails)
     - [Writing in the recipient's language](#recipient-languages)
@@ -203,6 +204,19 @@ If your users pick a language in their settings, set that language instead, such
 ```rust
 let locale = lang::locale();
 ```
+
+<a name="translating-laravels-messages"></a>
+## Translating Laravel's messages
+
+Laravel shows some text of its own, such as validation errors, failed login messages, pagination links, and password reset emails. To translate it, run the `lang:publish` command with the language's code:
+
+```shell
+laravel lang:publish es
+```
+
+The command adds every message to `lang/es.json` with an empty translation for you to fill in, creating the file if you don't have one. Until you translate a message, it appears in your fallback language or in English.
+
+Run the command again after you upgrade Laravel to add any new messages. It sorts the file alphabetically and never changes the translations you've written.
 
 <a name="validation-messages"></a>
 ## Validation messages
