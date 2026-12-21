@@ -10,6 +10,7 @@
 - [Choosing the language of a request](#choosing-the-language-of-a-request)
 - [Translating Laravel's messages](#translating-laravels-messages)
 - [Validation messages](#validation-messages)
+    - [Translating field labels](#translating-field-labels)
 - [Queued jobs and emails](#queued-jobs-and-emails)
     - [Writing in the recipient's language](#recipient-languages)
     - [Mail subjects](#mail-subjects)
@@ -18,26 +19,35 @@
 <a name="introduction"></a>
 ## Introduction
 
-If your application has visitors who speak different languages, you'll want it to show its text, validation errors, and emails in each visitor's language. The `laravel::lang` module translates text into the language of the current request.
+> [!NOTE]
+> By default, new Laravel applications do not include a `lang` directory. When you are ready to add a language or translate Laravel's built-in messages, create the directory or run the `laravel lang:publish` command.
 
-Each language gets a JSON file in your application's `lang` directory, such as `lang/es.json` for Spanish. The file maps the English text your application shows to its translation:
+Laravel's localization features provide a convenient way to retrieve strings in various languages, allowing you to support multiple languages throughout your application, including page text, validation errors, notifications, and emails.
+
+Translation strings are stored in JSON files within your application's `lang` directory. Each language supported by your application has a corresponding JSON file:
+
+```text
+lang/
+    es.json
+    fr.json
+```
+
+Each file maps the English text your application shows to its translation. For example, `lang/es.json` defines your Spanish translations:
 
 ```json
 {
-    "Welcome back, :name!": "¡Bienvenido de nuevo, :name!",
-    "The :attribute field is required.": "El campo :attribute es obligatorio."
+    "Dashboard": "Tablero",
+    "Welcome back, :name!": "¡Bienvenido de nuevo, :name!"
 }
 ```
 
-Then you translate text with `lang::get!`. Since the English text is also the key, text without a translation still reads correctly in English:
+Then you retrieve translated strings with `lang::get!`. Because the English text is also the key, any string without a translation still reads as written in English:
 
 ```rust
 use laravel::lang;
 
 let title = lang::get!("Dashboard");
 ```
-
-New applications don't have a `lang` directory. Create it when you add your first language.
 
 <a name="configuration"></a>
 ## Configuration
@@ -52,7 +62,7 @@ APP_FALLBACK_LOCALE=en
 <a name="writing-translations"></a>
 ## Writing translations
 
-Name each file after its language, such as `es.json`, `fr.json`, or `pt_BR.json` for Brazilian Portuguese. Each key is the English text exactly as your application writes it, including its placeholders and punctuation, and each value is its translation:
+Name each file after its language, such as `es.json`, `fr.json`, or `pt_BR.json` for Brazilian Portuguese. Use the exact English string as the key (including any placeholders and punctuation) and the translated string as the value:
 
 ```json
 {
@@ -86,7 +96,7 @@ pub async fn update(session: Session) -> Redirect {
 <a name="replacing-placeholders"></a>
 ### Replacing placeholders
 
-Text may hold placeholders that start with a colon, such as `:name`. Give each one a value after the text, named after the placeholder:
+You may define placeholders in your translation strings by prefixing them with a `:`, such as `:name`. When retrieving the translation with `lang::get!`, pass each placeholder's value as a named argument:
 
 ```rust
 let greeting = lang::get!("Welcome back, :name!", name = user.name);
@@ -113,7 +123,7 @@ Translations may reorder placeholders wherever the target language needs them:
 <a name="plurals"></a>
 ### Plurals
 
-Text that counts something needs a different wording for one item than for several. Pass the number to `lang::choice!`, followed by the English singular and plural. The number fills in `:count`:
+Different languages have different rules for pluralizing strings based on a count. To translate a message that depends on a number, pass the count along with the English singular and plural forms to `lang::choice!`. Laravel automatically replaces the `:count` placeholder with the number you provide:
 
 ```rust
 // "1 comment" or "5 comments"...
@@ -131,7 +141,7 @@ let summary = lang::choice!(
 );
 ```
 
-In your translation files, the plural text is the key, and its value holds each form the language needs:
+In your language's JSON file, define an entry keyed by the English plural string whose value is an object containing each plural form required by that language. For example, a Czech translation file (`lang/cs.json`) might define separate forms for zero, one, two to four (`few`), and five or more (`other`):
 
 ```json
 {
@@ -144,9 +154,9 @@ In your translation files, the plural text is the key, and its value holds each 
 }
 ```
 
-The forms are named after the [Unicode plural categories](https://www.unicode.org/cldr/charts/latest/supplemental/language_plural_rules.html): `zero`, `one`, `two`, `few`, `many`, and `other`. Czech uses `few` for 2 to 4, for example, while Spanish needs only `one` and `other` for most text. Always include `other`, which Laravel uses for any form you leave out.
+The available keys follow the [Unicode plural categories](https://www.unicode.org/cldr/charts/latest/supplemental/language_plural_rules.html): `zero`, `one`, `two`, `few`, `many`, and `other`. You only need to include the categories your target language uses, such as `one` and `other` for Spanish, though you should always include `other` as the default fallback.
 
-To word an exact number differently, add a form such as `=0`. You may also use exact forms in English by adding them to `lang/en.json`:
+If you want special wording for an exact number, add a key such as `=0`. This also works for English strings when you define them in `lang/en.json`:
 
 ```json
 {
@@ -161,13 +171,13 @@ To word an exact number differently, add a form such as `=0`. You may also use e
 <a name="translating-in-templates"></a>
 ### Translating in templates
 
-In a [template](templates.md), translate text with `__`, passing placeholder values as named arguments:
+Inside a [template](templates.md), you may retrieve translated strings using the `__` function and pass any placeholder values as named arguments:
 
 ```html
 <h1>{{ __("Welcome back, :name!", name=user.name) }}</h1>
 ```
 
-For [plurals](#plurals), use `trans_choice`:
+To handle [pluralization](#plurals) inside a template, use the `trans_choice` function:
 
 ```html
 <p>{{ trans_choice(count, ":count comment", ":count comments") }}</p>
@@ -178,9 +188,9 @@ Like other values in a template, the translated text is escaped, so a user's nam
 <a name="choosing-the-language-of-a-request"></a>
 ## Choosing the language of a request
 
-Each request starts in `APP_LOCALE`. To answer a visitor in another language, call `lang::set_locale` before your handler runs. The language you set applies to the rest of the request, and requests running at the same time each keep their own.
+Every incoming request starts in your configured `APP_LOCALE`. To serve a visitor in a different language, call `lang::set_locale` before your handler runs. The locale you set applies only to the current request, so concurrent requests never interfere with one another.
 
-Most applications choose the language from the browser's `Accept-Language` header. `request.preferred_locale()` returns the language the header prefers among the ones your application speaks: `APP_LOCALE` and the languages in your `lang` directory. A browser asking for `es-MX` gets your `es` translations. Create a middleware in `src/http/middleware/localize.rs` that sets it:
+A common approach is to negotiate the language from the browser's `Accept-Language` header using `request.preferred_locale()`. This method matches the header against `APP_LOCALE` and the translation files in your `lang` directory, so a browser requesting `es-MX` automatically matches `lang/es.json`. You can apply it to every request by creating a middleware in `src/http/middleware/localize.rs`:
 
 ```rust
 use laravel::http::{Next, Request, Response, middleware};
@@ -211,7 +221,7 @@ let locale = lang::locale();
 <a name="translating-laravels-messages"></a>
 ## Translating Laravel's messages
 
-Laravel shows some text of its own, such as validation errors, failed login messages, pagination links, and password reset emails. To translate it, run the `lang:publish` command with the language's code:
+Laravel includes built-in messages for features like validation errors, failed logins, pagination links, and password reset emails. To publish those strings into a language file for translation, run the `lang:publish` command with the language code:
 
 ```shell
 laravel lang:publish es
@@ -224,19 +234,52 @@ Run the command again after you upgrade Laravel to add any new messages. It sort
 <a name="validation-messages"></a>
 ## Validation messages
 
-[Validation](validation.md) messages and field labels are translated through the same JSON files. Add each message you want to translate, keyed by its English template with its placeholders, and add your field labels as their own keys:
+[Validation](validation.md) error messages are translated through the same JSON files as the rest of your application. Rather than looking up and typing each built-in message template by hand, run `laravel lang:publish <locale>` to populate every built-in validation template in your language file, then fill in the translations:
 
 ```json
 {
     "The :attribute field is required.": "El campo :attribute es obligatorio.",
-    "The :attribute field must be accepted.": "El campo :attribute debe ser aceptado.",
+    "The :attribute field must be accepted.": "El campo :attribute debe ser aceptado."
+}
+```
+
+Any custom messages you write in English with `.message(...)` or inside a custom rule with `field.reject(...)` are translated by their English text as well, so the [custom messages and labels](validation.md#custom-messages-and-labels) you define in English work in every language:
+
+```rust
+#[laravel::input]
+pub struct StoreUser {
+    #[validate(
+        required.message("Please enter your :attribute."),
+        email,
+        label = "email address",
+    )]
+    email: String,
+}
+```
+
+```json
+{
+    "Please enter your :attribute.": "Por favor, ingresa tu :attribute.",
     "email address": "correo electrónico"
 }
 ```
 
-With this file, a missing email reads "El campo correo electrónico es obligatorio." Laravel translates the template first and fills in the placeholders after, so `:attribute` holds the translated label. A field without a `label` uses its name in words, such as `last name` for `last_name`, as its key.
+<a name="translating-field-labels"></a>
+### Translating field labels
 
-Your own messages from `.message(...)` and from custom rules' `field.reject(...)` are translated by their English text as well, so the [custom messages and labels](validation.md#custom-messages-and-labels) you write in English work in every language.
+When a validation rule fails, Laravel replaces the `:attribute` placeholder in the error message with the field's display name. By default, that name is derived from the field's identifier in words, such as `"last name"` for a `last_name` field, or whatever custom label you assigned with `label = "..."` (such as `"email address"`).
+
+Without a translation for the field name, a Spanish validation error would still contain the English attribute name (such as `"El campo email address es obligatorio."`). To translate field names too, add each English label as its own key in your JSON file:
+
+```json
+{
+    "The :attribute field is required.": "El campo :attribute es obligatorio.",
+    "email address": "correo electrónico",
+    "last name": "apellido"
+}
+```
+
+Laravel translates the message template and the field label separately before filling in `:attribute`, so a missing email field now reads `"El campo correo electrónico es obligatorio."`.
 
 <a name="queued-jobs-and-emails"></a>
 ## Queued jobs and emails
@@ -246,7 +289,41 @@ Emails and notifications are translated into the language of the request that se
 <a name="recipient-languages"></a>
 ### Writing in the recipient's language
 
-If your users choose a language, attach it to the `Address` that a user converts into. Mail you send to the user is then translated into their language, while the current request remains in the visitor's language:
+Laravel allows you to send emails and [notifications](notifications.md) in a locale other than the request's current locale, and preserves that locale when the message is queued. Chain the `locale` method when sending to switch into the desired language while the mailable or notification is evaluated, then revert back to the request's locale once it finishes:
+
+```rust
+use laravel::{mail, notification};
+
+mail::to(&user)
+    .locale("es")
+    .queue(OrderShipped { order_id: order.id })
+    .await?;
+
+notification::to(&user)
+    .locale("es")
+    .queue(InvoicePaid { invoice })
+    .await?;
+```
+
+Because Laravel switches to the recipient's locale only while building the message, translate your text inside the mailable's template, its `build` method, or a notification's channel methods (such as `to_mail` and `to_sms`) rather than in the handler that queues it:
+
+```rust
+use laravel::lang;
+use laravel::mail::{Mailable, Message};
+
+impl Mailable for OrderShipped {
+    fn build(&self) -> laravel::Result<Message> {
+        Ok(Message::new()
+            .subject(lang::get!("Order #:id has shipped", id = self.order_id))
+            .text(lang::get!("Your order is on the way.")))
+    }
+}
+```
+
+<a name="user-preferred-locales"></a>
+#### User preferred locales
+
+Sometimes applications store each user's preferred locale on their account. Attach that locale when converting a user into a mail `Address` so Laravel automatically uses it whenever you send mail to that user:
 
 ```rust
 use laravel::mail::Address;
@@ -260,7 +337,15 @@ impl From<&User> for Address {
 }
 ```
 
-[Notifications](notifications.md) use the language of the address that `mail_address` returns for their emails. For another channel, add `preferred_locale` to the user's implementation of it:
+Once `with_locale` is set on the user's `Address`, you no longer need to call `locale` on each send:
+
+```rust
+mail::to(&user)
+    .queue(OrderShipped { order_id: order.id })
+    .await?;
+```
+
+Notifications use the locale from the `Address` returned by `mail_address` for email channels. For other channels such as SMS, implement `preferred_locale` on the channel's recipient trait:
 
 ```rust
 use laravel::notification::ReceivesSms;
@@ -277,30 +362,12 @@ impl ReceivesSms for User {
 }
 ```
 
-When you notify a group, each person gets the message in their own language. One email to several people is in their language only when they all prefer the same one.
-
-To choose the language for one send, call `locale`:
-
-```rust
-use laravel::{mail, notification};
-
-mail::to(&user)
-    .locale("es")
-    .queue(OrderShipped { order_id: order.id })
-    .await?;
-
-notification::to(&user)
-    .locale("es")
-    .queue(InvoicePaid { invoice })
-    .await?;
-```
-
-Translate a message's text where you build it: in its template, in a mailable's `build` method, or in a notification's methods. Text you translate before you call `queue` or `send` is in the request's language.
+When you notify multiple recipients, each person receives the notification in their own preferred language. When sending a single email to several recipients, Laravel uses their preferred language only if every recipient shares the same locale.
 
 <a name="mail-subjects"></a>
 ### Mail subjects
 
-The subject in a mailable's `#[mail(subject = "...")]` attribute is translated too. Use the subject string exactly as written, including its braced placeholders, as the key in your JSON file:
+Subjects defined in a mailable's `#[mail(subject = "...")]` attribute are translated automatically. Add the subject string to your JSON file exactly as written, including any braced placeholders:
 
 ```json
 {
@@ -313,7 +380,7 @@ A mailable may also [build its subject in a method](mail.md#writing-mailables), 
 <a name="package-translations"></a>
 ## Package translations
 
-A [package](packages.md) can ship its own translations. Put its JSON files in the package's `lang` directory, and register them in its service provider, embedding them with `embed!` so that a deployed binary includes them:
+A [package](packages.md) may ship its own translation files. Place the package's JSON files in its `lang` directory and register them in its service provider using `laravel::embed!` so they are bundled into the compiled binary:
 
 ```rust
 use laravel::container::Registrar;
