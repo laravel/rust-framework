@@ -1726,6 +1726,51 @@ async fn laravel_cloud_stops_errors_it_receives_from_being_logged() {
     );
 }
 
+#[test]
+fn laravel_cloud_receives_an_error_reported_just_before_the_process_exits() {
+    use std::io::Read;
+
+    if let Ok(socket) = std::env::var("LARAVEL_TEST_CLOUD_ERRORS_SOCKET") {
+        let app = Application::configure()
+            .replace_env(Env::from_iter([
+                ("LARAVEL_CLOUD_LOG_SOCKET", socket.as_str()),
+                ("LARAVEL_CLOUD_ERROR_MONITORING", "{}"),
+            ]))
+            .create();
+        tokio::runtime::Runtime::new().unwrap().block_on(app.scope(async || {
+            // Larger than the socket's buffers, so the write waits for the other side to read...
+            laravel::report(laravel::Error::msg("x".repeat(32 << 20)));
+        }));
+        drop(app);
+        std::process::exit(0);
+    }
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut process = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "errors::laravel_cloud_receives_an_error_reported_just_before_the_process_exits",
+        ])
+        .env(
+            "LARAVEL_TEST_CLOUD_ERRORS_SOCKET",
+            format!("tcp://{}", listener.local_addr().unwrap()),
+        )
+        .spawn()
+        .unwrap();
+
+    let (mut stream, _) = listener.accept().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let mut received = Vec::new();
+    stream.read_to_end(&mut received).unwrap();
+
+    assert!(process.wait().unwrap().success());
+    assert!(
+        received.ends_with(b"}\n"),
+        "the event is cut off after {} bytes",
+        received.len()
+    );
+}
+
 const CSP_NONCE: &str = "r4nd0m-n0nce";
 
 #[laravel::http::middleware]

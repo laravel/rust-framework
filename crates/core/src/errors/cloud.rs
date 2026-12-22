@@ -2,9 +2,10 @@
 //! environment's Issues page.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, SyncSender};
+use std::sync::mpsc::{self, Receiver, SyncSender};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use serde_json::{Map, Value, json};
 
@@ -17,15 +18,32 @@ use crate::foundation::cloud::Socket;
 /// How many events can wait for the socket before new ones are dropped.
 const QUEUE: usize = 1024;
 
+/// How long a dropped reporter waits for its queued events to reach the socket.
+const FLUSH: Duration = Duration::from_secs(2);
+
 /// Sends reported errors to Laravel Cloud's socket as `error` events. A background thread writes
-/// them, so a slow socket never holds up the work that reported the error.
+/// them, so a slow socket never holds up the work that reported the error. Dropping the reporter
+/// flushes them, so a command's last error isn't lost when the process exits.
 #[derive(Debug)]
 pub struct CloudReporter {
+    // Fields drop in order, so the queue closes before `_writer` waits for the thread to empty it...
     lines: SyncSender<String>,
+    _writer: Writer,
     /// Whether the background thread's last write reached the socket.
     reachable: Arc<AtomicBool>,
     settings: ErrorMonitoring,
     base_path: PathBuf,
+}
+
+/// The background thread, which drops the channel's sender when it ends.
+#[derive(Debug)]
+struct Writer(Mutex<Receiver<()>>);
+
+impl Drop for Writer {
+    fn drop(&mut self) {
+        let ended = self.0.get_mut().unwrap_or_else(PoisonError::into_inner);
+        let _ = ended.recv_timeout(FLUSH);
+    }
 }
 
 impl CloudReporter {
@@ -42,10 +60,11 @@ impl CloudReporter {
         let (lines, queued) = mpsc::sync_channel::<String>(QUEUE);
         let reachable = Arc::new(AtomicBool::new(true));
         let written = Arc::clone(&reachable);
-        // The thread ends once the reporter is dropped and the queue is empty.
+        let (running, ended) = mpsc::channel();
         std::thread::Builder::new()
             .name("laravel-cloud-errors".to_owned())
             .spawn(move || {
+                let _running: mpsc::Sender<()> = running;
                 for line in queued {
                     written.store(socket.send(line.as_bytes()).is_ok(), Ordering::Relaxed);
                 }
@@ -54,6 +73,7 @@ impl CloudReporter {
 
         Some(Self {
             lines,
+            _writer: Writer(Mutex::new(ended)),
             reachable,
             settings,
             base_path,
