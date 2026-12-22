@@ -11,7 +11,6 @@
 - [Querying related models](#querying-related-models)
 - [Filtering by related rows](#filtering-by-related-rows)
     - [Filtering by the number of related rows](#filtering-by-the-number-of-related-rows)
-    - [Sorting by a sum, minimum, maximum, or average](#sorting-by-related-values)
 - [Eager loading](#eager-loading)
     - [Nested eager loading](#nested-eager-loading)
     - [Constraining eager loads](#constraining-eager-loads)
@@ -594,41 +593,7 @@ let busiest = User::query()
     .await?;
 ```
 
-Relationship counts support `eq`, `ne`, `lt`, `le`, `gt`, `ge`, and `between` with whole numbers.
-
-<a name="sorting-by-related-values"></a>
-### Sorting by a sum, minimum, maximum, or average
-
-A list of authors often shows a total for each one, and lets the reader sort by it. Call `sum`, `min`, `max`, or `avg` on the relationship with one of the related model's columns, and pass the result to `order_by`. For example, this lists the authors with the most votes first, along with [the total to display](#other-aggregate-functions):
-
-```rust
-use crate::models::{Post, User};
-
-let users = User::query()
-    .with_sum(User::posts, Post::votes)
-    .order_by(User::posts.sum(Post::votes).desc())
-    .paginate(25)
-    .await?;
-```
-
-These values support the same comparisons as counts, so you may also filter by them. This finds authors whose posts average at least ten votes:
-
-```rust
-let admired = User::query()
-    .filter(User::posts.avg(Post::votes).ge(10.0))
-    .get()
-    .await?;
-```
-
-The sum is `0` for a user without posts, just like the sum that `with_sum` loads. The minimum, maximum, and average are `NULL` instead. They match no comparison, and PostgreSQL sorts them as the largest value while the other databases sort them as the smallest. To leave those users out of the list, add `has`:
-
-```rust
-let recently_active = User::query()
-    .has(User::posts)
-    .order_by(User::posts.max(Post::created_at).desc())
-    .get()
-    .await?;
-```
+Relationship counts support `eq`, `ne`, `lt`, `le`, `gt`, `ge`, and `between` with whole numbers. You may also filter and sort by a relationship's [sum, average, minimum, or maximum](#other-aggregate-functions).
 
 <a name="eager-loading"></a>
 ## Eager loading
@@ -790,6 +755,21 @@ The return type depends on the aggregate and column type:
 | `sum(column)` | Numeric columns | `i64` for integers, `f64` for floats, `Decimal` for decimals (`0` when no related rows exist) |
 | `avg(column)` | Numeric columns | `Option<f64>` |
 | `max(column)`, `min(column)` | Numbers, text, dates, and times | `Option<T>` for the column's inner type |
+
+You may also call `sum`, `avg`, `min`, or `max` on the relationship itself to sort or filter the parent query (using the same comparisons as [relationship counts](#filtering-by-the-number-of-related-rows)). For models with no related rows, `sum` evaluates to `0` while `avg`, `min`, and `max` evaluate to `NULL`, so add `.has(...)` when you want to exclude them:
+
+```rust
+let top_authors = User::query()
+    .with_sum(User::posts, Post::votes)
+    .order_by(User::posts.sum(Post::votes).desc())
+    .paginate(25)
+    .await?;
+
+let admired = User::query()
+    .filter(User::posts.avg(Post::votes).ge(10.0))
+    .get()
+    .await?;
+```
 
 Use `with_exists` to check whether any related row exists and read the boolean via `exists()`. Like `with_count`, it accepts a single relationship or a tuple:
 
