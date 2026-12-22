@@ -20,7 +20,10 @@ use super::error::{
 use super::events;
 use super::fake::{Recording, Reply};
 use super::message::{FinishReason, Message, ReasoningEffort, Role, StoppedBy, Usage};
-use super::provider::{ErasedTextProvider, ProviderTarget, Registry, ResolvedTarget, collect_step_stream_with_usage};
+use super::provider::{
+    ErasedTextProvider, ProviderTarget, Registry, ResolvedTarget, collect_step_stream_with_usage,
+    unfinished_stream_error,
+};
 use super::schema::Schema;
 use super::step::{
     BoxedMiddleware, Next, PendingStep, ResponseFormat, Step, StepEvent, StepResponse, StepResult, StepResultKind,
@@ -950,7 +953,7 @@ async fn run_single_target_with_emit_flag<A: Agent>(
                     match finish {
                         Some(resp) => resp,
                         None => {
-                            let error = Error::msg("provider stream ended without a finish event");
+                            let error = unfinished_stream_error(&step_provider_name);
                             let _ = crate::event::dispatch(events::StepFailed {
                                 invocation_id: invocation_id.to_owned(),
                                 step_number,
