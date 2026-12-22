@@ -689,6 +689,54 @@ async fn repaired_tool_call_pauses_for_approval_and_resumes_with_the_repaired_ar
     .await;
 }
 
+/// Refund the customer's latest order, in full when no amount is given.
+#[ai::tool(approve = needs_latest_refund_approval)]
+async fn refund_latest_order(amount_cents: Option<u64>) -> Result<String> {
+    Ok(format!("Refunded {amount_cents:?}"))
+}
+
+fn needs_latest_refund_approval(amount_cents: &Option<u64>) -> bool {
+    amount_cents.is_some_and(|cents| cents > 5_000)
+}
+
+#[tokio::test]
+async fn unparsed_arguments_are_repaired_before_approval_when_no_parameter_is_required() {
+    let app = test_app();
+    app.scope(async || {
+        let dynamic = Tool::dynamic(
+            "refund_dynamic",
+            "Refund the latest order.",
+            json!({ "type": "object", "properties": { "amount_cents": { "type": "integer" } } }),
+            |_ctx, args| async move { Ok(ToolOutput::Text(format!("Refunded {args}"))) },
+        )
+        .require_approval_when(|_agent, args| {
+            (args["amount_cents"].as_u64() > Some(5_000)).then(|| Approval::required(None))
+        });
+
+        for tool in [dynamic, refund_latest_order::tool()] {
+            let _fake = ai::fake().script::<AnonymousAgent>([
+                Reply::call(tool.name(), json!("{\"amount_cents\": 12000")),
+                Reply::text("Refunded."),
+            ]);
+            let paused = ai::agent("Handle refunds.")
+                .tool(tool)
+                .prompt("Refund $120")
+                .repair_tool_call(|failed| async move {
+                    let mut fixed = failed.tool_call;
+                    let raw = fixed.arguments.as_str().unwrap();
+                    fixed.arguments = serde_json::from_str(&format!("{raw}}}"))?;
+                    Ok(Some(fixed))
+                })
+                .await
+                .unwrap();
+
+            assert_eq!(paused.stopped_by, StoppedBy::Approval);
+            assert_eq!(paused.pending_approvals[0].arguments, json!({ "amount_cents": 12_000 }));
+        }
+    })
+    .await;
+}
+
 // ---------------------------------------------------------------------------
 // 5. Steering
 // ---------------------------------------------------------------------------

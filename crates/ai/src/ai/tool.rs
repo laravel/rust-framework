@@ -802,9 +802,14 @@ impl<A: ?Sized> Tool<A> {
     pub(crate) fn validate_input(&self, input: &Value) -> Result<()> {
         match &self.kind {
             ToolKind::Function {
-                input_validator: Some(validate),
+                name,
+                handler: Some(_),
+                input_validator,
                 ..
-            } => validate(input),
+            } => {
+                reject_unparsed_input(name, input)?;
+                input_validator.as_ref().map_or(Ok(()), |validate| validate(input))
+            }
             _ => Ok(()),
         }
     }
@@ -825,13 +830,7 @@ impl<A: ?Sized> Tool<A> {
                 handler: Some(handler),
                 ..
             } => {
-                // Providers pass arguments that aren't valid JSON through as the raw string...
-                if input.as_str().is_some_and(|raw| !raw.trim().is_empty()) {
-                    return Err(__invalid_tool_validation(
-                        name,
-                        &["the arguments must be a JSON object".to_owned()],
-                    ));
-                }
+                reject_unparsed_input(name, &input)?;
                 handler(agent, ctx, input).await
             }
             ToolKind::Function {
@@ -843,6 +842,18 @@ impl<A: ?Sized> Tool<A> {
             ))),
         }
     }
+}
+
+/// Reject arguments that aren't valid JSON, which providers pass through as the raw string.
+fn reject_unparsed_input(tool: &str, input: &Value) -> Result<()> {
+    if input.as_str().is_some_and(|raw| !raw.trim().is_empty()) {
+        return Err(__invalid_tool_validation(
+            tool,
+            &["the arguments must be a JSON object".to_owned()],
+        ));
+    }
+
+    Ok(())
 }
 
 /// An ordered set of [`Tool<A>`] bound to agent `A`.
