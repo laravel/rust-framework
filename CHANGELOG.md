@@ -8,7 +8,7 @@ When you turn on error monitoring for an environment on [Laravel Cloud](https://
 
 ### Queued agent prompts
 
-You can now [run an agent's prompt on the queue](docs/ai.md#queueing-prompts) when nobody is waiting for the answer. Add `queued` to the agent's `#[ai::agent(...)]` attribute, derive `Queueable` on the agent, and call `queue` on the prompt. A worker passes the response to your `then` callback, or the error to your `catch` callback once the prompt has no tries left:
+You can now [run an agent's prompt on the queue](docs/ai.md#queueing-prompts) when nobody is waiting for the answer. Add `queued` to the agent's `#[ai::agent(...)]` attribute, derive `Queueable` on the agent, and call `queue` on the prompt. A worker passes the response to your `then` callback, or the error to your `catch` callback once the prompt has no tries left: [#1418](https://github.com/laravel/rust-framework/pull/1418)
 
 ```rust
 AltTextWriter
