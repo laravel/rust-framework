@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use futures_util::StreamExt;
 use futures_util::future::BoxFuture;
+use serde::{Deserialize, Serialize, Serializer, ser};
 
 use super::audio::{AudioProviderResponse, AudioRequest};
 use super::audio_fake::AudioRecording;
@@ -377,22 +378,39 @@ pub fn registry(drivers: Drivers, settings: &Settings) -> Result<Registry> {
 /// [`OpenAi::with_api_key`], [`Gemini::with_api_key`], [`LaravelCloud::with_api_key`], or
 /// [`OpenAiCompatible::new`]), a runtime failover sequence ([`failover`]), or a direct
 /// [`TextProvider`] instance ([`custom_provider`]).
-#[derive(Clone)]
+#[derive(Clone, Deserialize)]
 pub struct ProviderTarget(ProviderTargetKind);
 
-#[derive(Clone)]
+#[derive(Clone, Deserialize)]
+#[serde(untagged)]
 enum ProviderTargetKind {
     Named(String),
+    #[serde(skip)]
     Config {
         name: Option<String>,
         config: Box<ProviderConfig>,
     },
     Failover(Vec<ProviderTarget>),
+    #[serde(skip)]
     Instance {
         name: String,
         default_model: Option<String>,
         provider: Arc<dyn ErasedTextProvider>,
     },
+}
+
+/// Only names serialize, so a runtime provider's API key never reaches a queue or a log.
+impl Serialize for ProviderTarget {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match &self.0 {
+            ProviderTargetKind::Named(name) => name.serialize(serializer),
+            ProviderTargetKind::Failover(targets) => targets.serialize(serializer),
+            ProviderTargetKind::Config { .. } | ProviderTargetKind::Instance { .. } => Err(ser::Error::custom(
+                "a provider configured at runtime can't be stored: name a configured provider, or return this one \
+                 from the agent's `options`",
+            )),
+        }
+    }
 }
 
 impl fmt::Debug for ProviderTarget {

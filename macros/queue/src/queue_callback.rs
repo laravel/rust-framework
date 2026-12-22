@@ -2,7 +2,7 @@ use proc_macro2::TokenStream;
 use quote::{ToTokens, format_ident, quote};
 use syn::parse::{Parse, ParseStream};
 use syn::punctuated::Punctuated;
-use syn::{FnArg, ItemFn, ItemImpl, Meta, Token, Type};
+use syn::{FnArg, ImplItemFn, ItemFn, ItemImpl, Meta, Token, Type};
 
 use crate::queue::{self, Provided};
 use crate::syntax::{self, FnOrImpl, is_dependency, is_reference_to};
@@ -61,6 +61,7 @@ fn expand_function(options: Options, mut function: ItemFn) -> syn::Result<TokenS
     let mut arguments = Vec::new();
     let mut batch = false;
     let mut error = false;
+    let mut response = false;
     for (index, input) in signature.inputs.iter().enumerate() {
         let FnArg::Typed(argument) = input else {
             return Err(syn::Error::new_spanned(input, "a callback function can't take `self`"));
@@ -82,6 +83,9 @@ fn expand_function(options: Options, mut function: ItemFn) -> syn::Result<TokenS
                     "a callback takes at most one `&Error`",
                 ));
             }
+            runtime.push(quote!(#binding: #ty));
+        } else if is_reference_to(ty, "Response") {
+            response = true;
             runtime.push(quote!(#binding: #ty));
         } else if is_dependency(ty) {
             runtime.push(quote!(#binding: #ty));
@@ -109,7 +113,13 @@ fn expand_function(options: Options, mut function: ItemFn) -> syn::Result<TokenS
     };
     function.sig.ident = format_ident!("__laravel_call", span = name.span());
 
-    let names: &[&str] = if error { &["catch"] } else { &["then", "finally"] };
+    let names: &[&str] = if error {
+        &["catch"]
+    } else if response {
+        &["then"]
+    } else {
+        &["then", "finally"]
+    };
     let methods: Vec<_> = names
         .iter()
         .map(|method| {
@@ -173,7 +183,32 @@ pub(crate) fn expand(options: Options, implementation: ItemImpl) -> syn::Result<
 
     let mut impls = Vec::new();
     let mut registrations = Vec::new();
-    for (method, name, point) in [(then, "then", quote!(Then)), (finally, "finally", quote!(Finally))] {
+    let response = then.and_then(response_type);
+    if let (Some(then), Some(response)) = (then, response) {
+        let call = queue::call(
+            quote!(<#ty>::then),
+            quote!(self),
+            &then.sig,
+            &[Provided::Response],
+            owner.clone(),
+            "a `then` that takes a `&Response<T>` also takes only `Inject<T>` services and `Section<T>` config \
+             sections: a callback's data belongs in its fields",
+        )?;
+        impls.push(quote! {
+            impl ::laravel::queue::ThenWith for #ty {
+                type Value = #response;
+
+                async fn __then_with(self, __laravel_response: &Self::Value) -> ::laravel::Result<()> {
+                    #call
+                }
+            }
+        });
+        registrations.push(quote!(.then_with::<#ty>()));
+    }
+    for (method, name, point) in [
+        (then.filter(|_| response.is_none()), "then", quote!(Then)),
+        (finally, "finally", quote!(Finally)),
+    ] {
         let Some(method) = method else {
             continue;
         };
@@ -264,6 +299,17 @@ pub(crate) fn expand(options: Options, implementation: ItemImpl) -> syn::Result<
         ::laravel::__inventory::submit! {
             ::laravel::queue::__CallbackRegistration::new::<#ty>() #(#registrations)*
         }
+    })
+}
+
+/// The `Response<T>` that a queued prompt's `then` takes by reference.
+fn response_type(then: &ImplItemFn) -> Option<&Type> {
+    then.sig.inputs.iter().find_map(|argument| match argument {
+        FnArg::Typed(argument) if is_reference_to(&argument.ty, "Response") => match &*argument.ty {
+            Type::Reference(reference) => Some(&*reference.elem),
+            _ => None,
+        },
+        _ => None,
     })
 }
 

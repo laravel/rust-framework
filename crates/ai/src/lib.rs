@@ -53,3 +53,5 @@ pub use laravel_http::url;
 pub use laravel_http::validation;
 #[doc(hidden)]
 pub use laravel_http::view;
+#[doc(hidden)]
+pub use laravel_queue::queue;

@@ -6,15 +6,18 @@ use std::sync::{Arc, Mutex};
 use futures_util::StreamExt;
 use laravel::ai::{
     self, Agent, AgentOptions, AnonymousAgent, Approval, Decisions, Event, FailedToolCall, Keep, Message, Middleware,
-    Modality, Model, Next, PendingStep, ProviderOptions, ProviderTarget, Prune, ReasoningEffort, Reply, Schema,
-    StepEvent, StepRequest, StepResponse, StepResult, StepStream, Stop, StoppedBy, TextProvider, Tool, ToolChoice,
-    ToolContext, ToolOutput, Tools, Usage,
+    Modality, Model, Next, PendingStep, ProviderOptions, ProviderTarget, Prune, QueuedPrompt, ReasoningEffort, Reply,
+    Schema, StepEvent, StepRequest, StepResponse, StepResult, StepStream, Stop, StoppedBy, TextProvider, Tool,
+    ToolChoice, ToolContext, ToolOutput, Tools, Usage,
 };
 use laravel::broadcast::Channel;
 use laravel::config::ai::{Ai, Anthropic, Gemini, LaravelCloud, OpenAi, OpenAiCompatible, ProviderConfig};
 use laravel::container::Inject;
-use laravel::http::{StatusCode, client};
+use laravel::http::{StatusCode, UploadedFile, client};
+use laravel::queue::{Queueable, callback};
+use laravel::routing::{Params, Router};
 use laravel::testing::MakesHttpRequests;
+use laravel::validation::Valid;
 use laravel::{Application, Error, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -110,6 +113,139 @@ async fn one_off_prompt_and_agent_fake_assertions() {
         fake.assert_prompted_times::<AnonymousAgent>(1);
         fake.assert_prompted_times::<SupportAgent>(1);
         fake.assert_prompted::<SupportAgent>(|p| p.text().contains("#42"));
+    })
+    .await;
+}
+
+#[derive(Queueable)]
+struct AltTextWriter {
+    language: String,
+}
+
+#[ai::agent(model = "claude-sonnet-5-5", queued(queue = "ai", tries = 3))]
+impl Agent for AltTextWriter {
+    fn instructions(&self) -> String {
+        format!("Describe images in {}.", self.language)
+    }
+}
+
+#[derive(Queueable)]
+struct SaveAltText {
+    asset_id: i64,
+}
+
+#[callback]
+impl SaveAltText {
+    async fn then(self, response: &ai::Response<String>, outcomes: Inject<Mutex<Vec<String>>>) {
+        let outcome = format!("{}: {} ({})", self.asset_id, response.output, response.model);
+        outcomes.lock().unwrap().push(outcome);
+    }
+
+    async fn catch(self, error: &Error, outcomes: Inject<Mutex<Vec<String>>>) {
+        outcomes.lock().unwrap().push(format!("{}: {error}", self.asset_id));
+    }
+}
+
+#[callback]
+async fn count_tokens(asset_id: i64, response: &ai::Response<String>, outcomes: Inject<Mutex<Vec<String>>>) {
+    let outcome = format!("{asset_id}: {} tokens", response.usage.total_tokens());
+    outcomes.lock().unwrap().push(outcome);
+}
+
+#[tokio::test]
+async fn queued_prompts_call_back_with_their_response_or_error() {
+    #[laravel::input]
+    #[validate(anyone)]
+    struct UploadAsset {
+        #[validate(required)]
+        image: UploadedFile,
+    }
+
+    async fn upload(Params(asset_id): Params<i64>, Valid(input): Valid<UploadAsset>) -> Result<StatusCode> {
+        AltTextWriter {
+            language: "French".into(),
+        }
+        .prompt("Describe this image.")
+        .attach(&input.image)
+        .model("claude-haiku-5-5")
+        .queue()
+        .then(SaveAltText { asset_id })
+        .then(count_tokens(asset_id))
+        .catch(SaveAltText { asset_id })
+        .await?;
+
+        Ok(StatusCode::ACCEPTED)
+    }
+
+    let app = Application::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_services(|app| {
+            app.instance(Mutex::new(Vec::<String>::new()));
+        })
+        .with_routing(|routing, _| {
+            routing.api(|router: &mut Router| {
+                router.post("/assets/{asset_id}", upload);
+            });
+        })
+        .create();
+
+    app.scope(async || {
+        let image = || client::Attachment::from_data(b"pixels".as_slice(), "bike.png");
+        let fake = AltTextWriter::fake().reply("Un vélo rouge.").prevent_stray_prompts();
+
+        app.post("/api/assets/7")
+            .attach("image", image())
+            .await
+            .assert_accepted();
+        app.post("/api/assets/8")
+            .attach("image", image())
+            .await
+            .assert_server_error();
+
+        let prompt = &fake.recorded()[0];
+        assert_eq!(prompt.text(), "Describe this image.");
+        assert_eq!(prompt.attachments[0].filename.as_deref(), Some("bike.png"));
+        assert_eq!(
+            prompt.attachments[0].source,
+            ai::Attachment::from_bytes(b"pixels", "image/png").source
+        );
+
+        let outcomes = laravel::resolve::<Mutex<Vec<String>>>().await.unwrap();
+        let outcomes = outcomes.lock().unwrap();
+        assert_eq!(outcomes[..2], ["7: Un vélo rouge. (claude-haiku-5-5)", "7: 20 tokens"]);
+        assert!(outcomes[2].starts_with("8: unexpected AI prompt"), "{outcomes:?}");
+        assert_eq!(outcomes.len(), 3);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn queued_prompts_store_their_agent_and_refuse_what_a_job_cannot_hold() {
+    let app = test_app();
+    app.scope(async || {
+        let queue = laravel::queue::fake();
+        let prompt = || {
+            AltTextWriter {
+                language: "French".into(),
+            }
+            .prompt("Describe this image.")
+        };
+
+        prompt().provider("gemini").queue().await.unwrap();
+        queue.assert_pushed_where::<QueuedPrompt<AltTextWriter>>(|job| {
+            job.agent().language == "French" && job.text() == "Describe this image." && job.queue() == "ai"
+        });
+
+        let error = prompt().stop_when(Stop::after_steps(1)).queue().await.unwrap_err();
+        assert!(error.to_string().contains("define them on the agent"), "{error}");
+
+        let error = prompt()
+            .provider(Anthropic::with_api_key("secret"))
+            .queue()
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("configured at runtime"), "{error}");
+        queue.assert_pushed_times::<QueuedPrompt<AltTextWriter>>(1);
     })
     .await;
 }

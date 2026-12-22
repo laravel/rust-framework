@@ -20,6 +20,7 @@
 - [Agents](#agents)
     - [Defining agents](#defining-agents)
     - [Invoking agents](#invoking-agents)
+    - [Queueing prompts](#queueing-prompts)
     - [Prompt caching](#prompt-caching)
 - [Streaming](#streaming)
     - [HTTP streams](#http-streams)
@@ -69,6 +70,7 @@
 - [Events and tracing](#events-and-tracing)
 - [Testing](#testing)
     - [Testing agents](#testing-agents)
+    - [Testing queued prompts](#testing-queued-prompts)
     - [Testing images](#testing-images)
     - [Testing audio](#testing-audio)
     - [Testing transcriptions](#testing-transcriptions)
@@ -778,6 +780,109 @@ pub async fn summarize(
 Awaiting `.prompt(...).await` waits for the full generation to finish before sending a single HTTP response; it does not stream. `Response<String>` returns `200 OK` plain text, a `Response<T>` with a structured output type returns `200 OK` JSON, and a response paused for tool approval returns `202 Accepted` JSON containing `pending_approvals`.
 
 To stream tokens to the browser as they arrive, call `.stream()` instead as shown in [HTTP streams](#http-streams).
+
+<a name="queueing-prompts"></a>
+### Queueing prompts
+
+When nobody is waiting for an agent's answer, such as alt text for every image a user uploads, you don't need to hold up the request for it. You may run these prompts on the [queue](queues.md) and handle the response once a worker has it.
+
+To let an agent's prompts be queued, derive `Queueable` on the agent and add `queued` to its `#[ai::agent(...)]` attribute. The queue stores the agent's fields along with the prompt, as it does a job's fields:
+
+```rust
+// src/ai/agents/alt_text_writer.rs
+use laravel::ai::{self, Agent};
+use laravel::prelude::*;
+use laravel::queue::Queueable;
+
+#[derive(Queueable)]
+pub struct AltTextWriter {
+    pub language: String,
+}
+
+#[ai::agent(
+    model = "claude-sonnet-5-5",
+    queued(tries = 3, backoff = 30.seconds(), timeout = 3.minutes()),
+)]
+impl Agent for AltTextWriter {
+    fn instructions(&self) -> String {
+        format!("Write one sentence of alt text in {}.", self.language)
+    }
+}
+```
+
+`queued` accepts the [`#[job]` options](queues.md#job-options) except those for unique and debounced jobs, and you may leave the options out entirely. A worker stops a job after 60 seconds unless you set `timeout`, so give agents that call tools or write long answers more time.
+
+Next, call `queue` on the prompt. Pass `then` a callback that receives the response, and `catch` a callback that receives the error if the prompt fails and has no tries left:
+
+```rust
+use laravel::ai::{Agent, Attachment};
+use laravel::prelude::*;
+
+use crate::ai::agents::AltTextWriter;
+use crate::callbacks::SaveAltText;
+use crate::models::Asset;
+
+pub async fn describe(asset: Asset) -> laravel::Result<Redirect> {
+    AltTextWriter { language: "French".into() }
+        .prompt("Describe this image.")
+        .attach(Attachment::from_storage(&asset.path))
+        .queue()
+        .then(SaveAltText { asset_id: asset.id })
+        .catch(SaveAltText { asset_id: asset.id })
+        .await?;
+
+    Ok(Redirect::back())
+}
+```
+
+The callbacks are the same `#[callback]` structs that [job chains and batches](queues.md#chain-failures) use, so they can carry data such as the ID of the image the text belongs to. A `then` method for a prompt takes a `&Response<T>`, where `T` is the agent's output type:
+
+```rust
+// src/callbacks.rs
+use laravel::ai::Response;
+use laravel::model::update;
+use laravel::queue::{Queueable, callback};
+
+use crate::models::Asset;
+
+#[derive(Queueable)]
+pub struct SaveAltText {
+    pub asset_id: i64,
+}
+
+#[callback]
+impl SaveAltText {
+    async fn then(self, response: &Response<String>) -> laravel::Result<()> {
+        let mut asset = Asset::find_or_fail(self.asset_id).await?;
+
+        update!(asset { alt_text: Some(response.output.clone()) }).await?;
+
+        Ok(())
+    }
+
+    async fn catch(self, error: &laravel::Error) {
+        tracing::warn!(asset_id = self.asset_id, %error, "no alt text");
+    }
+}
+```
+
+If a callback returns an error, Laravel reports the error without running the prompt again. For work that should be retried, dispatch a job from the callback.
+
+You may also choose where and when the prompt runs with `on_connection`, `on_queue`, and `delay`:
+
+```rust
+AltTextWriter { language: "French".into() }
+    .prompt("Describe this image.")
+    .queue()
+    .on_queue("ai")
+    .delay(5.minutes())
+    .await?;
+```
+
+A queued prompt keeps the options you set on the call, such as `model` and `for_user`. Tools, middleware, stop conditions, and hooks are code, which a queue can't store, so define them on the agent. For the same reason, name a configured provider instead of passing one with an API key. If you set one of these on the call, awaiting the queued prompt returns an error.
+
+> [!NOTE]
+> When you attach an uploaded file directly, Laravel stores its contents in the job. For large files, [store the upload](filesystem.md#file-uploads) first and attach it with `Attachment::from_storage`.
 
 <a name="prompt-caching"></a>
 ### Prompt caching
@@ -3044,6 +3149,48 @@ fake.assert_prompted::<SupportAgent>(|prompt| prompt.text().contains("order"));
 ```
 
 You can also assert that no agent was prompted at all with `fake.assert_nothing_prompted()`.
+
+<a name="testing-queued-prompts"></a>
+### Testing queued prompts
+
+Tests run queued jobs immediately, so faking the agent is enough to test a queued prompt and its callbacks together:
+
+```rust
+use laravel::ai::Agent;
+use laravel::testing::prelude::*;
+
+use crate::ai::agents::AltTextWriter;
+use crate::models::Asset;
+
+#[laravel::test]
+async fn uploaded_images_get_alt_text(app: Application) -> laravel::Result<()> {
+    let _writer = AltTextWriter::fake().reply("Un vélo rouge.");
+    let asset = Asset::factory().create().await?;
+
+    app.post(format!("/assets/{}/describe", asset.id)).await.assert_redirect();
+
+    let asset = Asset::find_or_fail(asset.id).await?;
+    assert_eq!(asset.alt_text.as_deref(), Some("Un vélo rouge."));
+
+    Ok(())
+}
+```
+
+To check only that a prompt was queued, use the [queue fake](queues.md#faking-the-queue) and look for the agent's `QueuedPrompt` job:
+
+```rust
+use laravel::ai::QueuedPrompt;
+use laravel::queue;
+
+let queue = queue::fake();
+let asset = Asset::factory().create().await?;
+
+app.post(format!("/assets/{}/describe", asset.id)).await.assert_redirect();
+
+queue.assert_pushed_where::<QueuedPrompt<AltTextWriter>>(|job| {
+    job.agent().language == "French" && job.text().contains("image")
+});
+```
 
 <a name="testing-images"></a>
 ### Testing images

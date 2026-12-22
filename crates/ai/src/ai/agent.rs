@@ -323,8 +323,19 @@ pub(crate) struct LifecycleHooks {
     pub(crate) on_tool_finish: Vec<OnToolFinishFn>,
 }
 
-/// The part of a [`PendingPrompt`] that is plain data.
-#[derive(Default)]
+impl LifecycleHooks {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.on_start.is_empty()
+            && self.on_step_start.is_empty()
+            && self.on_step_finish.is_empty()
+            && self.on_tool_start.is_empty()
+            && self.on_tool_finish.is_empty()
+    }
+}
+
+/// The part of a [`PendingPrompt`] that is plain data, which a queued prompt stores in its job.
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
 pub(crate) struct PromptSettings {
     pub(crate) prompt_text: Option<String>,
     pub(crate) attachments: Vec<Attachment>,

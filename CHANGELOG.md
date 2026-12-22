@@ -6,6 +6,20 @@
 
 When you turn on error monitoring for an environment on [Laravel Cloud](https://laravel.com/cloud), Laravel now [sends server errors and panics](docs/errors.md#reporting-errors) to the environment's Issues page with their stack traces, even when `APP_DEBUG=false`. Reports from requests also include the URL, route, and headers, with sensitive headers such as `Authorization` and `Cookie` redacted. Reports from commands include the command line, with options such as `--password` and `--token` redacted. [#1369](https://github.com/laravel/rust-framework/pull/1369), [#1372](https://github.com/laravel/rust-framework/pull/1372)
 
+### Queued agent prompts
+
+You can now [run an agent's prompt on the queue](docs/ai.md#queueing-prompts) when nobody is waiting for the answer. Add `queued` to the agent's `#[ai::agent(...)]` attribute, derive `Queueable` on the agent, and call `queue` on the prompt. A worker passes the response to your `then` callback, or the error to your `catch` callback once the prompt has no tries left:
+
+```rust
+AltTextWriter
+    .prompt("Describe this image.")
+    .attach(Attachment::from_storage(&asset.path))
+    .queue()
+    .then(SaveAltText { asset_id: asset.id })
+    .catch(SaveAltText { asset_id: asset.id })
+    .await?;
+```
+
 ### Changed
 
 * `Error::frames` now starts at the `?` that converted the error or the line that panicked, instead of the frames that recorded the trace. [#1369](https://github.com/laravel/rust-framework/pull/1369)

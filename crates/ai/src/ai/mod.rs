@@ -22,6 +22,7 @@ mod message;
 mod provider;
 mod providers;
 mod prune;
+mod queued;
 mod schema;
 mod step;
 mod stream;
@@ -77,6 +78,7 @@ pub use provider::{
     registry,
 };
 pub use prune::{Keep, Prune, prune_messages};
+pub use queued::{PendingQueuedPrompt, QueuedAgent, QueuedPrompt};
 #[doc(hidden)]
 pub use schema::__validate_constraints;
 pub use schema::Schema;

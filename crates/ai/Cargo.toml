@@ -17,11 +17,11 @@ name = "laravel"
 doc = false
 
 [features]
-inertia = ["laravel_core/inertia", "laravel_database/inertia", "laravel_http/inertia", "laravel_events/inertia"]
-database = ["laravel_core/database", "laravel_cache/database", "laravel_database/database", "laravel_http/database", "laravel_events/database"]
-database-sqlite = ["database", "laravel_core/database-sqlite", "laravel_cache/database-sqlite", "laravel_database/database-sqlite", "laravel_http/database-sqlite", "laravel_events/database-sqlite"]
-database-postgres = ["database", "laravel_core/database-postgres", "laravel_cache/database-postgres", "laravel_database/database-postgres", "laravel_http/database-postgres", "laravel_events/database-postgres"]
-database-mysql = ["database", "laravel_core/database-mysql", "laravel_cache/database-mysql", "laravel_database/database-mysql", "laravel_http/database-mysql", "laravel_events/database-mysql"]
+inertia = ["laravel_core/inertia", "laravel_database/inertia", "laravel_http/inertia", "laravel_events/inertia", "laravel_queue/inertia"]
+database = ["laravel_core/database", "laravel_cache/database", "laravel_database/database", "laravel_http/database", "laravel_events/database", "laravel_queue/database"]
+database-sqlite = ["database", "laravel_core/database-sqlite", "laravel_cache/database-sqlite", "laravel_database/database-sqlite", "laravel_http/database-sqlite", "laravel_events/database-sqlite", "laravel_queue/database-sqlite"]
+database-postgres = ["database", "laravel_core/database-postgres", "laravel_cache/database-postgres", "laravel_database/database-postgres", "laravel_http/database-postgres", "laravel_events/database-postgres", "laravel_queue/database-postgres"]
+database-mysql = ["database", "laravel_core/database-mysql", "laravel_cache/database-mysql", "laravel_database/database-mysql", "laravel_http/database-mysql", "laravel_events/database-mysql", "laravel_queue/database-mysql"]
 
 [dependencies]
 laravel_core.workspace = true
@@ -30,6 +30,7 @@ laravel_client.workspace = true
 laravel_database.workspace = true
 laravel_http.workspace = true
 laravel_events.workspace = true
+laravel_queue.workspace = true
 laravel-rust-ai-macros.workspace = true
 
 base64.workspace = true

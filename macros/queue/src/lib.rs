@@ -9,6 +9,7 @@
 //! - `#[laravel::notification]` and `#[laravel::notification::channel]`
 //! - `laravel::slack::markdown!` and `#[laravel::slack::action]`
 //! - `#[laravel::workflow::workflow]`
+//! - the `queued` option of `#[laravel::ai::agent]`
 
 mod event;
 mod job;
@@ -19,6 +20,7 @@ mod notification;
 mod queue;
 mod queue_callback;
 mod queueable;
+mod queued_agent;
 mod slack;
 mod workflow;
 
@@ -123,4 +125,9 @@ pub fn queue_callback(args: TokenStream, input: TokenStream) -> TokenStream {
         "`#[callback]` goes on an async function or an inherent impl",
         queue_callback::expand_item,
     )
+}
+
+#[proc_macro]
+pub fn queued_agent(input: TokenStream) -> TokenStream {
+    expand(input, queued_agent::expand)
 }

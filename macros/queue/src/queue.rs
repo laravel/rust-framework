@@ -16,6 +16,7 @@ pub(crate) enum Provided {
     Batch,
     Error,
     Interaction,
+    Response,
     Run,
 }
 
@@ -26,6 +27,7 @@ impl Provided {
             Self::Batch => "Batch",
             Self::Error => "Error",
             Self::Interaction => "Interaction",
+            Self::Response => "Response",
             Self::Run => "Run",
         }
     }
@@ -36,6 +38,7 @@ impl Provided {
             Self::Batch => quote!(__laravel_batch),
             Self::Error => quote!(__laravel_error),
             Self::Interaction => quote!(__laravel_interaction),
+            Self::Response => quote!(__laravel_response),
             Self::Run => quote!(__laravel_run),
         }
     }

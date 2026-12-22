@@ -1,4 +1,4 @@
-use std::any::type_name;
+use std::any::{Any, type_name};
 use std::collections::HashMap;
 use std::future::Future;
 use std::sync::LazyLock;
@@ -34,6 +34,20 @@ pub trait Callback: Queueable {
 pub trait Then: Callback {
     #[doc(hidden)]
     fn __then(self, batch: &Batch) -> impl Future<Output = Result<()>> + Send;
+}
+
+/// A callback with a `then` method that takes what its job produced, such as the response to an
+/// agent's queued prompt.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` can't handle the response to a queued prompt",
+    note = "give the callback a `then` method that takes a `&Response<T>`, where `T` is the agent's output"
+)]
+pub trait ThenWith: Callback {
+    /// What the job produced, such as `Response<String>`.
+    type Value: Send + Sync + 'static;
+
+    #[doc(hidden)]
+    fn __then_with(self, value: &Self::Value) -> impl Future<Output = Result<()>> + Send;
 }
 
 /// A callback with a `catch` method.
@@ -83,7 +97,8 @@ impl EncodedCallback {
         })
     }
 
-    pub(crate) async fn call(&self, point: Point<'_>, context: &Context) {
+    /// Decode and call the callback at `point`, and report its error.
+    pub async fn call(&self, point: Point<'_>, context: &Context) {
         if let Err(error) = self.run(point).await {
             context.report(error);
         }
@@ -110,6 +125,8 @@ impl EncodedCallback {
 #[derive(Clone, Copy)]
 pub enum Point<'a> {
     Then(&'a Batch),
+    /// What the job produced, for a [`ThenWith`] callback of the same type.
+    Value(&'a (dyn Any + Send + Sync)),
     Catch(Option<&'a Batch>, &'a Error),
     Finally(&'a Batch),
 }
@@ -121,6 +138,7 @@ impl std::fmt::Debug for Point<'_> {
 }
 
 type OnBatch = for<'a> fn(Value, &'a Batch) -> BoxFuture<'a, Result<()>>;
+type OnValue = for<'a> fn(Value, &'a (dyn Any + Send + Sync)) -> BoxFuture<'a, Result<()>>;
 type OnCatch = for<'a> fn(Value, Option<&'a Batch>, &'a Error) -> BoxFuture<'a, Result<()>>;
 
 /// A callback type that a batch or chain can call by name, registered by
@@ -131,6 +149,7 @@ pub struct __CallbackRegistration {
     name: &'static str,
     type_name: fn() -> &'static str,
     then: Option<OnBatch>,
+    then_with: Option<OnValue>,
     catch: Option<OnCatch>,
     finally: Option<OnBatch>,
 }
@@ -142,6 +161,7 @@ impl __CallbackRegistration {
             name: C::NAME,
             type_name: type_name::<C>,
             then: None,
+            then_with: None,
             catch: None,
             finally: None,
         }
@@ -150,6 +170,12 @@ impl __CallbackRegistration {
     #[must_use]
     pub const fn then<C: Then>(mut self) -> Self {
         self.then = Some(then::<C>);
+        self
+    }
+
+    #[must_use]
+    pub const fn then_with<C: ThenWith>(mut self) -> Self {
+        self.then_with = Some(then_with::<C>);
         self
     }
 
@@ -168,6 +194,7 @@ impl __CallbackRegistration {
     fn call<'a>(&self, data: Value, point: Point<'a>) -> Result<BoxFuture<'a, Result<()>>> {
         let (method, called) = match point {
             Point::Then(batch) => ("then", self.then.map(|then| then(data, batch))),
+            Point::Value(value) => ("then", self.then_with.map(|then| then(data, value))),
             Point::Catch(batch, error) => ("catch", self.catch.map(|catch| catch(data, batch, error))),
             Point::Finally(batch) => ("finally", self.finally.map(|finally| finally(data, batch))),
         };
@@ -182,6 +209,23 @@ fn then<C: Then>(data: Value, batch: &Batch) -> BoxFuture<'_, Result<()>> {
     Box::pin(async move {
         match restore_unless_missing::<C>(data).await? {
             Some(callback) => callback.__then(batch).await,
+            None => Ok(()),
+        }
+    })
+}
+
+fn then_with<C: ThenWith>(data: Value, value: &(dyn Any + Send + Sync)) -> BoxFuture<'_, Result<()>> {
+    Box::pin(async move {
+        let value = value.downcast_ref::<C::Value>().ok_or_else(|| {
+            crate::error::fail(format!(
+                "the callback `{}` takes a `{}`, which its job didn't produce",
+                C::NAME,
+                type_name::<C::Value>()
+            ))
+        })?;
+
+        match restore_unless_missing::<C>(data).await? {
+            Some(callback) => callback.__then_with(value).await,
             None => Ok(()),
         }
     })

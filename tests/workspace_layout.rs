@@ -199,6 +199,7 @@ const GRAPH: &[(&str, &[&str])] = &[
             "laravel-rust-database",
             "laravel-rust-events",
             "laravel-rust-http",
+            "laravel-rust-queue",
         ],
     ),
     (

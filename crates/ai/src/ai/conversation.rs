@@ -162,14 +162,7 @@ pub trait ConversationStore: Send + Sync + 'static {
     ) -> impl Future<Output = Result<()>> + Send;
 }
 
-#[derive(Debug, Clone)]
-#[cfg_attr(
-    not(feature = "database"),
-    expect(
-        dead_code,
-        reason = "participant fields are read when database conversation persistence is enabled"
-    )
-)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct ConversationTarget {
     pub(crate) participant_type: String,
     pub(crate) participant_id: String,

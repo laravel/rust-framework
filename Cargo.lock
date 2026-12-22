@@ -2541,6 +2541,7 @@ dependencies = [
  "laravel-rust-database",
  "laravel-rust-events",
  "laravel-rust-http",
+ "laravel-rust-queue",
  "mime_guess",
  "regex",
  "serde",

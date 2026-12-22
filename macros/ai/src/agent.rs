@@ -26,6 +26,8 @@ pub(crate) struct AgentArgs {
     repair_unknown_tools: Option<Expr>,
     cache_instructions: Option<Expr>,
     cache_tool_definitions: Option<Expr>,
+    /// The job options inside `queued(..)`, which the queue's macro parses.
+    queued: Option<TokenStream>,
 }
 
 enum ArgValue {
@@ -36,12 +38,22 @@ enum ArgValue {
 enum ArgItem {
     Flag(Ident),
     KeyValue(Ident, Box<ArgValue>),
+    Queued(Ident, TokenStream),
 }
 
 impl Parse for ArgItem {
     fn parse(input: ParseStream) -> syn::Result<Self> {
         let key: Ident = input.parse()?;
-        if input.peek(Token![=]) {
+        if key == "queued" && !input.peek(Token![=]) {
+            let options = if input.peek(syn::token::Paren) {
+                let content;
+                syn::parenthesized!(content in input);
+                content.parse()?
+            } else {
+                TokenStream::new()
+            };
+            Ok(Self::Queued(key, options))
+        } else if input.peek(Token![=]) {
             let _: Token![=] = input.parse()?;
             if key == "output" {
                 let ty: Type = input.parse()?;
@@ -78,6 +90,7 @@ impl Parse for AgentArgs {
             repair_unknown_tools: None,
             cache_instructions: None,
             cache_tool_definitions: None,
+            queued: None,
         };
 
         for item in items {
@@ -87,6 +100,11 @@ impl Parse for AgentArgs {
                         key.span(),
                         "`output` requires a type, such as `output = TicketTriage`",
                     ));
+                }
+                ArgItem::Queued(key, options) => {
+                    if args.queued.replace(options).is_some() {
+                        return Err(syn::Error::new(key.span(), "duplicate `#[agent]` option `queued`"));
+                    }
                 }
                 ArgItem::Flag(key) => {
                     let span = key.span();
@@ -168,7 +186,7 @@ fn assign_expr_arg(args: &mut AgentArgs, key: Ident, value: Expr) -> syn::Result
                     "unknown `#[agent]` option `{name}`; supported options are `instructions`, `output`, `tools`, \
                      `middleware`, `provider`, `model`, `max_steps`, `max_tokens`, `temperature`, `top_p`, \
                      `timeout`, `reasoning`, `tool_choice`, `tool_call_concurrency`, `max_conversation_messages`, \
-                     `repair_unknown_tools`, `cache_instructions`, and `cache_tool_definitions`"
+                     `repair_unknown_tools`, `cache_instructions`, `cache_tool_definitions`, and `queued`"
                 ),
             ));
         }
@@ -256,8 +274,12 @@ fn expand_struct(args: AgentArgs, item: ItemStruct) -> syn::Result<TokenStream> 
         }
     });
 
+    let queued = args.queued.map(|options| queued_agent(ident, &options));
+
     Ok(quote! {
         #item
+
+        #queued
 
         impl #impl_generics ::laravel::ai::Agent for #ident #ty_generics #where_clause {
             type Output = #output_ty;
@@ -418,7 +440,19 @@ fn expand_impl(args: AgentArgs, mut item: ItemImpl) -> syn::Result<TokenStream> 
         });
     }
 
-    Ok(item.to_token_stream())
+    let queued = args.queued.map(|options| queued_agent(&item.self_ty, &options));
+
+    Ok(quote! {
+        #item
+
+        #queued
+    })
+}
+
+fn queued_agent(agent: &impl ToTokens, options: &TokenStream) -> TokenStream {
+    quote! {
+        ::laravel::ai::__queued_agent!(#agent, #options);
+    }
 }
 
 #[expect(

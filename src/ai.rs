@@ -70,18 +70,21 @@ pub use laravel_ai::ai::{
     InvalidOutput, Keep, Message, MessageStatus, Middleware, Modality, Model, Next, NoSuchTool, Overloaded,
     Participant, PendingApproval, PendingAudio, PendingByDecision, PendingClassification, PendingDecision,
     PendingEmbedding, PendingEmbeddings, PendingEnumDecision, PendingImage, PendingMediaStore, PendingPrompt,
-    PendingSingleClassification, PendingSliceDecision, PendingStep, PendingTranscription, PendingTypedClassification,
-    ProviderDefinition, ProviderError, ProviderOptions, ProviderTarget, ProviderTool, Prune, Question, RateLimited,
-    ReasoningEffort, RecordedAudio, RecordedClassification, RecordedEmbedding, RecordedImage, RecordedPrompt,
-    RecordedTranscription, Registry, ReplayBlock, Reply, Response, ResponseFormat, Role, Schema, ScoreAnswer,
-    ScoreQuestion, Steering, SteeringHandle, SteeringOutcome, Step, StepEvent, StepRequest, StepResponse, StepResult,
-    StepStream, Stop, StopContext, StoppedBy, Stream, TextProvider, ThresholdChoice, TooManySteps, Tool, ToolCall,
-    ToolChoice, ToolContext, ToolDefinition, ToolOutput, ToolResult, Tools, TranscriptionResponse,
-    TranscriptionSegment, TranscriptionUsage, TranscriptionsFake, UnsupportedAttachment, Usage, Voice, agent, audio,
-    classify, classify_as, custom_provider, embed, embeddings, events, failover, fake, fake_audio, fake_classification,
-    fake_embedding, fake_embedding_for, fake_embeddings, fake_images, fake_transcriptions, image, middleware,
-    middleware_fn, prompt, prune_conversations, prune_messages, steering, tool, tools, transcribe,
+    PendingQueuedPrompt, PendingSingleClassification, PendingSliceDecision, PendingStep, PendingTranscription,
+    PendingTypedClassification, ProviderDefinition, ProviderError, ProviderOptions, ProviderTarget, ProviderTool,
+    Prune, Question, QueuedAgent, QueuedPrompt, RateLimited, ReasoningEffort, RecordedAudio, RecordedClassification,
+    RecordedEmbedding, RecordedImage, RecordedPrompt, RecordedTranscription, Registry, ReplayBlock, Reply, Response,
+    ResponseFormat, Role, Schema, ScoreAnswer, ScoreQuestion, Steering, SteeringHandle, SteeringOutcome, Step,
+    StepEvent, StepRequest, StepResponse, StepResult, StepStream, Stop, StopContext, StoppedBy, Stream, TextProvider,
+    ThresholdChoice, TooManySteps, Tool, ToolCall, ToolChoice, ToolContext, ToolDefinition, ToolOutput, ToolResult,
+    Tools, TranscriptionResponse, TranscriptionSegment, TranscriptionUsage, TranscriptionsFake, UnsupportedAttachment,
+    Usage, Voice, agent, audio, classify, classify_as, custom_provider, embed, embeddings, events, failover, fake,
+    fake_audio, fake_classification, fake_embedding, fake_embedding_for, fake_embeddings, fake_images,
+    fake_transcriptions, image, middleware, middleware_fn, prompt, prune_conversations, prune_messages, steering, tool,
+    tools, transcribe,
 };
+#[doc(hidden)]
+pub use laravel_rust_queue_macros::queued_agent as __queued_agent;
 
 pub(crate) struct AiServiceProvider;
 

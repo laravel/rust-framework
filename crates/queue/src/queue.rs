@@ -48,7 +48,7 @@ pub use self::batch::{Batch, BatchId, IntoBatchJob, IntoBatchJobs, PendingBatch,
 pub use self::batch::{BatchIdInternals, BatchInternals};
 #[doc(hidden)]
 pub use self::callback::__CallbackRegistration;
-pub use self::callback::{Callback, Catch, ChainCatch, Finally, Then};
+pub use self::callback::{Callback, Catch, ChainCatch, Finally, Then, ThenWith};
 #[doc(hidden)]
 pub use self::callback::{EncodedCallback, Point};
 pub use self::chain::{ChainDispatched, IntoJobs, PendingChain};
@@ -227,7 +227,7 @@ pub use laravel_rust_queue_macros::job;
 /// ```
 pub use laravel_rust_queue_macros::job_middleware as middleware;
 
-/// Make a [`Queueable`](derive@Queueable) struct a batch or chain [`Callback`].
+/// Make a [`Queueable`](derive@Queueable) struct a [`Callback`] for a batch, a chain, or a queued agent prompt.
 ///
 /// Place the attribute on the `impl` block that holds the struct's async `then`, `catch`, or
 /// `finally` methods. The callback is stored under the type's path, and
@@ -241,6 +241,9 @@ pub use laravel_rust_queue_macros::job_middleware as middleware;
 /// [`Inject<T>`](crate::container::Inject) services and
 /// [`Section<T>`](struct@crate::config::Section) config sections, in any order. A chain calls
 /// only `catch` methods that don't take a `&Batch`.
+///
+/// With the `ai` feature, `then` may instead take the `&Response<T>` of an agent's
+/// [queued prompt](crate::ai::PendingPrompt::queue).
 ///
 /// The worker never retries a callback. It reports the callback's error or panic, and the job
 /// keeps the outcome it ended with. If the worker stops before it calls a callback, the callback
@@ -291,9 +294,10 @@ pub use laravel_rust_queue_macros::job_middleware as middleware;
 ///
 /// For a callback with a single action, place the attribute on an async function instead. The
 /// function's owned parameters become arguments that you pass when you construct the callback,
-/// and the worker supplies services, config sections, `&Batch`, and `&Error` when it calls the
-/// function. A function that takes `&Error` works as a `catch` callback, and any other function
-/// works as a `then` or `finally` callback.
+/// and the worker supplies services, config sections, `&Batch`, `&Response<T>`, and `&Error` when
+/// it calls the function. A function that takes `&Error` works as a `catch` callback, one that takes
+/// `&Response<T>` works as a queued prompt's `then` callback, and any other function works as a
+/// batch's `then` or `finally` callback.
 ///
 /// ```no_run
 /// use laravel::container::Inject;
