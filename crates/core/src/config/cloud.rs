@@ -14,7 +14,7 @@ use super::Section;
 /// | Field | Variable | Default |
 /// | --- | --- | --- |
 /// | `socket` | `LARAVEL_CLOUD_LOG_SOCKET` | `unix:///tmp/cloud-init.sock` |
-/// | `error_monitoring` | `LARAVEL_CLOUD_EXCEPTIONS` | `None` |
+/// | `error_monitoring` | `LARAVEL_CLOUD_ERROR_MONITORING` | `None` |
 ///
 /// The [`laravel-cloud-socket`](super::logging::LogChannel::laravel_cloud_socket) log channel
 /// writes JSON log lines to this socket.
@@ -26,11 +26,12 @@ pub struct Cloud {
     pub socket: String,
     /// Laravel Cloud's error monitoring settings, or `None` while monitoring is off. While it's on,
     /// server errors and panics record their stack traces even when `APP_DEBUG` is off.
-    #[env("LARAVEL_CLOUD_EXCEPTIONS")]
+    #[env("LARAVEL_CLOUD_ERROR_MONITORING")]
     pub error_monitoring: Option<ErrorMonitoring>,
 }
 
-/// The error monitoring settings that Laravel Cloud sets as JSON in `LARAVEL_CLOUD_EXCEPTIONS`.
+/// The error monitoring settings that Laravel Cloud sets as JSON in
+/// `LARAVEL_CLOUD_ERROR_MONITORING`.
 ///
 /// A setting the JSON leaves out takes its default.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -105,7 +106,7 @@ mod tests {
         assert_eq!(Cloud::from_env(&Env::default()).error_monitoring, None);
 
         let env = Env::from_iter([(
-            "LARAVEL_CLOUD_EXCEPTIONS",
+            "LARAVEL_CLOUD_ERROR_MONITORING",
             r#"{"stop":false,"capture_request_payload":true,"redact_request_payload_fields":["password"],"redact_headers":["authorization","cookie"],"redact_command_input_fields":[]}"#,
         )]);
         assert_eq!(
@@ -123,7 +124,7 @@ mod tests {
 
     #[test]
     fn error_monitoring_settings_laravel_cloud_leaves_out_take_their_defaults() {
-        let env = Env::from_iter([("LARAVEL_CLOUD_EXCEPTIONS", r#"{"redact_headers":[]}"#)]);
+        let env = Env::from_iter([("LARAVEL_CLOUD_ERROR_MONITORING", r#"{"redact_headers":[]}"#)]);
         let settings = Cloud::from_env(&env).error_monitoring.unwrap();
 
         assert!(settings.stop);

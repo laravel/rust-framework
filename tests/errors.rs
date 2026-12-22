@@ -1556,7 +1556,7 @@ fn traces_app(
     frames: Arc<Mutex<Vec<Vec<laravel::errors::Frame>>>>,
 ) -> Application {
     let mut env = vec![("APP_DEBUG", "false")];
-    env.extend(cloud_error_monitoring.map(|settings| ("LARAVEL_CLOUD_EXCEPTIONS", settings)));
+    env.extend(cloud_error_monitoring.map(|settings| ("LARAVEL_CLOUD_ERROR_MONITORING", settings)));
 
     Application::configure()
         .replace_env(Env::from_iter(env))
@@ -1645,7 +1645,7 @@ fn monitored_app(settings: &str) -> (Application, Arc<Mutex<Vec<String>>>) {
         .replace_env(Env::from_iter([
             ("APP_DEBUG", "false"),
             ("LARAVEL_CLOUD_LOG_SOCKET", socket.as_str()),
-            ("LARAVEL_CLOUD_EXCEPTIONS", settings),
+            ("LARAVEL_CLOUD_ERROR_MONITORING", settings),
             ("APP_KEY", "base64:a2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2s="),
         ]))
         .with_routing(|routing, _| {
