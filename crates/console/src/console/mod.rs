@@ -267,8 +267,6 @@ pub fn command_span(context: &Context) -> tracing::Span {
         .unwrap_or_else(tracing::Span::none)
 }
 
-/// Records the command that `matches` run, which `root` parsed, for the errors that `context` reports
-/// to Laravel Cloud.
 fn record(context: &Context, root: &clap::Command, matches: &clap::ArgMatches) {
     let config = context.config();
     if let Some(monitoring) = &config.cloud.error_monitoring
@@ -544,8 +542,8 @@ pub trait CommandsInternals {
     /// Returns an error describing the first conflict or invalid command definition.
     fn validate(&self) -> Result<(), String>;
 
-    /// Records the command that `arguments` run for error reports, when the application fails before
-    /// [`run`](Self::run) can record it.
+    /// Records the command for error reports when the application fails to boot, so
+    /// [`run`](Self::run) never records it.
     fn record(&self, program: OsString, arguments: Vec<OsString>);
 
     /// Parse `arguments` and execute the matched command.

@@ -19,12 +19,11 @@ use crate::foundation::cloud::Socket;
 /// How many events can wait for the socket before new ones are dropped.
 const QUEUE: usize = 1024;
 
-/// What a context runs, when that isn't a request. Work that gets a context of its own, such as a
-/// job that a worker runs, starts without one.
+/// What a context runs. Empty for a request, and for work that a command runs in a context of its own,
+/// such as a job.
 #[derive(Debug, Default)]
 pub struct Running(pub OnceLock<Arc<Execution>>);
 
-/// What was running when an error was reported.
 #[derive(Debug)]
 pub enum Execution {
     Command {
@@ -37,7 +36,6 @@ pub enum Execution {
 }
 
 impl Execution {
-    /// The command `name`, starting now, with its redacted command line.
     pub fn command(config: &Config, name: String, line: String) -> Self {
         let id = config.cloud.command_uuid.as_deref();
         let id = id.and_then(|id| id.strip_prefix("comm-").unwrap_or(id).parse().ok());
@@ -50,7 +48,6 @@ impl Execution {
         }
     }
 
-    /// What the current context runs.
     pub fn current() -> Option<Arc<Self>> {
         Context::current()?.local::<Running>().0.get().cloned()
     }
@@ -63,7 +60,6 @@ pub struct CloudReporter {
     lines: SyncSender<String>,
     /// Whether the background thread's last write reached the socket.
     reachable: Arc<AtomicBool>,
-    /// How many events the background thread hasn't written yet.
     unwritten: Arc<watch::Sender<usize>>,
     settings: ErrorMonitoring,
     base_path: PathBuf,
@@ -125,7 +121,6 @@ impl CloudReporter {
         self.reachable.load(Ordering::Relaxed)
     }
 
-    /// Waits until the background thread has written, or dropped, every queued event.
     pub async fn flushed(&self) {
         let _ = self.unwritten.subscribe().wait_for(|count| *count == 0).await;
     }

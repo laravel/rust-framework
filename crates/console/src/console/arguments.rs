@@ -213,11 +213,8 @@ fn verbose_option() -> clap::Arg {
         .action(clap::ArgAction::Count)
 }
 
-/// The command line that `matches` came from, without the values of the arguments and options that
-/// `redacts` names. `definition` is the root command that parsed it.
-///
-/// It's rebuilt from what clap parsed rather than redacted in place, so it can't disagree with clap
-/// about which argument a word belongs to. Options therefore appear by their long names.
+/// The command line, rebuilt from what clap parsed rather than redacted in place, so it can't disagree
+/// with clap about which argument a value belongs to.
 pub(super) fn command_line(definition: &clap::Command, matches: &clap::ArgMatches, redacts: &[String]) -> String {
     let mut line = vec![definition.get_bin_name().unwrap_or("app").to_owned()];
     let mut level = Some((definition, matches));
@@ -248,7 +245,7 @@ pub(super) fn command_line(definition: &clap::Command, matches: &clap::ArgMatche
     line.join(" ")
 }
 
-/// The words that gave `argument` its values, each with its position on the command line.
+/// Each word comes with its position on the command line.
 fn words_of(argument: &clap::Arg, matches: &clap::ArgMatches, redacted: bool) -> Vec<(usize, String)> {
     let id = argument.get_id().as_str();
     let mut indices = matches.indices_of(id).into_iter().flatten();
@@ -292,8 +289,7 @@ fn quote(word: &str) -> String {
     shlex::try_quote(word).map_or_else(|_| word.to_owned(), std::borrow::Cow::into_owned)
 }
 
-/// Whether `redacts` has one of the argument's names. An `api_token` field is the `--api-token`
-/// option, so either spelling redacts it.
+/// Either spelling matches, since the `api_token` field is the `--api-token` option.
 fn is_redacted(argument: &clap::Arg, redacts: &[String]) -> bool {
     let normalize = |name: &str| name.replace('-', "_").to_ascii_lowercase();
     let names: Vec<_> = std::iter::once(argument.get_id().as_str())
@@ -518,7 +514,6 @@ mod tests {
 
         for (input, redacts, expected) in [
             ("app keys", &[][..], "app keys"),
-            // Words keep their order, and a repeated option repeats...
             (
                 "app keys -k abc -o Ann --api-key defg",
                 &[],
@@ -527,7 +522,6 @@ mod tests {
             ("app -n keys -vv", &[], "app keys --no-interaction --verbose --verbose"),
             ("app keys --force", &[], "app keys --force"),
             ("app keys --force=x --disk s3", &[], "app keys --force=x --disk=s3"),
-            // The name, in either spelling, or an alias...
             ("app keys -k abc", &["api_key"], "app keys --api-key=[3 bytes redacted]"),
             ("app keys -k abc", &["API-KEY"], "app keys --api-key=[3 bytes redacted]"),
             (

@@ -359,8 +359,7 @@ fn default_to_serve(arguments: &mut Vec<OsString>) {
 
 const CLOSING: std::time::Duration = std::time::Duration::from_secs(1);
 
-/// How long the process waits for Laravel Cloud's socket to take the last errors, which is as long as
-/// one write to it may take.
+/// As long as one write to Laravel Cloud's socket may take.
 const FLUSHING: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// The application a command runs in, for a command that takes `&Application`.

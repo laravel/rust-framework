@@ -1867,7 +1867,6 @@ async fn laravel_cloud_receives_command_errors_and_panics_with_their_redacted_co
         assert_eq!(event["execution_type"], "command", "{event:#}");
         assert_eq!(event["execution_context"]["name"], "orders:import");
         assert_eq!(event["trace_id"], "0197d1b0-7e5c-7a1f-9c43-2b6f0e8d4a11");
-        // The command started before it failed, and both times have the same format...
         let started = event["execution_context"]["timestamp"].as_str().unwrap();
         let failed = event["timestamp"].as_str().unwrap();
         assert!(started.len() == failed.len() && started <= failed, "{event:#}");

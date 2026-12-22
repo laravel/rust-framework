@@ -217,10 +217,9 @@ impl Tick {
         outcome
     }
 
-    /// Runs the tick in a context of its own, whose errors report `execution`, the command that hosts
-    /// the ticks.
     async fn run_and_report(&self, app: &Arc<App>, host: &Host, execution: Option<&Arc<Execution>>) {
         let context = Context::new(Arc::clone(app), None);
+        // The tick's own context doesn't know the command that hosts it...
         if let Some(execution) = execution {
             let _ = context.local::<cloud::Running>().0.set(Arc::clone(execution));
         }
