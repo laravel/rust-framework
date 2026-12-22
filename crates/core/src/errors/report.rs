@@ -71,19 +71,6 @@ pub fn log_rendered(log: impl FnOnce()) {
     CONSOLE_RENDERED.set(false);
 }
 
-/// Reports an error that Laravel recovered from by itself, such as a failed event listener. Unlike
-/// [`report`](crate::report), it doesn't mark the error as handled.
-#[track_caller]
-pub fn report_from_framework(error: impl Into<Error>) {
-    use crate::context::Internals as _;
-
-    let error = error.into();
-    match crate::context::Context::current() {
-        Some(context) => context.report(error),
-        None => log(&error, false),
-    }
-}
-
 thread_local! {
     static CONSOLE_RENDERED: Cell<bool> = const { Cell::new(false) };
 }

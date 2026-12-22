@@ -1603,7 +1603,7 @@ async fn execute_one_tool<A: Agent>(
             let (model_msg, should_report) = tool_error_for_model(&error);
             let error_text = error.to_string();
             if should_report {
-                crate::errors::report::report_from_framework(error);
+                crate::error::report_from_framework(error);
             }
             let _ = crate::event::dispatch(events::ToolFailed {
                 invocation_id: invocation_id.to_owned(),
@@ -1782,7 +1782,7 @@ async fn resume_from_approvals<A: Agent>(
                     Err(error) => {
                         let (model_msg, should_report) = tool_error_for_model(&error);
                         if should_report {
-                            crate::errors::report::report_from_framework(error);
+                            crate::error::report_from_framework(error);
                         }
                         ToolResult {
                             id: exec_call.id,

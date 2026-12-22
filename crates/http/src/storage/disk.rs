@@ -191,7 +191,7 @@ impl Disk {
             if promotion == Promotion::Required {
                 return Err(error);
             }
-            crate::errors::report::report_from_framework(error);
+            crate::error::report_from_framework(error);
         }
 
         spool.rewind().await?;

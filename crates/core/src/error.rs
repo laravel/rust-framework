@@ -1238,6 +1238,19 @@ pub fn report(error: impl Into<Error>) {
     }
 }
 
+/// Reports an error that Laravel recovered from by itself, such as a failed event listener. Unlike
+/// [`report`], it doesn't mark the error as handled.
+#[doc(hidden)]
+#[track_caller]
+pub fn report_from_framework(error: impl Into<Error>) {
+    let error = error.into();
+
+    match crate::context::Context::current() {
+        Some(context) => context.report(error),
+        None => crate::errors::report::log(&error, false),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
