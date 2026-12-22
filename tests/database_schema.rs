@@ -1547,7 +1547,7 @@ async fn ulid_lookups_use_the_columns_index_on_postgres() -> laravel::Result<()>
 async fn column_values_round_trip(db: Connection) -> laravel::Result<()> {
     use laravel::numeric::Decimal;
     use laravel::time::Timestamp;
-    use laravel::time::civil::DateTime;
+    use laravel::time::civil::{DateTime, Time};
     use std::net::IpAddr;
 
     db.schema().drop_if_exists("sb_values").await?;
@@ -1558,12 +1558,15 @@ async fn column_values_round_trip(db: Connection) -> laravel::Result<()> {
             table.timestamp("ends_at");
             table.timestamps();
             table.timestamp_tz("checked_at");
+            table.time("opens_at");
+            table.time_tz("closes_at");
             table.uuid("token");
             table.ip_address("ip");
             table.mac_address("mac");
         })
         .await?;
     let at: Timestamp = "2026-11-02T13:45:10Z".parse()?;
+    let (opens_at, closes_at): (Time, Time) = ("09:00:00".parse()?, "17:30:00.25".parse()?);
     db.table("sb_values")
         .insert(values! {
             price: "19.99".parse::<Decimal>()?,
@@ -1572,6 +1575,8 @@ async fn column_values_round_trip(db: Connection) -> laravel::Result<()> {
             created_at: at,
             updated_at: at,
             checked_at: at,
+            opens_at: opens_at,
+            closes_at: closes_at,
             token: "67e55044-10b1-426f-9247-bb680e5fe0c8".parse::<uuid::Uuid>()?,
             ip: "192.168.1.1".parse::<IpAddr>()?,
             mac: "00:1b:44:11:3a:b7",
@@ -1587,6 +1592,8 @@ async fn column_values_round_trip(db: Connection) -> laravel::Result<()> {
         assert_eq!(row().value::<Timestamp>(column).await?, Some(at), "{column}");
         assert_eq!(row().value::<DateTime>(column).await?, Some(civil), "{column}");
     }
+    assert_eq!(row().value::<Time>("opens_at").await?, Some(opens_at));
+    assert_eq!(row().value::<Time>("closes_at").await?, Some(closes_at));
     assert_eq!(
         row().value::<String>("token").await?.as_deref(),
         Some("67e55044-10b1-426f-9247-bb680e5fe0c8")

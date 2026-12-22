@@ -277,8 +277,8 @@ impl Blueprint {
         )
     }
 
-    /// Add a time of day column with a time zone on PostgreSQL. On other databases, it is the same
-    /// as [`Self::time`].
+    /// Add a time of day column with a time zone on PostgreSQL, where a value reads as its time in
+    /// UTC. On other databases, it is the same as [`Self::time`].
     pub fn time_tz(&mut self, name: impl Into<String>) -> &mut ColumnDefinition {
         self.column(
             name,

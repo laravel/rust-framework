@@ -143,7 +143,7 @@ The schema builder provides methods for adding every common column type to your 
 | `enumeration(name, ["draft", "published"])` | Text restricted to the listed allowed values |
 | `set(name, values)` | A MySQL and MariaDB `set` |
 | `json`, `jsonb` | A JSON document. Only PostgreSQL distinguishes `jsonb` |
-| `date`, `time`, `time_tz` | A calendar date or a time of day. Only PostgreSQL stores the time zone of `time_tz` |
+| `date`, `time`, `time_tz` | A calendar date or a time of day. Only PostgreSQL stores the time zone of `time_tz`, and Laravel reads the value as its time in UTC |
 | `date_time` | A wall-clock date and time without a time zone, such as an appointment at 9:00 wherever it takes place |
 | `timestamp` | A moment in time, which Laravel writes in UTC: `timestamp` on PostgreSQL, and `datetime` on MySQL, MariaDB, and SQLite |
 | `timestamps()` | Nullable `created_at` and `updated_at` timestamps |

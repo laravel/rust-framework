@@ -13,7 +13,7 @@ use futures_util::TryStreamExt as _;
 use futures_util::stream::BoxStream;
 use jiff::civil::{Date, DateTime, Time};
 use jiff::tz::Offset;
-use jiff::{Span, Timestamp};
+use jiff::{SignedDuration, Span, Timestamp};
 use tokio::task::JoinHandle;
 use tokio_postgres::types::{Format, FromSql, IsNull, Kind, ToSql, Type};
 use tokio_postgres::{Client, NoTls, Row as NativeRow, Statement};
@@ -1069,11 +1069,15 @@ impl PgRow {
     pub(crate) fn decode_time(&self, index: usize) -> crate::Result<Time> {
         let ty = self.column_type(index);
         let bytes = self.bytes(index)?;
-        if *ty != Type::TIME {
-            return Err(type_mismatch("Time", ty));
+        match *ty {
+            Type::TIME => pg_micros_to_time(read_i64(bytes)?),
+            // Connections run in UTC, so the time in UTC writes back as the same time...
+            Type::TIMETZ => {
+                let (time, offset) = decode_pg_timetz(bytes)?;
+                Ok(time.wrapping_sub(SignedDuration::from_secs(offset.seconds().into())))
+            }
+            _ => Err(type_mismatch("Time", ty)),
         }
-        let micros = read_i64(bytes)?;
-        pg_micros_to_time(micros)
     }
 
     pub(crate) fn decode_datetime(&self, index: usize) -> crate::Result<DateTime> {
@@ -1110,6 +1114,11 @@ impl PgRow {
             Type::TIMESTAMP => self.decode_datetime(index)?.into(),
             Type::DATE => self.decode_date(index)?.into(),
             Type::TIME => self.decode_time(index)?.into(),
+            // PostgreSQL's order depends on the offset, so paging past this value needs it too...
+            Type::TIMETZ => {
+                let (time, offset) = decode_pg_timetz(self.bytes(index)?)?;
+                format!("{time}{offset}").into()
+            }
             Type::UUID => self.decode_uuid(index)?.into(),
             _ => self.decode_string(index)?.into(),
         })
@@ -1256,6 +1265,16 @@ fn pg_micros_to_time(micros: i64) -> crate::Result<Time> {
     let minute = ((total_secs / 60) % 60) as i8;
     let second = (total_secs % 60) as i8;
     Ok(Time::new(hour, minute, second, subsec_nanos)?)
+}
+
+/// Decodes PostgreSQL's binary `TIMETZ` (`[micros: i64, zone: i32]`, the zone in seconds west of UTC).
+fn decode_pg_timetz(bytes: &[u8]) -> crate::Result<(Time, Offset)> {
+    let (micros, zone) = bytes
+        .split_at_checked(8)
+        .ok_or_else(|| crate::error::fail("invalid PostgreSQL timetz length"))?;
+    let offset = Offset::from_seconds(-read_i32(zone)?)?;
+
+    Ok((pg_micros_to_time(read_i64(micros)?)?, offset))
 }
 
 fn pg_micros_to_datetime(micros: i64) -> crate::Result<DateTime> {

@@ -2,11 +2,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use futures_util::TryStreamExt;
+use futures_util::{StreamExt, TryStreamExt};
 use laravel::Application;
 use laravel::config::Env;
 use laravel::config::database::{ConnectionConfig, Database};
 use laravel::db::{self, AssertSqlSafe, Connection, DatabaseError, DatabaseManager, Driver, QueryError, col};
+use laravel::time::civil::Time;
 
 fn connection() -> laravel::Result<Connection> {
     let mut config = ConnectionConfig::new("sqlite::memory:").initialize("PRAGMA foreign_keys = ON");
@@ -1465,6 +1466,42 @@ async fn postgres_refuses_to_read_binary_types_as_strings() -> laravel::Result<(
     }
     let citext = connection.query("SELECT 'Taylor'::citext").scalar::<String>().await?;
     assert_eq!(citext.as_deref(), Some("Taylor"));
+
+    connection.close().await;
+    Ok(())
+}
+
+#[cfg(feature = "database-postgres")]
+#[tokio::test]
+#[ignore = "requires LARAVEL_TEST_POSTGRES_URL pointing to a disposable database"]
+async fn postgres_reads_times_with_a_time_zone_in_utc() -> laravel::Result<()> {
+    let mut config = ConnectionConfig::new(std::env::var("LARAVEL_TEST_POSTGRES_URL")?);
+    config.max_connections = 1;
+    let connection = DatabaseManager::new(&Database::default(), "/tmp").connect(config)?;
+    connection
+        .query("CREATE TEMPORARY TABLE shifts (ends_at timetz)")
+        .statement()
+        .await?;
+    connection
+        .query("INSERT INTO shifts VALUES ('01:00:00+02'), ('18:45:00.5+05:30'), ('23:00:00-05')")
+        .insert()
+        .await?;
+
+    // PostgreSQL doesn't wrap at midnight when it orders these, so `01:00:00+02` comes first...
+    let pages: Vec<Vec<Time>> = connection
+        .table("shifts")
+        .chunk_by_id(1, "ends_at")
+        .take(4)
+        .try_collect()
+        .await?;
+    assert_eq!(
+        pages,
+        [
+            ["23:00:00".parse::<Time>()?],
+            ["13:15:00.5".parse()?],
+            ["04:00:00".parse()?]
+        ]
+    );
 
     connection.close().await;
     Ok(())
