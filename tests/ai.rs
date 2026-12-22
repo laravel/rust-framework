@@ -6,9 +6,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use futures_util::StreamExt;
 use laravel::ai::{
     self, Agent, AgentOptions, AnonymousAgent, Approval, Decisions, Event, FailedToolCall, Keep, Message, Middleware,
-    Model, Next, PendingStep, ProviderOptions, ProviderTarget, Prune, ReasoningEffort, Reply, Schema, StepEvent,
-    StepRequest, StepResponse, StepResult, StepStream, Stop, StoppedBy, TextProvider, Tool, ToolChoice, ToolContext,
-    ToolOutput, Tools, Usage,
+    Modality, Model, Next, PendingStep, ProviderOptions, ProviderTarget, Prune, ReasoningEffort, Reply, Schema,
+    StepEvent, StepRequest, StepResponse, StepResult, StepStream, Stop, StoppedBy, TextProvider, Tool, ToolChoice,
+    ToolContext, ToolOutput, Tools, Usage,
 };
 use laravel::broadcast::Channel;
 use laravel::config::ai::{Ai, Anthropic, Gemini, LaravelCloud, OpenAi, OpenAiCompatible, ProviderConfig};
@@ -6703,4 +6703,37 @@ async fn conversation_helper_starts_or_resumes_in_one_call() {
         assert_eq!(second.conversation_id.as_ref(), Some(&conv_id));
     })
     .await;
+}
+
+#[test]
+fn config_reports_which_modalities_each_provider_supports() {
+    use Modality::{Audio, Classification, Embeddings, Image, Text, Transcription};
+
+    let mut ai = Ai::default();
+    ai.add_provider("custom", ProviderConfig::custom("in-house"));
+    ai.add_provider("media", ProviderConfig::failover(["openai", "gemini"]));
+    ai.add_provider("mixed", ProviderConfig::failover(["openai", "anthropic"]));
+
+    let supported = |name: &str| {
+        [Text, Image, Audio, Transcription, Embeddings, Classification]
+            .into_iter()
+            .filter(|modality| ai.supports(name, *modality))
+            .collect::<Vec<_>>()
+    };
+
+    assert_eq!(supported("anthropic"), [Text]);
+    assert_eq!(supported("openai"), [Text, Image, Audio, Transcription, Embeddings]);
+    assert_eq!(
+        supported("gemini"),
+        [Text, Image, Audio, Transcription, Embeddings, Classification]
+    );
+    assert_eq!(supported("laravel-cloud"), [Text, Embeddings, Classification]);
+    assert_eq!(supported("xai"), [Text, Image]);
+    assert_eq!(supported("eleven"), [Audio, Transcription]);
+    assert_eq!(supported("typesafe"), [Classification]);
+    assert_eq!(supported("ollama"), [Text, Image, Audio, Transcription, Embeddings]);
+    assert_eq!(supported("custom"), [Text]);
+    assert_eq!(supported("media"), [Text, Image, Audio, Transcription]);
+    assert_eq!(supported("mixed"), [Text]);
+    assert_eq!(supported("missing"), []);
 }
