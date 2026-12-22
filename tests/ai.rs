@@ -6704,3 +6704,48 @@ async fn conversation_helper_starts_or_resumes_in_one_call() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn openai_compatible_keeps_numeric_content() {
+    test_app()
+        .scope(async || {
+            let sse_body = concat!(
+                "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"The price is $\"}}]}\n\n",
+                "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":125}}]}\n\n",
+                "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\".\"},\"finish_reason\":\"stop\"}]}\n\n",
+                "data: [DONE]\n\n",
+            );
+            let _http = client::fake()
+                .with(
+                    "https://numeric.llm.test/v1/chat/completions",
+                    client::sequence()
+                        .push(
+                            client::response()
+                                .header("content-type", "text/event-stream")
+                                .body(sse_body),
+                        )
+                        .push(client::response().json(json!({
+                            "choices": [{ "message": { "role": "assistant", "content": 125 }, "finish_reason": "stop" }],
+                        }))),
+                )
+                .prevent_stray_requests();
+            let provider = || OpenAiCompatible::new("https://numeric.llm.test/v1").default_model("llama-3.3");
+
+            let mut stream = ai::prompt("What is the price?").provider(provider()).stream();
+            let mut streamed_text = String::new();
+            let mut finished_text = None;
+            while let Some(event) = stream.next().await {
+                match event.unwrap() {
+                    Event::TextDelta { delta, .. } => streamed_text.push_str(&delta),
+                    Event::Finished(response) => finished_text = Some(response.text),
+                    _ => {}
+                }
+            }
+            assert_eq!(streamed_text, "The price is $125.");
+            assert_eq!(finished_text.as_deref(), Some("The price is $125."));
+
+            let response = ai::prompt("What is the price?").provider(provider()).await.unwrap();
+            assert_eq!(response.text, "125");
+        })
+        .await;
+}

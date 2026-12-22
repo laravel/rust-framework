@@ -529,7 +529,7 @@ impl ChatStreamState {
                 }));
             }
 
-            if let Some(piece) = delta.get("content").and_then(Value::as_str)
+            if let Some(piece) = content_text(delta)
                 && !piece.is_empty()
             {
                 if self.reasoning_started {
@@ -542,10 +542,10 @@ impl ChatStreamState {
                     self.text_started = true;
                     out.push(Ok(StepEvent::TextStart { id: "text_0".into() }));
                 }
-                self.text.push_str(piece);
+                self.text.push_str(&piece);
                 out.push(Ok(StepEvent::TextDelta {
                     id: "text_0".into(),
-                    delta: piece.to_owned(),
+                    delta: piece,
                 }));
             }
 
@@ -656,11 +656,7 @@ impl ChatStreamState {
 fn parse_response(provider: &str, fallback_model: &str, payload: &Value) -> StepResponse {
     let choice = payload.pointer("/choices/0").unwrap_or(&Value::Null);
     let message = choice.get("message").unwrap_or(&Value::Null);
-    let text = message
-        .get("content")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_owned();
+    let text = content_text(message).unwrap_or_default();
     let reasoning = message
         .get("reasoning_content")
         .or_else(|| message.get("reasoning"))
@@ -719,6 +715,15 @@ fn parse_response(provider: &str, fallback_model: &str, payload: &Value) -> Step
         continuation_token: None,
         replay_blocks: Vec::new(),
         citations: Vec::new(),
+    }
+}
+
+/// Reads `content` as text. Some endpoints, such as Cloudflare Workers AI, send numeric text as a JSON number.
+fn content_text(message: &Value) -> Option<String> {
+    match message.get("content")? {
+        Value::String(text) => Some(text.clone()),
+        Value::Number(number) => Some(number.to_string()),
+        _ => None,
     }
 }
 
