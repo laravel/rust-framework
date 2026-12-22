@@ -33,7 +33,7 @@ pub(crate) use crate::db::{Creates, Entries, InlineColumn, Loader, Timestamps};
 use crate::db::{Decode, FromRow, IntoExpr, Value};
 use crate::time::Timestamp;
 
-pub use self::aggregate::{Numeric, Ordered, RelationCount};
+pub use self::aggregate::{Numeric, Ordered, RelationAggregate};
 #[doc(hidden)]
 pub use self::column::{__Date, __Json, __Text, __Time, __Vector, QueryTable};
 pub use self::column::{Column, ComparableList, ComparableTo};

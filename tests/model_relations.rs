@@ -580,6 +580,68 @@ async fn a_relations_count_filters_and_orders_as_a_condition() -> laravel::Resul
 }
 
 #[tokio::test]
+async fn a_relations_sum_min_max_and_avg_filter_and_order() -> laravel::Result<()> {
+    app()
+        .scope(async || {
+            seed().await?;
+            let pluck_names = async |query: laravel::db::Builder<User>| query.pluck(User::name).await;
+
+            assert_eq!(
+                pluck_names(User::query().order_by(User::posts.sum(Post::votes))).await?,
+                ["James", "Abigail", "Taylor"],
+                "a user without posts sums to 0"
+            );
+            assert_eq!(
+                pluck_names(User::query().filter(User::posts.sum(Post::votes).lt(5))).await?,
+                ["James"]
+            );
+            assert_eq!(
+                pluck_names(User::query().filter(User::posts.sum(Post::votes).eq(60))).await?,
+                ["Taylor"]
+            );
+
+            let posted = || User::query().has(User::posts);
+            assert_eq!(
+                pluck_names(posted().order_by(User::posts.max(Post::votes).desc())).await?,
+                ["Taylor", "Abigail"]
+            );
+            assert_eq!(
+                pluck_names(posted().order_by(User::posts.min(Post::title).asc())).await?,
+                ["Abigail", "Taylor"]
+            );
+            assert_eq!(
+                pluck_names(posted().order_by(User::posts.avg(Post::votes))).await?,
+                ["Abigail", "Taylor"]
+            );
+            assert_eq!(
+                pluck_names(User::query().filter(User::posts.min(Post::votes).le(5))).await?,
+                ["Abigail"]
+            );
+            assert_eq!(
+                pluck_names(User::query().filter(User::posts.min(Post::title).eq("One"))).await?,
+                ["Taylor"]
+            );
+            assert_eq!(
+                pluck_names(User::query().filter(User::posts.avg(Post::votes).between(19.5, 20.5))).await?,
+                ["Taylor"]
+            );
+
+            let parents = Category::query()
+                .filter(Category::children.max(Category::name).eq("Child"))
+                .pluck(Category::name)
+                .await?;
+            assert_eq!(
+                parents,
+                ["Root"],
+                "a self-relation aggregates its children's column, not the parent's"
+            );
+
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test]
 async fn with_sum_max_min_avg_and_exists_put_each_value_in_the_relation_field() -> laravel::Result<()> {
     app()
         .scope(async || {

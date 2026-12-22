@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use futures_util::future::BoxFuture;
 
-use super::aggregate::{AGGREGATE, Aggregate, Function, Numeric, Ordered, RelationCount};
+use super::aggregate::{AGGREGATE, Aggregate, Function, Numeric, Ordered, RelationAggregate};
 use super::join_row::{JoinColumn, JoinItem, JoinRow};
 use super::loaded::Slot;
 use super::morph::{JoinMorphPath, MorphPair, MorphType, Variant, fill_morph};
@@ -194,8 +194,9 @@ pub trait Relation<M: Model>: Copy + Send + Sync + 'static {
     ///
     /// Panics when `self` isn't a relation method that `#[model]` generated.
     #[track_caller]
-    fn count(self) -> RelationCount {
-        RelationCount::new(self.__relation().count(__query::<Self::Related>()))
+    fn count(self) -> RelationAggregate<u64> {
+        let query = __query::<Self::Related>();
+        RelationAggregate::new(self.__relation().aggregate_subquery(query, col("*").count()))
     }
 
     /// Returns the number of a model's related rows that meet `condition`, like
@@ -205,9 +206,82 @@ pub trait Relation<M: Model>: Copy + Send + Sync + 'static {
     ///
     /// Panics when `self` isn't a relation method that `#[model]` generated.
     #[track_caller]
-    fn count_where(self, condition: impl IntoCondition) -> RelationCount {
+    fn count_where(self, condition: impl IntoCondition) -> RelationAggregate<u64> {
         let query = __query::<Self::Related>().filter(condition);
-        RelationCount::new(self.__relation().count(query))
+        RelationAggregate::new(self.__relation().aggregate_subquery(query, col("*").count()))
+    }
+
+    /// Returns the sum of `column` over a model's related rows, as a correlated subquery.
+    ///
+    /// Order by the sum, such as `order_by(User::posts.sum(Post::votes).desc())`, or compare it
+    /// with a number. The sum is 0 for a model without related rows, like the one that
+    /// [`Builder::with_sum`] loads.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `self` isn't a relation method that `#[model]` generated.
+    #[track_caller]
+    fn sum<C, T>(self, column: Column<C, T>) -> RelationAggregate<T::Sum>
+    where
+        C: QueryTable<Self::Related>,
+        T: Numeric,
+    {
+        let query = __query::<Self::Related>();
+        RelationAggregate::new(self.__relation().aggregate_subquery(query, column.expr().sum_or_zero()))
+    }
+
+    /// Returns the smallest value of `column` among a model's related rows, as a correlated
+    /// subquery that orders and filters like [`sum`](Self::sum).
+    ///
+    /// The smallest value is NULL for a model whose related rows have no value.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `self` isn't a relation method that `#[model]` generated.
+    #[track_caller]
+    fn min<C, T>(self, column: Column<C, T>) -> RelationAggregate<T::Value>
+    where
+        C: QueryTable<Self::Related>,
+        T: Ordered,
+    {
+        let query = __query::<Self::Related>();
+        RelationAggregate::new(self.__relation().aggregate_subquery(query, column.min()))
+    }
+
+    /// Returns the largest value of `column` among a model's related rows, as a correlated
+    /// subquery that orders and filters like [`sum`](Self::sum).
+    ///
+    /// The largest value is NULL for a model whose related rows have no value.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `self` isn't a relation method that `#[model]` generated.
+    #[track_caller]
+    fn max<C, T>(self, column: Column<C, T>) -> RelationAggregate<T::Value>
+    where
+        C: QueryTable<Self::Related>,
+        T: Ordered,
+    {
+        let query = __query::<Self::Related>();
+        RelationAggregate::new(self.__relation().aggregate_subquery(query, column.max()))
+    }
+
+    /// Returns the average of `column` over a model's related rows, as a correlated
+    /// subquery that orders and filters like [`sum`](Self::sum).
+    ///
+    /// The average is NULL for a model whose related rows have no value.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `self` isn't a relation method that `#[model]` generated.
+    #[track_caller]
+    fn avg<C, T>(self, column: Column<C, T>) -> RelationAggregate<f64>
+    where
+        C: QueryTable<Self::Related>,
+        T: Numeric,
+    {
+        let query = __query::<Self::Related>();
+        RelationAggregate::new(self.__relation().aggregate_subquery(query, column.avg()))
     }
 
     #[doc(hidden)]
@@ -1317,9 +1391,9 @@ pub trait AnyRelation<P: Model, N: Model>: Send + Sync + 'static {
         location: &'static Location<'static>,
     ) -> Result<Option<InlineColumn<P>>>;
 
-    /// Returns the number of related rows that `query` returns for the parent row of an outer
-    /// query, as a correlated subquery.
-    fn count(&self, query: Builder<N>) -> Expr;
+    /// Returns `aggregate` computed over the related rows that `query` returns for the parent row
+    /// of an outer query, as a correlated subquery.
+    fn aggregate_subquery(&self, query: Builder<N>, aggregate: Expr) -> Expr;
 
     /// Loads `load` into the parents that don't hold the relation, then loads the query's own
     /// relations into every related model that doesn't hold them.
@@ -2266,15 +2340,10 @@ impl Plan<'_> {
         Ok(Some(value.alias(alias)))
     }
 
-    fn count(&self, query: Builder) -> Expr {
-        let mut counting = correlate(
-            self.related(query),
-            self.through_column(),
-            self.parent_table,
-            self.parent_column(),
-        );
-        counting.select.columns = vec![col("*").count().into()];
-        counting.into_expr()
+    fn aggregate_subquery(&self, query: Builder, aggregate: Expr) -> Expr {
+        let mut related = self.related(query);
+        related.select.columns = vec![aggregate.into()];
+        correlate(related, self.through_column(), self.parent_table, self.parent_column()).into_expr()
     }
 
     fn exists(&self, query: Builder) -> Condition {
@@ -2632,8 +2701,8 @@ where
         }))
     }
 
-    fn count(&self, query: Builder<N>) -> Expr {
-        self.plan().count(query.into_untyped())
+    fn aggregate_subquery(&self, query: Builder<N>, aggregate: Expr) -> Expr {
+        self.plan().aggregate_subquery(query.into_untyped(), aggregate)
     }
 
     fn load_missing<'a>(

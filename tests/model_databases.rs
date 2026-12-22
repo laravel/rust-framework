@@ -868,6 +868,40 @@ async fn aggregates_and_count_filters(app: Application) -> laravel::Result<()> {
             .await?;
         assert_eq!(spenders, ["Cy"]);
 
+        let ranked = Team::query()
+            .order_by(Team::members.sum(Member::points).desc())
+            .order_by(Team::name)
+            .pluck(Team::name)
+            .await?;
+        assert_eq!(ranked, ["Red", "Blue", "Green"], "a team without members sums to 0");
+        let scoreless = Team::query()
+            .filter(Team::members.sum(Member::points).eq(0))
+            .order_by(Team::name)
+            .pluck(Team::name)
+            .await?;
+        assert_eq!(scoreless, ["Blue", "Green"]);
+        let averaging = Team::query()
+            .filter(Team::members.avg(Member::points).between(3.5, 4.5))
+            .pluck(Team::name)
+            .await?;
+        assert_eq!(averaging, ["Red"]);
+        let recent = Team::query()
+            .filter(Team::members.max(Member::created_at).ge(members[0].created_at))
+            .order_by(Team::name)
+            .pluck(Team::name)
+            .await?;
+        assert_eq!(recent, ["Blue", "Red"]);
+        let charged = Member::query()
+            .filter(
+                Member::charges
+                    .sum(Charge::amount)
+                    .between(amount("9.50"), amount("19.75")),
+            )
+            .filter(Member::charges.max(Charge::amount).gt(amount("9.50")))
+            .pluck(Member::name)
+            .await?;
+        assert_eq!(charged, ["Cy"], "decimals compare as numbers");
+
         Ok(())
     })
     .await

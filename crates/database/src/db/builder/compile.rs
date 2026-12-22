@@ -198,7 +198,7 @@ enum Group {
     Or,
 }
 
-/// How the values compared with a JSON path bind.
+/// How the values compared with an expression bind.
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum Operand {
     Plain,
@@ -206,6 +206,8 @@ enum Operand {
     Jsonb,
     /// MySQL extracts JSON booleans as the text `true` and `false`.
     BooleanText,
+    /// SQLite binds a decimal as text, which only a column's own type converts to a number.
+    Numeric,
 }
 
 impl Compiler<'_> {
@@ -664,7 +666,12 @@ impl Compiler<'_> {
     fn compared(&mut self, left: &Expr, values: &[&Expr]) -> Result<Operand> {
         let Expr(ExprKind::Json(path)) = left else {
             self.expr(left)?;
-            return Ok(Operand::Plain);
+            let computed = !matches!(left.0, ExprKind::Column(_));
+            return Ok(if computed && self.driver == Driver::Sqlite {
+                Operand::Numeric
+            } else {
+                Operand::Plain
+            });
         };
         let operand = match self.driver {
             Driver::Postgres if values.iter().all(|value| is_json_scalar(value)) => Operand::Jsonb,
@@ -681,6 +688,11 @@ impl Compiler<'_> {
             (ExprKind::Value(value), Operand::Jsonb) => self.bind(Value::Json(Some(value.to_encoded_json()?))),
             (ExprKind::Value(Value::Boolean(Some(value))), Operand::BooleanText) => {
                 self.bind(Value::Text(Some(if *value { "true" } else { "false" }.into())));
+            }
+            (ExprKind::Value(value @ Value::Decimal(Some(_))), Operand::Numeric) => {
+                self.sql.push_str("cast(");
+                self.bind(value.clone());
+                self.sql.push_str(" as numeric)");
             }
             _ => self.expr(expr)?,
         }
@@ -730,6 +742,11 @@ impl Compiler<'_> {
                     Driver::MySql | Driver::MariaDb => ") as double)",
                     Driver::Sqlite => ") as real)",
                 });
+            }
+            ExprKind::Aggregate(Aggregate::SumOrZero, expr) => {
+                self.sql.push_str("coalesce(sum(");
+                self.expr(expr)?;
+                self.sql.push_str("), 0)");
             }
             ExprKind::Aggregate(aggregate, expr) => {
                 self.sql.push_str(aggregate.name());

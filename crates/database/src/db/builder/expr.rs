@@ -737,6 +737,8 @@ pub(crate) enum Aggregate {
     Count,
     CountDistinct,
     Sum,
+    /// `coalesce(sum(..), 0)`, which is 0 rather than NULL over no rows.
+    SumOrZero,
     Avg,
     Min,
     Max,
@@ -746,7 +748,7 @@ impl Aggregate {
     pub(crate) const fn name(self) -> &'static str {
         match self {
             Self::Count | Self::CountDistinct => "count",
-            Self::Sum => "sum",
+            Self::Sum | Self::SumOrZero => "sum",
             Self::Avg => "avg",
             Self::Min => "min",
             Self::Max => "max",
@@ -1255,6 +1257,11 @@ impl Expr {
     #[must_use]
     pub fn sum(self) -> Self {
         self.aggregate(Aggregate::Sum)
+    }
+
+    /// Add up the values of this expression like [`Self::sum`], but as 0 when there are none.
+    pub(crate) fn sum_or_zero(self) -> Self {
+        self.aggregate(Aggregate::SumOrZero)
     }
 
     /// Average the values of this expression with `avg(...)`.

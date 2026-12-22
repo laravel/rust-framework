@@ -11,6 +11,7 @@
 - [Querying related models](#querying-related-models)
 - [Filtering by related rows](#filtering-by-related-rows)
     - [Filtering by the number of related rows](#filtering-by-the-number-of-related-rows)
+    - [Sorting by a sum, minimum, maximum, or average](#sorting-by-related-values)
 - [Eager loading](#eager-loading)
     - [Nested eager loading](#nested-eager-loading)
     - [Constraining eager loads](#constraining-eager-loads)
@@ -594,6 +595,40 @@ let busiest = User::query()
 ```
 
 Relationship counts support `eq`, `ne`, `lt`, `le`, `gt`, `ge`, and `between` with whole numbers.
+
+<a name="sorting-by-related-values"></a>
+### Sorting by a sum, minimum, maximum, or average
+
+A list of authors often shows a total for each one, and lets the reader sort by it. Call `sum`, `min`, `max`, or `avg` on the relationship with one of the related model's columns, and pass the result to `order_by`. For example, this lists the authors with the most votes first, along with [the total to display](#other-aggregate-functions):
+
+```rust
+use crate::models::{Post, User};
+
+let users = User::query()
+    .with_sum(User::posts, Post::votes)
+    .order_by(User::posts.sum(Post::votes).desc())
+    .paginate(25)
+    .await?;
+```
+
+These values support the same comparisons as counts, so you may also filter by them. This finds authors whose posts average at least ten votes:
+
+```rust
+let admired = User::query()
+    .filter(User::posts.avg(Post::votes).ge(10.0))
+    .get()
+    .await?;
+```
+
+The sum is `0` for a user without posts, just like the sum that `with_sum` loads. The minimum, maximum, and average are `NULL` instead. They match no comparison, and PostgreSQL sorts them as the largest value while the other databases sort them as the smallest. To leave those users out of the list, add `has`:
+
+```rust
+let recently_active = User::query()
+    .has(User::posts)
+    .order_by(User::posts.max(Post::created_at).desc())
+    .get()
+    .await?;
+```
 
 <a name="eager-loading"></a>
 ## Eager loading
