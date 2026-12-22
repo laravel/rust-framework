@@ -47,7 +47,7 @@ pub use classification::{
 pub use classification_fake::{
     ClassificationFake, ClassificationReply, IntoClassificationReply, RecordedClassification, fake_classification,
 };
-pub use config::Model;
+pub use config::{Modality, Model};
 pub use conversation::{ConversationId, ConversationStore, ForUser, MessageStatus, Participant, prune_conversations};
 pub use embedding_fake::{EmbeddingsFake, RecordedEmbedding, fake_embedding, fake_embedding_for, fake_embeddings};
 #[cfg(feature = "database")]

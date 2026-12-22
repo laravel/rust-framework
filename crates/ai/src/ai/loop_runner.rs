@@ -12,15 +12,16 @@ use tokio::sync::mpsc;
 use super::agent::{Agent, PendingPrompt, Response};
 use super::conversation::{
     ConversationId, DEFAULT_MAX_CONVERSATION_MESSAGES, MessageStatus, TurnRecord, append_conversation_message,
-    ensure_conversation, load_conversation, mark_latest_assistant_status,
+    ensure_conversation, load_conversation, mark_latest_assistant_status, store_together,
 };
-use super::error::{
-    ApprovalMismatch, InvalidOutput, InvalidToolInput, NoSuchTool, is_failoverable, tool_error_for_model,
-};
+use super::error::{ApprovalMismatch, InvalidOutput, NoSuchTool, is_failoverable, tool_error_for_model};
 use super::events;
 use super::fake::{Recording, Reply};
 use super::message::{FinishReason, Message, ReasoningEffort, Role, StoppedBy, Usage};
-use super::provider::{ErasedTextProvider, ProviderTarget, Registry, ResolvedTarget, collect_step_stream_with_usage};
+use super::provider::{
+    ErasedTextProvider, ProviderTarget, Registry, ResolvedTarget, collect_step_stream_with_usage,
+    unfinished_stream_error,
+};
 use super::schema::Schema;
 use super::step::{
     BoxedMiddleware, Next, PendingStep, ResponseFormat, Step, StepEvent, StepResponse, StepResult, StepResultKind,
@@ -165,6 +166,9 @@ async fn execute_loop<A: Agent>(
     let mut conversation_id: Option<ConversationId> = None;
     let mut conversation_is_new = false;
     let mut initial_messages = Vec::new();
+    let mut denied_calls: Option<Message> = None;
+    let has_new_prompt = pending.prompt_text.is_some() || !pending.attachments.is_empty();
+    let replaces_paused_turn = has_new_prompt && pending.approval_decisions.is_none();
 
     if let Some(target) = &pending.conversation {
         conversation_is_new = target.conversation_id.is_none();
@@ -172,20 +176,30 @@ async fn execute_loop<A: Agent>(
             .max_conversation_messages
             .or(agent_options.max_conversation_messages)
             .unwrap_or(DEFAULT_MAX_CONVERSATION_MESSAGES);
-        let (id, stored) = load_conversation(target, max_messages).await?;
-        conversation_id = Some(id);
-        initial_messages.extend(stored);
+        let stored = load_conversation(target, max_messages).await?;
+        conversation_id = Some(stored.id);
+        initial_messages.extend(stored.messages);
+
+        if replaces_paused_turn && stored.awaiting_approval {
+            denied_calls = deny_unanswered_calls(&initial_messages);
+            initial_messages.extend(denied_calls.clone());
+        }
     }
 
     let agent_messages = pending.agent.messages().await?;
     initial_messages.extend(agent_messages);
-    initial_messages.extend(std::mem::take(&mut pending.ad_hoc_messages));
+
+    let mut ad_hoc_messages = std::mem::take(&mut pending.ad_hoc_messages);
+    if replaces_paused_turn {
+        ad_hoc_messages.extend(deny_unanswered_calls(&ad_hoc_messages));
+    }
+    initial_messages.extend(ad_hoc_messages);
 
     let prompt_text_snapshot = pending.prompt_text.clone().unwrap_or_default();
     let attachments_snapshot = pending.attachments.clone();
 
     let mut user_prompt_index: Option<usize> = None;
-    if pending.prompt_text.is_some() || !pending.attachments.is_empty() {
+    if has_new_prompt {
         let text = pending.prompt_text.take().unwrap_or_default();
         let attachments = std::mem::take(&mut pending.attachments);
         user_prompt_index = Some(initial_messages.len());
@@ -216,6 +230,16 @@ async fn execute_loop<A: Agent>(
             pending.conversation_meta.as_ref(),
         )
         .await?;
+
+        if let Some(denied) = &denied_calls {
+            let record = TurnRecord {
+                status: Some(MessageStatus::Completed),
+                custom_meta: pending.conversation_meta.as_ref(),
+                ..TurnRecord::default()
+            };
+            append_conversation_message(conv_id, &agent_name, denied, &record).await?;
+            mark_latest_assistant_status(conv_id, MessageStatus::Completed).await?;
+        }
 
         if let Some(index) = user_prompt_index
             && let Some(user_msg) = initial_messages.get(index)
@@ -284,181 +308,45 @@ async fn execute_loop<A: Agent>(
 
     let response_format = build_response_format::<A::Output>();
 
-    // Execute with failover across resolved targets (only before any stream event is emitted)...
-    if active_fake.is_some() || targets.len() <= 1 {
-        let target = targets.into_iter().next();
-        let outcome = run_single_target(
-            &mut pending,
-            &invocation_id,
-            &agent_name,
-            &tools,
-            &middleware,
-            &stop_conditions,
-            max_steps,
-            max_tokens,
-            temperature,
-            top_p,
-            &stop_sequences,
-            reasoning,
-            base_tool_choice.as_ref(),
-            concurrency,
-            repair_unknown_tools,
-            cache_instructions,
-            cache_tool_definitions,
-            &response_format,
-            deadline,
-            initial_messages,
-            conversation_id.as_ref(),
-            primary_provider,
-            primary_model,
-            target.as_ref().map(|t| Arc::clone(&t.provider)),
-            active_fake.as_mut(),
-            stream_tx.as_ref(),
-        )
-        .await;
-        if let Some(steering) = pending.steering.as_mut() {
-            steering.close_undelivered();
-        }
-        return outcome;
-    }
-
-    // Multiple failover targets: try each until one succeeds or emits output...
-    let mut last_error = None;
-    for (idx, target) in targets.iter().enumerate() {
-        let emitted = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let attempt = run_single_target_with_emit_flag(
-            &mut pending,
-            &invocation_id,
-            &agent_name,
-            &tools,
-            &middleware,
-            &stop_conditions,
-            max_steps,
-            max_tokens,
-            temperature,
-            top_p,
-            &stop_sequences,
-            reasoning,
-            base_tool_choice.as_ref(),
-            concurrency,
-            repair_unknown_tools,
-            cache_instructions,
-            cache_tool_definitions,
-            &response_format,
-            deadline,
-            initial_messages.clone(),
-            conversation_id.as_ref(),
-            target.provider_name.clone(),
-            target.model.clone(),
-            Some(Arc::clone(&target.provider)),
-            None,
-            stream_tx.as_ref(),
-            Some(Arc::clone(&emitted)),
-        )
-        .await;
-
-        match attempt {
-            Ok(response) => {
-                if let Some(steering) = pending.steering.as_mut() {
-                    steering.close_undelivered();
-                }
-                return Ok(response);
-            }
-            Err(error) => {
-                let already_streamed = emitted.load(std::sync::atomic::Ordering::SeqCst);
-                let next_target = targets.get(idx + 1);
-                if !already_streamed
-                    && is_failoverable(&error)
-                    && let Some(next) = next_target
-                {
-                    let _ = crate::event::dispatch(events::AgentFailedOver {
-                        invocation_id: invocation_id.clone(),
-                        agent: agent_name.clone(),
-                        from_provider: target.provider_name.clone(),
-                        to_provider: next.provider_name.clone(),
-                        error: error.to_string(),
-                    })
-                    .await;
-                    last_error = Some(error);
-                    continue;
-                }
-                if let Some(steering) = pending.steering.as_mut() {
-                    steering.close_undelivered();
-                }
-                return Err(error);
-            }
-        }
-    }
-
-    if let Some(steering) = pending.steering.as_mut() {
-        steering.close_undelivered();
-    }
-    Err(last_error.unwrap_or_else(|| Error::msg("no AI provider answered the request")))
-}
-
-#[expect(clippy::too_many_arguments, reason = "internal loop driver keeps all state explicit")]
-async fn run_single_target<A: Agent>(
-    pending: &mut PendingPrompt<A>,
-    invocation_id: &str,
-    agent_name: &str,
-    tools: &Tools<A>,
-    middleware: &[BoxedMiddleware],
-    stop_conditions: &[Stop],
-    max_steps: usize,
-    max_tokens: Option<u32>,
-    temperature: Option<f32>,
-    top_p: Option<f32>,
-    stop_sequences: &[String],
-    reasoning: ReasoningEffort,
-    base_tool_choice: Option<&ToolChoice>,
-    concurrency: Option<usize>,
-    repair_unknown_tools: bool,
-    cache_instructions: bool,
-    cache_tool_definitions: bool,
-    response_format: &ResponseFormat,
-    deadline: Option<Instant>,
-    initial_messages: Vec<Message>,
-    conversation_id: Option<&ConversationId>,
-    provider_name: String,
-    model_name: String,
-    provider: Option<Arc<dyn ErasedTextProvider>>,
-    active_fake: Option<&mut ActiveFake>,
-    stream_tx: Option<&mpsc::Sender<Result<Event<A::Output>>>>,
-) -> Result<Response<A::Output>> {
-    run_single_target_with_emit_flag(
-        pending,
-        invocation_id,
-        agent_name,
-        tools,
-        middleware,
-        stop_conditions,
+    let mut targets = targets.into_iter();
+    let outcome = run_steps(
+        &mut pending,
+        &invocation_id,
+        &agent_name,
+        &tools,
+        &middleware,
+        &stop_conditions,
         max_steps,
         max_tokens,
         temperature,
         top_p,
-        stop_sequences,
+        &stop_sequences,
         reasoning,
-        base_tool_choice,
+        base_tool_choice.as_ref(),
         concurrency,
         repair_unknown_tools,
         cache_instructions,
         cache_tool_definitions,
-        response_format,
+        &response_format,
         deadline,
         initial_messages,
-        conversation_id,
-        provider_name,
-        model_name,
-        provider,
-        active_fake,
-        stream_tx,
-        None,
+        conversation_id.as_ref(),
+        primary_provider,
+        primary_model,
+        targets.next().map(|target| target.provider),
+        targets,
+        active_fake.as_mut(),
+        stream_tx.as_ref(),
     )
-    .await
+    .await;
+    if let Some(steering) = pending.steering.as_mut() {
+        steering.close_undelivered();
+    }
+    outcome
 }
 
 #[expect(clippy::too_many_arguments, reason = "internal loop driver keeps all state explicit")]
-async fn run_single_target_with_emit_flag<A: Agent>(
+async fn run_steps<A: Agent>(
     pending: &mut PendingPrompt<A>,
     invocation_id: &str,
     agent_name: &str,
@@ -480,12 +368,12 @@ async fn run_single_target_with_emit_flag<A: Agent>(
     deadline: Option<Instant>,
     initial_messages: Vec<Message>,
     conversation_id: Option<&ConversationId>,
-    default_provider: String,
-    default_model: String,
-    default_provider_impl: Option<Arc<dyn ErasedTextProvider>>,
+    mut default_provider: String,
+    mut default_model: String,
+    mut default_provider_impl: Option<Arc<dyn ErasedTextProvider>>,
+    mut failover_targets: std::vec::IntoIter<ResolvedTarget>,
     mut active_fake: Option<&mut ActiveFake>,
     stream_tx: Option<&mpsc::Sender<Result<Event<A::Output>>>>,
-    emitted_flag: Option<Arc<std::sync::atomic::AtomicBool>>,
 ) -> Result<Response<A::Output>> {
     let prompt_span = tracing::info_span!(
         "ai.prompt",
@@ -531,7 +419,6 @@ async fn run_single_target_with_emit_flag<A: Agent>(
             if let Some(tx) = stream_tx {
                 if !stream_started {
                     stream_started = true;
-                    mark_emitted(&emitted_flag);
                     let _ = tx
                         .send(Ok(Event::StreamStart {
                             invocation_id: invocation_id.to_owned(),
@@ -587,8 +474,17 @@ async fn run_single_target_with_emit_flag<A: Agent>(
 
     let mut step_number = 0usize;
     let mut final_step_response: Option<StepResponse> = None;
+    let mut next_target: Option<ResolvedTarget> = None;
 
     while step_number < max_steps {
+        if let Some(target) = next_target.take() {
+            default_provider = target.provider_name;
+            default_model = target.model;
+            default_provider_impl = Some(target.provider);
+            // Targets can share a provider name and model but use different accounts...
+            continuation_token = None;
+        }
+
         // Inject any live `steer()` messages arriving before this step...
         if let Some(steering) = pending.steering.as_mut() {
             for msg in steering.drain_immediate(step_number) {
@@ -663,9 +559,8 @@ async fn run_single_target_with_emit_flag<A: Agent>(
             pending_step = hook(pending_step).await?;
         }
 
-        if let Some(replaced) = pending_step.history_replaced.take() {
-            all_messages = replaced;
-        }
+        // Keep the original history until the step succeeds, so a failover prepares the step from it...
+        let replaced_history = pending_step.history_replaced.take();
 
         let step_provider_name = pending_step.provider.clone();
         let step_model_name = pending_step.model.clone();
@@ -751,14 +646,27 @@ async fn run_single_target_with_emit_flag<A: Agent>(
                     usage: None,
                 })
                 .await;
-                return Err(error);
+                next_target = Some(
+                    next_failover_target(
+                        error,
+                        &mut failover_targets,
+                        invocation_id,
+                        agent_name,
+                        &default_provider,
+                    )
+                    .await?,
+                );
+                continue;
             }
         };
 
         let StepResult { kind, on_complete } = step_result;
 
-        let step_response = match kind {
+        let mut step_response = match kind {
             StepResultKind::Stop => {
+                if let Some(replaced) = replaced_history {
+                    all_messages = replaced;
+                }
                 stopped_by = StoppedBy::Middleware;
                 break;
             }
@@ -767,7 +675,6 @@ async fn run_single_target_with_emit_flag<A: Agent>(
                 if let Some(tx) = stream_tx {
                     if !stream_started {
                         stream_started = true;
-                        mark_emitted(&emitted_flag);
                         let _ = tx
                             .send(Ok(Event::StreamStart {
                                 invocation_id: invocation_id.to_owned(),
@@ -818,7 +725,6 @@ async fn run_single_target_with_emit_flag<A: Agent>(
                 if let Some(tx) = stream_tx {
                     if !stream_started {
                         stream_started = true;
-                        mark_emitted(&emitted_flag);
                         let _ = tx
                             .send(Ok(Event::StreamStart {
                                 invocation_id: invocation_id.to_owned(),
@@ -950,7 +856,7 @@ async fn run_single_target_with_emit_flag<A: Agent>(
                     match finish {
                         Some(resp) => resp,
                         None => {
-                            let error = Error::msg("provider stream ended without a finish event");
+                            let error = unfinished_stream_error(&step_provider_name);
                             let _ = crate::event::dispatch(events::StepFailed {
                                 invocation_id: invocation_id.to_owned(),
                                 step_number,
@@ -979,12 +885,26 @@ async fn run_single_target_with_emit_flag<A: Agent>(
                                 usage,
                             })
                             .await;
-                            return Err(error);
+                            next_target = Some(
+                                next_failover_target(
+                                    error,
+                                    &mut failover_targets,
+                                    invocation_id,
+                                    agent_name,
+                                    &default_provider,
+                                )
+                                .await?,
+                            );
+                            continue;
                         }
                     }
                 }
             }
         };
+
+        if let Some(replaced) = replaced_history {
+            all_messages = replaced;
+        }
 
         for callback in on_complete {
             callback(&step_response);
@@ -1004,6 +924,17 @@ async fn run_single_target_with_emit_flag<A: Agent>(
         })
         .await;
 
+        for call in &mut step_response.tool_calls {
+            repair_tool_call(
+                &pending.agent,
+                tools,
+                call,
+                &active_tool_defs,
+                pending.repair_tool_call.as_ref(),
+            )
+            .await?;
+        }
+
         let assistant_msg = Message::assistant_step(
             step_response.text.clone(),
             step_response.reasoning.clone(),
@@ -1011,20 +942,6 @@ async fn run_single_target_with_emit_flag<A: Agent>(
             step_response.replay_blocks.clone(),
             Some(step_response.provider.clone()),
         );
-        if let Some(conv_id) = conversation_id {
-            let record = TurnRecord {
-                status: Some(MessageStatus::Completed),
-                usage: Some(&step_response.usage),
-                provider: Some(step_response.provider.as_str()),
-                model: Some(step_response.model.as_str()),
-                invocation_id: Some(invocation_id),
-                citations: step_response.citations.as_slice(),
-                custom_meta: pending.conversation_meta.as_ref(),
-            };
-            append_conversation_message(conv_id, agent_name, &assistant_msg, &record).await?;
-        }
-        all_messages.push(assistant_msg.clone());
-        response_messages.push(assistant_msg);
 
         // Execute tool calls if the model requested any...
         let mut step_tool_results = Vec::new();
@@ -1039,7 +956,6 @@ async fn run_single_target_with_emit_flag<A: Agent>(
                 step_number + 1 >= max_steps,
                 concurrency,
                 repair_unknown_tools,
-                pending.repair_tool_call.as_ref(),
                 invocation_id,
                 step_number,
                 agent_name,
@@ -1055,6 +971,42 @@ async fn run_single_target_with_emit_flag<A: Agent>(
             client_tool_pause = outcome.tool_without_execute;
         }
 
+        let tool_msg = (!step_tool_results.is_empty()).then(|| Message::tool_results(step_tool_results.clone()));
+
+        // Store the tool calls once their tools finish, so a stopped or failed step leaves no unanswered calls...
+        if let Some(conv_id) = conversation_id {
+            store_together(async || {
+                let record = TurnRecord {
+                    status: Some(MessageStatus::Completed),
+                    usage: Some(&step_response.usage),
+                    provider: Some(step_response.provider.as_str()),
+                    model: Some(step_response.model.as_str()),
+                    invocation_id: Some(invocation_id),
+                    citations: step_response.citations.as_slice(),
+                    custom_meta: pending.conversation_meta.as_ref(),
+                };
+                append_conversation_message(conv_id, agent_name, &assistant_msg, &record).await?;
+
+                if let Some(tool_msg) = &tool_msg {
+                    let record = TurnRecord {
+                        status: Some(MessageStatus::Completed),
+                        custom_meta: pending.conversation_meta.as_ref(),
+                        ..TurnRecord::default()
+                    };
+                    append_conversation_message(conv_id, agent_name, tool_msg, &record).await?;
+                }
+                if !pending_approvals.is_empty() {
+                    mark_latest_assistant_status(conv_id, MessageStatus::AwaitingApproval).await?;
+                }
+                Ok(())
+            })
+            .await?;
+        }
+        for message in std::iter::once(assistant_msg).chain(tool_msg) {
+            all_messages.push(message.clone());
+            response_messages.push(message);
+        }
+
         let completed_step = Step {
             number: step_number,
             provider: step_response.provider.clone(),
@@ -1062,7 +1014,7 @@ async fn run_single_target_with_emit_flag<A: Agent>(
             text: step_response.text.clone(),
             reasoning: step_response.reasoning.clone(),
             tool_calls: step_response.tool_calls.clone(),
-            tool_results: step_tool_results.clone(),
+            tool_results: step_tool_results,
             finish_reason: step_response.finish_reason,
             raw_finish_reason: step_response.raw_finish_reason.clone(),
             usage: step_response.usage.clone(),
@@ -1080,29 +1032,12 @@ async fn run_single_target_with_emit_flag<A: Agent>(
 
         steps.push(completed_step);
 
-        if !step_tool_results.is_empty() {
-            let tool_msg = Message::tool_results(step_tool_results);
-            if let Some(conv_id) = conversation_id {
-                let record = TurnRecord {
-                    status: Some(MessageStatus::Completed),
-                    custom_meta: pending.conversation_meta.as_ref(),
-                    ..TurnRecord::default()
-                };
-                append_conversation_message(conv_id, agent_name, &tool_msg, &record).await?;
-            }
-            all_messages.push(tool_msg.clone());
-            response_messages.push(tool_msg);
-        }
-
         continuation_token = step_response.continuation_token.clone();
         prev_signature = Some(current_sig);
         final_step_response = Some(step_response);
 
         // Pause if any tool calls require human approval...
         if !pending_approvals.is_empty() {
-            if let Some(conv_id) = conversation_id {
-                mark_latest_assistant_status(conv_id, MessageStatus::AwaitingApproval).await?;
-            }
             stopped_by = StoppedBy::Approval;
             let _ = crate::event::dispatch(events::ToolApprovalRequested {
                 invocation_id: invocation_id.to_owned(),
@@ -1263,10 +1198,31 @@ async fn run_single_target_with_emit_flag<A: Agent>(
     })
 }
 
-fn mark_emitted(flag: &Option<Arc<std::sync::atomic::AtomicBool>>) {
-    if let Some(flag) = flag {
-        flag.store(true, std::sync::atomic::Ordering::SeqCst);
+/// Take the next target to retry a failed step on, or return `error` when the step can't fail over.
+async fn next_failover_target(
+    error: Error,
+    failover_targets: &mut std::vec::IntoIter<ResolvedTarget>,
+    invocation_id: &str,
+    agent_name: &str,
+    from_provider: &str,
+) -> Result<ResolvedTarget> {
+    if !is_failoverable(&error) {
+        return Err(error);
     }
+    let Some(target) = failover_targets.next() else {
+        return Err(error);
+    };
+
+    let _ = crate::event::dispatch(events::AgentFailedOver {
+        invocation_id: invocation_id.to_owned(),
+        agent: agent_name.to_owned(),
+        from_provider: from_provider.to_owned(),
+        to_provider: target.provider_name.clone(),
+        error: error.to_string(),
+    })
+    .await;
+
+    Ok(target)
 }
 
 fn resolve_default_max_steps<A: Agent>(tools: &Tools<A>, repair_unknown_tools: bool) -> usize {
@@ -1310,7 +1266,6 @@ async fn execute_step_tools<A: Agent>(
     is_final_step: bool,
     concurrency: Option<usize>,
     repair_unknown_tools: bool,
-    prompt_repair_hook: Option<&super::agent::RepairToolCallFn>,
     invocation_id: &str,
     step_number: usize,
     agent_name: &str,
@@ -1323,25 +1278,8 @@ async fn execute_step_tools<A: Agent>(
     let mut tool_without_execute = false;
     let mut resolved_plan: Vec<(ToolCall, bool)> = Vec::new();
 
-    for call in calls {
-        let mut call = call.clone();
-        let mut found = tools.find(&call.name);
-
-        if found.is_none() {
-            // Try custom tool call repair hooks first...
-            let failed = FailedToolCall {
-                tool_call: call.clone(),
-                kind: FailedToolCallKind::NoSuchTool,
-                error: format!("unknown tool `{}`", call.name),
-                available_tools: active_defs.to_vec(),
-            };
-            if let Some(repaired) = run_repair_hooks(agent, prompt_repair_hook, failed).await? {
-                call = repaired;
-                found = tools.find(&call.name);
-            }
-        }
-
-        let Some(tool) = found else {
+    for call in calls.iter().cloned() {
+        let Some(tool) = tools.find(&call.name) else {
             if is_final_step || repair_unknown_tools {
                 resolved_plan.push((call, false));
                 continue;
@@ -1395,10 +1333,8 @@ async fn execute_step_tools<A: Agent>(
                     agent,
                     tool,
                     call,
-                    active_defs,
                     &available_names,
                     is_final_step,
-                    prompt_repair_hook,
                     invocation_id,
                     step_number,
                     agent_name,
@@ -1425,11 +1361,9 @@ async fn execute_step_tools<A: Agent>(
 async fn execute_one_tool<A: Agent>(
     agent: &A,
     tool: Option<&Tool<A>>,
-    mut call: ToolCall,
-    active_defs: &[ToolDefinition],
+    call: ToolCall,
     available_names: &str,
     is_final_step: bool,
-    prompt_repair_hook: Option<&super::agent::RepairToolCallFn>,
     invocation_id: &str,
     step_number: usize,
     agent_name: &str,
@@ -1513,8 +1447,8 @@ async fn execute_one_tool<A: Agent>(
     };
 
     let ctx = ToolContext::new(invocation_id.to_owned(), call.id.clone(), step_number, prelim_tx);
-    let mut attempt_result = if let (Some(rx), Some(tx)) = (prelim_rx.as_mut(), stream_tx) {
-        let execute = tool.execute(agent, ctx.clone(), call.arguments.clone());
+    let attempt_result = if let (Some(rx), Some(tx)) = (prelim_rx.as_mut(), stream_tx) {
+        let execute = tool.execute(agent, ctx, call.arguments.clone());
         tokio::pin!(execute);
 
         let result = loop {
@@ -1560,24 +1494,8 @@ async fn execute_one_tool<A: Agent>(
 
         result
     } else {
-        tool.execute(agent, ctx.clone(), call.arguments.clone()).await
+        tool.execute(agent, ctx, call.arguments.clone()).await
     };
-
-    // If tool arguments failed to parse, try `repair_tool_call` once before returning error to model...
-    if let Err(ref error) = attempt_result
-        && error.is::<InvalidToolInput>()
-    {
-        let failed = FailedToolCall {
-            tool_call: call.clone(),
-            kind: FailedToolCallKind::InvalidInput,
-            error: error.to_string(),
-            available_tools: active_defs.to_vec(),
-        };
-        if let Ok(Some(repaired)) = run_repair_hooks(agent, prompt_repair_hook, failed).await {
-            call.arguments = repaired.arguments;
-            attempt_result = tool.execute(agent, ctx, call.arguments.clone()).await;
-        }
-    }
 
     let result = match attempt_result {
         Ok(output) => {
@@ -1649,6 +1567,44 @@ async fn execute_one_tool<A: Agent>(
     result
 }
 
+/// Repair an unknown tool name or invalid arguments in place, so the approval check, the message
+/// history, and execution all see the call that will run.
+async fn repair_tool_call<A: Agent>(
+    agent: &A,
+    tools: &Tools<A>,
+    call: &mut ToolCall,
+    active_defs: &[ToolDefinition],
+    prompt_hook: Option<&super::agent::RepairToolCallFn>,
+) -> Result<()> {
+    if tools.find(&call.name).is_none() {
+        let failed = FailedToolCall {
+            tool_call: call.clone(),
+            kind: FailedToolCallKind::NoSuchTool,
+            error: format!("unknown tool `{}`", call.name),
+            available_tools: active_defs.to_vec(),
+        };
+        if let Some(repaired) = run_repair_hooks(agent, prompt_hook, failed).await? {
+            *call = repaired;
+        }
+    }
+
+    if let Some(tool) = tools.find(&call.name)
+        && let Err(error) = tool.validate_input(&call.arguments)
+    {
+        let failed = FailedToolCall {
+            tool_call: call.clone(),
+            kind: FailedToolCallKind::InvalidInput,
+            error: error.to_string(),
+            available_tools: active_defs.to_vec(),
+        };
+        if let Ok(Some(repaired)) = run_repair_hooks(agent, prompt_hook, failed).await {
+            call.arguments = repaired.arguments;
+        }
+    }
+
+    Ok(())
+}
+
 async fn run_repair_hooks<A: Agent>(
     agent: &A,
     prompt_hook: Option<&super::agent::RepairToolCallFn>,
@@ -1660,6 +1616,52 @@ async fn run_repair_hooks<A: Agent>(
         return Ok(Some(repaired));
     }
     agent.repair_tool_call(failed).await
+}
+
+/// Tool calls from the latest assistant message that have no result yet.
+fn unanswered_calls(messages: &[Message]) -> Vec<ToolCall> {
+    let Some(last_assistant_idx) = messages.iter().rposition(|m| m.role == Role::Assistant) else {
+        return Vec::new();
+    };
+    let answered: HashSet<&str> = messages[last_assistant_idx + 1..]
+        .iter()
+        .flat_map(Message::tool_results_iter)
+        .map(|result| result.id.as_str())
+        .collect();
+
+    messages[last_assistant_idx]
+        .tool_calls()
+        .filter(|call| !answered.contains(call.id.as_str()))
+        .cloned()
+        .collect()
+}
+
+/// Deny the calls a paused turn left unanswered, because providers reject a tool call that isn't
+/// followed by its result.
+fn deny_unanswered_calls(messages: &[Message]) -> Option<Message> {
+    let denied: Vec<ToolResult> = unanswered_calls(messages)
+        .into_iter()
+        .map(|call| {
+            denied_result(
+                call,
+                "The user sent a new message instead of responding to this tool call.",
+            )
+        })
+        .collect();
+
+    (!denied.is_empty()).then(|| Message::tool_results(denied))
+}
+
+fn denied_result(call: ToolCall, reason: &str) -> ToolResult {
+    ToolResult {
+        id: call.id,
+        name: call.name,
+        arguments: call.arguments,
+        output: ToolOutput::Text(reason.to_owned()),
+        result_id: call.result_id,
+        failed: true,
+        denied: true,
+    }
 }
 
 #[expect(clippy::too_many_arguments, reason = "internal approval resumption helper")]
@@ -1674,23 +1676,7 @@ async fn resume_from_approvals<A: Agent>(
     on_tool_finish: &[super::agent::OnToolFinishFn],
     active_fake: Option<&ActiveFake>,
 ) -> Result<(Vec<ToolResult>, bool)> {
-    // Collect tool calls from the latest assistant turn that haven't already been answered...
-    let mut answered: HashSet<String> = HashSet::new();
-    let mut pending_calls: Vec<ToolCall> = Vec::new();
-
-    if let Some(last_assistant_idx) = messages.iter().rposition(|m| m.role == Role::Assistant) {
-        for msg in &messages[last_assistant_idx + 1..] {
-            for res in msg.tool_results_iter() {
-                answered.insert(res.id.clone());
-            }
-        }
-        for call in messages[last_assistant_idx].tool_calls() {
-            if !answered.contains(&call.id) {
-                pending_calls.push(call.clone());
-            }
-        }
-    }
-
+    let pending_calls = unanswered_calls(messages);
     if pending_calls.is_empty() {
         return Err(ApprovalMismatch::conflict("there are no tool calls pending approval"));
     }
@@ -1722,19 +1708,8 @@ async fn resume_from_approvals<A: Agent>(
                 if reason.is_some() {
                     any_should_continue = true;
                 }
-                results.push(ToolResult {
-                    id: call.id,
-                    name: call.name,
-                    arguments: call.arguments,
-                    output: ToolOutput::Text(
-                        reason
-                            .clone()
-                            .unwrap_or_else(|| "The user rejected this tool call.".to_owned()),
-                    ),
-                    result_id: call.result_id,
-                    failed: true,
-                    denied: true,
-                });
+                let reason = reason.as_deref().unwrap_or("The user rejected this tool call.");
+                results.push(denied_result(call, reason));
             }
             Decision::Approve | Decision::Edit { .. } => {
                 any_should_continue = true;

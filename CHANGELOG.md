@@ -1,10 +1,30 @@
 # Laravel Rust Changelog
 
-## [Unreleased](https://github.com/laravel/rust-framework/compare/v0.4.0...0.x)
+## [Unreleased](https://github.com/laravel/rust-framework/compare/v0.5.0...0.x)
+
+### Laravel Cloud error monitoring
+
+When you turn on error monitoring for an environment on [Laravel Cloud](https://laravel.com/cloud), Laravel now [sends server errors and panics](docs/errors.md#reporting-errors) to the environment's Issues page with their stack traces, even when `APP_DEBUG=false`. Reports from requests also include the URL, route, and headers, with sensitive headers such as `Authorization` and `Cookie` redacted. Reports from commands include the command line, with options such as `--password` and `--token` redacted. [#1369](https://github.com/laravel/rust-framework/pull/1369), [#1372](https://github.com/laravel/rust-framework/pull/1372)
+
+### Changed
+
+* `Error::frames` now starts at the `?` that converted the error or the line that panicked, instead of the frames that recorded the trace. [#1369](https://github.com/laravel/rust-framework/pull/1369)
+
+## [v0.5.0](https://github.com/laravel/rust-framework/compare/v0.4.0...v0.5.0) - 2026-12-22
+
+### AI SDK
+
+Enable the `ai` feature to [build with AI models](docs/ai.md) from providers such as Laravel Cloud, Anthropic, OpenAI, and Gemini. You can define agents with tools and structured output, stream responses to the browser, generate images and audio, transcribe recordings, create embeddings, and classify content. [#909](https://github.com/laravel/rust-framework/pull/909)
+
+Vector queries such as `similar_to` also accept plain text when the feature is enabled, and Laravel [generates the embedding](docs/ai.md#querying-embeddings) for you.
+
+### Localization
+
+Laravel can now [show your application in other languages](docs/localization.md). Write translations in JSON files such as `lang/es.json`, and retrieve them with `lang::get!` and `lang::choice!`. You can also translate validation messages and Laravel's other text, and send mail and notifications in each recipient's language. Set the default and fallback languages with `APP_LOCALE` and `APP_FALLBACK_LOCALE`. [#309](https://github.com/laravel/rust-framework/pull/309)
 
 ### Unique job dispatch results
 
-Awaiting `queue::dispatch`, `queue::bulk`, or `queue::chain` now returns `Option<JobId>`, `Vec<Option<JobId>>`, and `Option<ChainDispatched>`, yielding `None` when a unique job is skipped because another dispatch already holds its lock.
+Awaiting `queue::dispatch`, `queue::bulk`, or `queue::chain` now returns `Option<JobId>`, `Vec<Option<JobId>>`, and `Option<ChainDispatched>`, yielding `None` when a unique job is skipped because another dispatch already holds its lock. The [upgrade guide](docs/upgrade.md#v0-5-0) shows what to change.
 
 ### IPv6 rate limits
 

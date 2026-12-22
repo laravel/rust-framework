@@ -203,16 +203,21 @@ impl From<String> for LazyOrigin {
     }
 }
 
-/// The matched route as error reports describe it, built once per route when the application starts.
+/// The matched route as logs and error reports describe it, built once per route when the
+/// application starts.
 #[derive(Debug)]
 pub struct RouteDetails {
     /// The HTTP methods, as `route:list` shows them.
     pub methods: Vec<String>,
     /// The domain pattern, or `None` for a route on any host.
     pub domain: Option<String>,
+    /// The URI pattern, such as `/users/{user}`.
+    pub uri: String,
     /// The path of the route's handler, such as `app::http::handlers::users::show`, or a
     /// description of a route without one, such as `view about`.
     pub handler: String,
+    /// Where the route was registered.
+    pub location: &'static Location<'static>,
 }
 
 pub struct RequestState {
@@ -222,9 +227,7 @@ pub struct RequestState {
     origin: LazyOrigin,
     /// The request's URI, cloned cheaply via its reference-counted bytes.
     uri: http::Uri,
-    route: OnceLock<Arc<str>>,
-    route_location: OnceLock<&'static Location<'static>>,
-    route_details: OnceLock<Arc<RouteDetails>>,
+    route: OnceLock<Arc<RouteDetails>>,
     current_route: OnceLock<Arc<dyn Any + Send + Sync>>,
     boundary_snapshot: OnceLock<Arc<http::request::Parts>>,
     boundary_snapshot_clean: AtomicBool,
@@ -275,8 +278,6 @@ impl RequestState {
             origin: origin.into(),
             uri: request.uri().clone(),
             route: OnceLock::new(),
-            route_location: OnceLock::new(),
-            route_details: OnceLock::new(),
             current_route: OnceLock::new(),
             boundary_snapshot: OnceLock::new(),
             boundary_snapshot_clean: AtomicBool::new(false),
@@ -356,34 +357,21 @@ impl RequestState {
         self.uri.query().unwrap_or_default()
     }
 
-    /// The matched route pattern, such as `/users/{user}`, once routing matches a route.
-    pub fn route(&self) -> Option<&str> {
+    /// The request's URL with its query, such as `https://example.com/users?page=2`.
+    pub fn full_url(&self) -> String {
+        let path_and_query = self.uri.path_and_query().map_or("/", |path| path.as_str());
+
+        format!("{}{path_and_query}", self.origin())
+    }
+
+    /// The matched route, once routing matches one.
+    pub fn route(&self) -> Option<&RouteDetails> {
         self.route.get().map(Arc::as_ref)
     }
 
-    /// Record the matched route pattern for this request.
-    pub fn set_route(&self, route: Arc<str>) {
+    /// Record the matched route.
+    pub fn set_route(&self, route: Arc<RouteDetails>) {
         let _ = self.route.set(route);
-    }
-
-    /// Where the matched route was registered, once routing matches a route.
-    pub fn route_location(&self) -> Option<&'static Location<'static>> {
-        self.route_location.get().copied()
-    }
-
-    /// Record where the matched route was registered.
-    pub fn set_route_location(&self, location: &'static Location<'static>) {
-        let _ = self.route_location.set(location);
-    }
-
-    /// The matched route's methods, domain, and handler, once routing matches a route.
-    pub fn route_details(&self) -> Option<&RouteDetails> {
-        self.route_details.get().map(Arc::as_ref)
-    }
-
-    /// Record the matched route's methods, domain, and handler.
-    pub fn set_route_details(&self, details: Arc<RouteDetails>) {
-        let _ = self.route_details.set(details);
     }
 
     /// Record the matched route metadata (erased `CurrentRoute`) so routing doesn't need to

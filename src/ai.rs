@@ -6,7 +6,7 @@
 //! laravel-rust = { version = "0.2", features = ["ai"] }
 //! ```
 //!
-//! Run a one-off prompt with [`prompt`] or [`agent`], or define a reusable [`Agent`] with
+//! Run a one-off prompt with [`prompt`] or [`agent()`], or define a reusable [`Agent`] with
 //! `#[agent]` and `#[tool]`:
 //!
 //! ```no_run
@@ -67,9 +67,9 @@ pub use laravel_ai::ai::{
     EmbeddingResponse, EmbeddingsFake, EmbeddingsResponse, Event, FailedToolCall, FailedToolCallKind, FinishReason,
     ForUser, GeneratedImage, ImageQuality, ImageResponse, ImageSize, ImageUsage, ImagesFake, InsufficientCredits,
     IntoChoiceOptions, IntoClassificationReply, IntoMiddlewareList, IntoProvider, IntoScoreLevels, IntoStops, IntoTool,
-    InvalidOutput, Keep, Message, MessageStatus, Middleware, Model, Next, NoSuchTool, Overloaded, Participant,
-    PendingApproval, PendingAudio, PendingByDecision, PendingClassification, PendingDecision, PendingEmbedding,
-    PendingEmbeddings, PendingEnumDecision, PendingImage, PendingMediaStore, PendingPrompt,
+    InvalidOutput, Keep, Message, MessageStatus, Middleware, Modality, Model, Next, NoSuchTool, Overloaded,
+    Participant, PendingApproval, PendingAudio, PendingByDecision, PendingClassification, PendingDecision,
+    PendingEmbedding, PendingEmbeddings, PendingEnumDecision, PendingImage, PendingMediaStore, PendingPrompt,
     PendingSingleClassification, PendingSliceDecision, PendingStep, PendingTranscription, PendingTypedClassification,
     ProviderDefinition, ProviderError, ProviderOptions, ProviderTarget, ProviderTool, Prune, Question, RateLimited,
     ReasoningEffort, RecordedAudio, RecordedClassification, RecordedEmbedding, RecordedImage, RecordedPrompt,

@@ -418,6 +418,8 @@ fn open_sqlite(options: &SqliteOptions) -> Result<Connection, DatabaseError> {
         } else {
             Connection::open_in_memory_with_flags(flags)
         }
+    } else if let Some(vfs) = &options.vfs {
+        Connection::open_with_flags_and_vfs(&options.filename, flags, vfs.as_str())
     } else {
         Connection::open_with_flags(&options.filename, flags)
     }

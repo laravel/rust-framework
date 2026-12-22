@@ -3,12 +3,12 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, SyncSender};
-use std::sync::{Arc, OnceLock};
+use std::sync::mpsc::{self, Receiver, SyncSender};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::time::Duration;
 
 use jiff::Timestamp;
 use serde_json::{Map, Value, json};
-use tokio::sync::watch;
 
 use crate::config::Config;
 use crate::config::cloud::ErrorMonitoring;
@@ -18,6 +18,9 @@ use crate::foundation::cloud::Socket;
 
 /// How many events can wait for the socket before new ones are dropped.
 const QUEUE: usize = 1024;
+
+/// How long a dropped reporter waits for its queued events to reach the socket.
+const FLUSH: Duration = Duration::from_secs(2);
 
 /// What a context runs. Empty for a request, and for work that a command runs in a context of its own,
 /// such as a job.
@@ -54,15 +57,28 @@ impl Execution {
 }
 
 /// Sends reported errors to Laravel Cloud's socket as `error` events. A background thread writes
-/// them, so a slow socket never holds up the work that reported the error.
+/// them, so a slow socket never holds up the work that reported the error. Dropping the reporter
+/// flushes them, so a command's last error isn't lost when the process exits.
 #[derive(Debug)]
 pub struct CloudReporter {
+    // Fields drop in order, so the queue closes before `_writer` waits for the thread to empty it...
     lines: SyncSender<String>,
+    _writer: Writer,
     /// Whether the background thread's last write reached the socket.
     reachable: Arc<AtomicBool>,
-    unwritten: Arc<watch::Sender<usize>>,
     settings: ErrorMonitoring,
     base_path: PathBuf,
+}
+
+/// The background thread, which drops the channel's sender when it ends.
+#[derive(Debug)]
+struct Writer(Mutex<Receiver<()>>);
+
+impl Drop for Writer {
+    fn drop(&mut self) {
+        let ended = self.0.get_mut().unwrap_or_else(PoisonError::into_inner);
+        let _ = ended.recv_timeout(FLUSH);
+    }
 }
 
 impl CloudReporter {
@@ -79,50 +95,33 @@ impl CloudReporter {
         let (lines, queued) = mpsc::sync_channel::<String>(QUEUE);
         let reachable = Arc::new(AtomicBool::new(true));
         let written = Arc::clone(&reachable);
-        let unwritten = Arc::new(watch::Sender::new(0));
-        let remaining = Arc::clone(&unwritten);
-        // The thread ends once the reporter is dropped and the queue is empty.
+        let (running, ended) = mpsc::channel();
         std::thread::Builder::new()
             .name("laravel-cloud-errors".to_owned())
             .spawn(move || {
+                let _running: mpsc::Sender<()> = running;
                 for line in queued {
                     written.store(socket.send(line.as_bytes()).is_ok(), Ordering::Relaxed);
-                    remaining.send_modify(|count| *count -= 1);
                 }
             })
             .expect("failed to start the thread that sends errors to Laravel Cloud");
 
         Some(Self {
             lines,
+            _writer: Writer(Mutex::new(ended)),
             reachable,
-            unwritten,
             settings,
             base_path,
         })
     }
 
-    pub const fn stops(&self) -> bool {
-        self.settings.stop
-    }
-
-    /// Queues the error for Laravel Cloud, and returns whether Laravel Cloud should receive it: the
-    /// queue had room and the last write reached the socket.
+    /// Queues the error for Laravel Cloud, and returns whether to stop reporting it: the settings
+    /// say so, the queue had room, and the last write reached the socket.
     pub fn report(&self, error: &Error) -> bool {
         let mut line = self.event(error).to_string();
         line.push('\n');
 
-        // Counted before it's queued, since the thread may write it at once...
-        self.unwritten.send_modify(|count| *count += 1);
-        if self.lines.try_send(line).is_err() {
-            self.unwritten.send_modify(|count| *count -= 1);
-            return false;
-        }
-
-        self.reachable.load(Ordering::Relaxed)
-    }
-
-    pub async fn flushed(&self) {
-        let _ = self.unwritten.subscribe().wait_for(|count| *count == 0).await;
+        self.lines.try_send(line).is_ok() && self.reachable.load(Ordering::Relaxed) && self.settings.stop
     }
 
     fn event(&self, error: &Error) -> Value {
@@ -169,29 +168,21 @@ impl CloudReporter {
     }
 
     fn request_context(&self, request: &RequestState) -> Value {
-        let query = request.query();
-        let url = if query.is_empty() {
-            format!("{}{}", request.origin(), request.path())
-        } else {
-            format!("{}{}?{query}", request.origin(), request.path())
-        };
-
         let mut context = json!({
             "method": request.method().as_str(),
-            "url": url,
+            "url": request.full_url(),
             "ip": request.client_ip().map(|ip| ip.to_string()),
         });
         if let Some(parts) = request.boundary_snapshot() {
             context["headers"] = Value::Object(self.headers(&parts.headers));
         }
-        if let Some(path) = request.route() {
-            // Routes have no names, so the handler identifies the route...
-            context["route"] = json!({ "path": path });
-            if let Some(details) = request.route_details() {
-                context["route"]["methods"] = details.methods.clone().into();
-                context["route"]["domain"] = details.domain.clone().into();
-                context["route"]["action"] = details.handler.clone().into();
-            }
+        if let Some(route) = request.route() {
+            context["route"] = json!({
+                "path": route.uri,
+                "methods": route.methods,
+                "domain": route.domain,
+                "action": route.handler,
+            });
         }
 
         context

@@ -47,11 +47,6 @@ pub struct ErrorMonitoring {
     /// application's reporters run first either way; stopping means the error isn't also logged.
     /// Defaults to `true`.
     pub stop: bool,
-    /// Whether a request's report includes the request's payload. Defaults to `false`.
-    pub capture_request_payload: bool,
-    /// The request payload fields that reports redact. Defaults to `_token`, `password`,
-    /// `password_confirmation`, and `current_password`.
-    pub redact_request_payload_fields: Vec<String>,
     /// The request headers that reports redact. Defaults to `Authorization`, `Cookie`,
     /// `Proxy-Authorization`, `X-CSRF-TOKEN`, and `X-XSRF-TOKEN`.
     pub redact_headers: Vec<String>,
@@ -62,25 +57,18 @@ pub struct ErrorMonitoring {
 
 impl Default for ErrorMonitoring {
     fn default() -> Self {
-        let strings = |values: &[&str]| values.iter().map(|&value| value.to_owned()).collect();
-
         Self {
             stop: true,
-            capture_request_payload: false,
-            redact_request_payload_fields: strings(&[
-                "_token",
-                "password",
-                "password_confirmation",
-                "current_password",
-            ]),
-            redact_headers: strings(&[
+            redact_headers: [
                 "Authorization",
                 "Cookie",
                 "Proxy-Authorization",
                 "X-CSRF-TOKEN",
                 "X-XSRF-TOKEN",
-            ]),
-            redact_command_input_fields: strings(&["token", "password", "key", "secret"]),
+            ]
+            .map(str::to_owned)
+            .to_vec(),
+            redact_command_input_fields: ["token", "password", "key", "secret"].map(str::to_owned).to_vec(),
         }
     }
 }
@@ -112,36 +100,15 @@ mod tests {
 
         let env = Env::from_iter([(
             "LARAVEL_CLOUD_ERROR_MONITORING",
-            r#"{"stop":false,"capture_request_payload":true,"redact_request_payload_fields":["password"],"redact_headers":["authorization","cookie"],"redact_command_input_fields":[]}"#,
+            r#"{"stop":false,"capture_request_payload":true}"#,
         )]);
         assert_eq!(
             Cloud::from_env(&env).error_monitoring,
             Some(ErrorMonitoring {
                 stop: false,
-                capture_request_payload: true,
-                redact_request_payload_fields: vec!["password".to_owned()],
-                redact_headers: vec!["authorization".to_owned(), "cookie".to_owned()],
-                redact_command_input_fields: Vec::new(),
+                ..ErrorMonitoring::default()
             })
         );
         env.validate().unwrap();
-    }
-
-    #[test]
-    fn error_monitoring_settings_laravel_cloud_leaves_out_take_their_defaults() {
-        let env = Env::from_iter([("LARAVEL_CLOUD_ERROR_MONITORING", r#"{"redact_headers":[]}"#)]);
-        let settings = Cloud::from_env(&env).error_monitoring.unwrap();
-
-        assert!(settings.stop);
-        assert!(!settings.capture_request_payload);
-        assert_eq!(settings.redact_headers, Vec::<String>::new());
-        assert_eq!(
-            settings.redact_request_payload_fields,
-            ["_token", "password", "password_confirmation", "current_password"]
-        );
-        assert_eq!(
-            settings.redact_command_input_fields,
-            ["token", "password", "key", "secret"]
-        );
     }
 }
