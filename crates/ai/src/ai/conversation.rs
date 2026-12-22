@@ -176,6 +176,14 @@ pub(crate) struct ConversationTarget {
     pub(crate) conversation_id: Option<ConversationId>,
 }
 
+/// A conversation's ID and recent history, loaded at the start of a turn.
+pub(crate) struct LoadedConversation {
+    pub(crate) id: ConversationId,
+    pub(crate) messages: Vec<Message>,
+    /// Whether the latest assistant message paused for tool approval.
+    pub(crate) awaiting_approval: bool,
+}
+
 /// Default number of prior messages loaded when resuming a stored conversation.
 pub(crate) const DEFAULT_MAX_CONVERSATION_MESSAGES: usize = 100;
 
@@ -269,10 +277,7 @@ impl<A: Agent> ForUser<A> {
 }
 
 #[cfg(feature = "database")]
-pub(crate) async fn load_conversation(
-    target: &ConversationTarget,
-    max_messages: usize,
-) -> Result<(ConversationId, Vec<Message>)> {
+pub(crate) async fn load_conversation(target: &ConversationTarget, max_messages: usize) -> Result<LoadedConversation> {
     if let Some(id) = &target.conversation_id {
         let rows = crate::db::table("agent_conversations")
             .select(["id", "participant_type", "participant_id"])
@@ -289,7 +294,7 @@ pub(crate) async fn load_conversation(
         }
 
         let mut stored = crate::db::table("agent_conversation_messages")
-            .select(["payload"])
+            .select(["payload", "status"])
             .filter(crate::db::col("conversation_id").eq(id.as_str()))
             .order_by(crate::db::col("id").desc())
             .limit(max_messages.max(1) as u64)
@@ -298,9 +303,13 @@ pub(crate) async fn load_conversation(
         stored.reverse();
 
         let mut messages = Vec::with_capacity(stored.len());
+        let mut awaiting_approval = false;
         for row in stored {
             let msg: Message = serde_json::from_str(&row.payload)
                 .map_err(|error| Error::msg(format!("stored conversation message isn't valid JSON: {error}")))?;
+            if msg.role == super::message::Role::Assistant {
+                awaiting_approval = row.status == MessageStatus::AwaitingApproval.as_str();
+            }
             messages.push(msg);
         }
 
@@ -314,9 +323,17 @@ pub(crate) async fn load_conversation(
             messages.drain(..first_non_tool);
         }
 
-        Ok((id.clone(), messages))
+        Ok(LoadedConversation {
+            id: id.clone(),
+            messages,
+            awaiting_approval,
+        })
     } else {
-        Ok((ConversationId::generate(), Vec::new()))
+        Ok(LoadedConversation {
+            id: ConversationId::generate(),
+            messages: Vec::new(),
+            awaiting_approval: false,
+        })
     }
 }
 
@@ -563,13 +580,14 @@ struct ConversationRow {
 #[derive(Debug, crate::db::FromRow)]
 struct StoredMessageRow {
     payload: String,
+    status: String,
 }
 
 #[cfg(not(feature = "database"))]
 pub(crate) async fn load_conversation(
     _target: &ConversationTarget,
     _max_messages: usize,
-) -> Result<(ConversationId, Vec<Message>)> {
+) -> Result<LoadedConversation> {
     Err(Error::msg(
         "stored conversations require a database feature (such as `database-sqlite` or `database-postgres`)",
     ))

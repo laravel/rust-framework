@@ -648,6 +648,112 @@ async fn tool_approvals_pause_edit_reject_and_mismatch() {
     .await;
 }
 
+#[tokio::test]
+async fn a_new_message_denies_the_tool_calls_waiting_for_approval() {
+    use laravel::config::database::ConnectionConfig;
+
+    let app = Application::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_config(|config, _| {
+            let mut ai_cfg = Ai::default();
+            ai_cfg.add_provider(
+                "anthropic",
+                Anthropic {
+                    api_key: Some("sk-ant-test".into()),
+                    base_url: "https://api.anthropic.test/v1".into(),
+                    ..Default::default()
+                },
+            );
+            config.set(ai_cfg);
+            config.database.default = "primary".into();
+            let mut conn = ConnectionConfig::new("sqlite::memory:");
+            conn.max_connections = 1;
+            config.database.connections.insert("primary".into(), conn);
+        })
+        .create();
+
+    app.scope(async || {
+        mod ai_tables_migration {
+            laravel::ai::tables!();
+        }
+
+        laravel::db::transaction(async |tx| ai_tables_migration::migrate(tx).await)
+            .await
+            .unwrap();
+
+        let refund = json!({ "order_id": 42, "amount_cents": 12_000 });
+        let tool_use = json!({ "type": "tool_use", "id": "toolu_1", "name": "issue_refund", "input": refund });
+        let reply = |content: Value, stop_reason: &str| {
+            client::response().json(json!({
+                "id": "msg_1",
+                "model": "claude-sonnet-4-5",
+                "content": [content],
+                "stop_reason": stop_reason,
+                "usage": { "input_tokens": 10, "output_tokens": 5 }
+            }))
+        };
+        let http_fake = client::fake()
+            .with(
+                "https://api.anthropic.test/v1/messages",
+                client::sequence()
+                    .push(reply(tool_use.clone(), "tool_use"))
+                    .push(reply(json!({ "type": "text", "text": "It shipped." }), "end_turn")),
+            )
+            .prevent_stray_requests();
+
+        let refunded = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let billing = || {
+            RefundAgent {
+                threshold_cents: 5_000,
+                refunded: Arc::clone(&refunded),
+            }
+            .for_user(("users", 1))
+        };
+
+        let paused = billing()
+            .prompt("Refund $120 on order #42")
+            .provider("anthropic")
+            .await
+            .unwrap();
+        assert!(paused.is_awaiting_approval());
+        let conversation = paused.conversation_id.unwrap();
+
+        billing()
+            .resume(&conversation)
+            .prompt("Wait. Did it ship?")
+            .provider("anthropic")
+            .await
+            .unwrap();
+
+        let body: Value = serde_json::from_slice(http_fake.sent()[1].body()).unwrap();
+        assert_eq!(
+            body["messages"],
+            json!([
+                { "role": "user", "content": [{ "type": "text", "text": "Refund $120 on order #42" }] },
+                { "role": "assistant", "content": [tool_use] },
+                { "role": "user", "content": [{
+                    "type": "tool_result",
+                    "tool_use_id": "toolu_1",
+                    "content": "The user sent a new message instead of responding to this tool call.",
+                    "is_error": true
+                }] },
+                { "role": "user", "content": [{ "type": "text", "text": "Wait. Did it ship?" }] }
+            ])
+        );
+
+        // Approving the denied call afterwards fails without issuing the refund...
+        let error = billing()
+            .resume(&conversation)
+            .approvals(Decisions::approve("toolu_1"))
+            .provider("anthropic")
+            .await
+            .unwrap_err();
+        assert_eq!(error.status(), StatusCode::CONFLICT);
+        assert!(refunded.lock().unwrap().is_empty());
+    })
+    .await;
+}
+
 // ---------------------------------------------------------------------------
 // 5. Steering
 // ---------------------------------------------------------------------------

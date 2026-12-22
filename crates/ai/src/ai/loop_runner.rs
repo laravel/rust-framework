@@ -165,6 +165,9 @@ async fn execute_loop<A: Agent>(
     let mut conversation_id: Option<ConversationId> = None;
     let mut conversation_is_new = false;
     let mut initial_messages = Vec::new();
+    let mut denied_calls: Option<Message> = None;
+    let has_new_prompt = pending.prompt_text.is_some() || !pending.attachments.is_empty();
+    let replaces_paused_turn = has_new_prompt && pending.approval_decisions.is_none();
 
     if let Some(target) = &pending.conversation {
         conversation_is_new = target.conversation_id.is_none();
@@ -172,20 +175,30 @@ async fn execute_loop<A: Agent>(
             .max_conversation_messages
             .or(agent_options.max_conversation_messages)
             .unwrap_or(DEFAULT_MAX_CONVERSATION_MESSAGES);
-        let (id, stored) = load_conversation(target, max_messages).await?;
-        conversation_id = Some(id);
-        initial_messages.extend(stored);
+        let stored = load_conversation(target, max_messages).await?;
+        conversation_id = Some(stored.id);
+        initial_messages.extend(stored.messages);
+
+        if replaces_paused_turn && stored.awaiting_approval {
+            denied_calls = deny_unanswered_calls(&initial_messages);
+            initial_messages.extend(denied_calls.clone());
+        }
     }
 
     let agent_messages = pending.agent.messages().await?;
     initial_messages.extend(agent_messages);
-    initial_messages.extend(std::mem::take(&mut pending.ad_hoc_messages));
+
+    let mut ad_hoc_messages = std::mem::take(&mut pending.ad_hoc_messages);
+    if replaces_paused_turn {
+        ad_hoc_messages.extend(deny_unanswered_calls(&ad_hoc_messages));
+    }
+    initial_messages.extend(ad_hoc_messages);
 
     let prompt_text_snapshot = pending.prompt_text.clone().unwrap_or_default();
     let attachments_snapshot = pending.attachments.clone();
 
     let mut user_prompt_index: Option<usize> = None;
-    if pending.prompt_text.is_some() || !pending.attachments.is_empty() {
+    if has_new_prompt {
         let text = pending.prompt_text.take().unwrap_or_default();
         let attachments = std::mem::take(&mut pending.attachments);
         user_prompt_index = Some(initial_messages.len());
@@ -216,6 +229,16 @@ async fn execute_loop<A: Agent>(
             pending.conversation_meta.as_ref(),
         )
         .await?;
+
+        if let Some(denied) = &denied_calls {
+            let record = TurnRecord {
+                status: Some(MessageStatus::Completed),
+                custom_meta: pending.conversation_meta.as_ref(),
+                ..TurnRecord::default()
+            };
+            append_conversation_message(conv_id, &agent_name, denied, &record).await?;
+            mark_latest_assistant_status(conv_id, MessageStatus::Completed).await?;
+        }
 
         if let Some(index) = user_prompt_index
             && let Some(user_msg) = initial_messages.get(index)
@@ -1662,6 +1685,52 @@ async fn run_repair_hooks<A: Agent>(
     agent.repair_tool_call(failed).await
 }
 
+/// Tool calls from the latest assistant message that have no result yet.
+fn unanswered_calls(messages: &[Message]) -> Vec<ToolCall> {
+    let Some(last_assistant_idx) = messages.iter().rposition(|m| m.role == Role::Assistant) else {
+        return Vec::new();
+    };
+    let answered: HashSet<&str> = messages[last_assistant_idx + 1..]
+        .iter()
+        .flat_map(Message::tool_results_iter)
+        .map(|result| result.id.as_str())
+        .collect();
+
+    messages[last_assistant_idx]
+        .tool_calls()
+        .filter(|call| !answered.contains(call.id.as_str()))
+        .cloned()
+        .collect()
+}
+
+/// Deny the calls a paused turn left unanswered, because providers reject a tool call that isn't
+/// followed by its result.
+fn deny_unanswered_calls(messages: &[Message]) -> Option<Message> {
+    let denied: Vec<ToolResult> = unanswered_calls(messages)
+        .into_iter()
+        .map(|call| {
+            denied_result(
+                call,
+                "The user sent a new message instead of responding to this tool call.",
+            )
+        })
+        .collect();
+
+    (!denied.is_empty()).then(|| Message::tool_results(denied))
+}
+
+fn denied_result(call: ToolCall, reason: &str) -> ToolResult {
+    ToolResult {
+        id: call.id,
+        name: call.name,
+        arguments: call.arguments,
+        output: ToolOutput::Text(reason.to_owned()),
+        result_id: call.result_id,
+        failed: true,
+        denied: true,
+    }
+}
+
 #[expect(clippy::too_many_arguments, reason = "internal approval resumption helper")]
 async fn resume_from_approvals<A: Agent>(
     agent: &A,
@@ -1674,23 +1743,7 @@ async fn resume_from_approvals<A: Agent>(
     on_tool_finish: &[super::agent::OnToolFinishFn],
     active_fake: Option<&ActiveFake>,
 ) -> Result<(Vec<ToolResult>, bool)> {
-    // Collect tool calls from the latest assistant turn that haven't already been answered...
-    let mut answered: HashSet<String> = HashSet::new();
-    let mut pending_calls: Vec<ToolCall> = Vec::new();
-
-    if let Some(last_assistant_idx) = messages.iter().rposition(|m| m.role == Role::Assistant) {
-        for msg in &messages[last_assistant_idx + 1..] {
-            for res in msg.tool_results_iter() {
-                answered.insert(res.id.clone());
-            }
-        }
-        for call in messages[last_assistant_idx].tool_calls() {
-            if !answered.contains(&call.id) {
-                pending_calls.push(call.clone());
-            }
-        }
-    }
-
+    let pending_calls = unanswered_calls(messages);
     if pending_calls.is_empty() {
         return Err(ApprovalMismatch::conflict("there are no tool calls pending approval"));
     }
@@ -1722,19 +1775,8 @@ async fn resume_from_approvals<A: Agent>(
                 if reason.is_some() {
                     any_should_continue = true;
                 }
-                results.push(ToolResult {
-                    id: call.id,
-                    name: call.name,
-                    arguments: call.arguments,
-                    output: ToolOutput::Text(
-                        reason
-                            .clone()
-                            .unwrap_or_else(|| "The user rejected this tool call.".to_owned()),
-                    ),
-                    result_id: call.result_id,
-                    failed: true,
-                    denied: true,
-                });
+                let reason = reason.as_deref().unwrap_or("The user rejected this tool call.");
+                results.push(denied_result(call, reason));
             }
             Decision::Approve | Decision::Edit { .. } => {
                 any_should_continue = true;
