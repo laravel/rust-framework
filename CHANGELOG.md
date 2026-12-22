@@ -2,6 +2,14 @@
 
 ## [Unreleased](https://github.com/laravel/rust-framework/compare/v0.5.0...0.x)
 
+### Laravel Cloud error monitoring
+
+When you turn on error monitoring for an environment on [Laravel Cloud](https://laravel.com/cloud), Laravel now [sends server errors and panics](docs/errors.md#reporting-errors) to the environment's Issues page with their stack traces, even when `APP_DEBUG=false`. Reports from requests also include the URL, route, and headers, with sensitive headers such as `Authorization` and `Cookie` redacted. [#1369](https://github.com/laravel/rust-framework/pull/1369)
+
+### Changed
+
+* `Error::frames` now starts at the `?` that converted the error or the line that panicked, instead of the frames that recorded the trace. [#1369](https://github.com/laravel/rust-framework/pull/1369)
+
 ## [v0.5.0](https://github.com/laravel/rust-framework/compare/v0.4.0...v0.5.0) - 2026-12-22
 
 ### AI SDK
