@@ -177,7 +177,7 @@ Each column decodes into the same Rust type across every supported database, whe
 | `binary` | `Vec<u8>` |
 | `uuid`, `foreign_uuid` | `laravel::str::Uuid` |
 | `ulid`, `foreign_ulid` | `laravel::str::Ulid` |
-| `ip_address` | `std::net::IpAddr` |
+| `ip_address`, and `raw_column(name, "inet")` on PostgreSQL | `std::net::IpAddr` |
 | `vector` | `laravel::db::Vector` |
 
 When a column is marked `.nullable()`, wrap its corresponding Rust field type in `Option<T>`.

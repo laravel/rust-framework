@@ -1,3 +1,4 @@
+use std::net::{IpAddr, Ipv4Addr};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -1505,6 +1506,71 @@ async fn postgres_reads_times_with_a_time_zone_in_utc() -> laravel::Result<()> {
             ["04:00:00".parse()?]
         ]
     );
+
+    connection.close().await;
+    Ok(())
+}
+
+#[cfg(feature = "database-postgres")]
+#[tokio::test]
+#[ignore = "requires LARAVEL_TEST_POSTGRES_URL pointing to a disposable database"]
+async fn postgres_inet_columns_hold_ip_addresses() -> laravel::Result<()> {
+    #[derive(Debug, PartialEq, db::FromRow)]
+    struct Login {
+        id: i64,
+    }
+
+    let mut config = ConnectionConfig::new(std::env::var("LARAVEL_TEST_POSTGRES_URL")?);
+    config.max_connections = 1;
+    let connection = DatabaseManager::new(&Database::default(), "/tmp").connect(config)?;
+    connection
+        .schema()
+        .create("inet_logins", |table| {
+            table.temporary();
+            table.id();
+            table.raw_column("ip", "inet").nullable();
+        })
+        .await?;
+    let logins = || connection.table("inet_logins");
+    let v4: IpAddr = "203.0.113.7".parse()?;
+    let v6: IpAddr = "2001:db8::7".parse()?;
+    for ip in [Some(v6), None, Some(v4)] {
+        logins().insert(db::values! { ip: ip }).await?;
+    }
+
+    assert_eq!(
+        logins().order_by("id").pluck::<Option<IpAddr>>("ip").await?,
+        [Some(v6), None, Some(v4)]
+    );
+    assert_eq!(logins().filter(col("ip").eq(v6)).value::<i64>("id").await?, Some(1));
+    assert_eq!(
+        logins().filter(col("id").eq(3)).value::<Ipv4Addr>("ip").await?,
+        Some("203.0.113.7".parse()?)
+    );
+    let error = logins()
+        .filter(col("id").eq(1))
+        .value::<Ipv4Addr>("ip")
+        .await
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("`2001:db8::7` isn't an IPv4 address"),
+        "{error}"
+    );
+
+    // PostgreSQL orders `203.0.113.7/24` before `203.0.113.7`, so paging has to keep the netmask...
+    logins().filter(col("ip").is_null()).delete().await?;
+    connection
+        .query("INSERT INTO inet_logins (ip) VALUES ('203.0.113.7/24')")
+        .insert()
+        .await?;
+    let pages: Vec<Vec<Login>> = logins().chunk_by_id(1, "ip").take(4).try_collect().await?;
+    assert_eq!(pages, [[Login { id: 4 }], [Login { id: 3 }], [Login { id: 1 }]]);
+    let error = logins()
+        .filter(col("id").eq(4))
+        .value::<IpAddr>("ip")
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("`203.0.113.7/24` has a netmask"), "{error}");
 
     connection.close().await;
     Ok(())

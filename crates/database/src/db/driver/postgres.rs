@@ -2,6 +2,7 @@
 
 use std::error::Error as StdError;
 use std::fmt;
+use std::net::IpAddr;
 use std::pin::pin;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -1035,6 +1036,19 @@ impl PgRow {
         Ok(self.decode_string(index)?.parse()?)
     }
 
+    pub(crate) fn decode_ip(&self, index: usize) -> crate::Result<IpAddr> {
+        if *self.column_type(index) != Type::INET {
+            return Ok(self.decode_string(index)?.parse()?);
+        }
+        let (address, prefix) = decode_pg_inet(self.bytes(index)?)?;
+        if prefix != if address.is_ipv4() { 32 } else { 128 } {
+            return Err(crate::error::fail(format!(
+                "the PostgreSQL inet value `{address}/{prefix}` has a netmask, which an IP address can't hold"
+            )));
+        }
+        Ok(address)
+    }
+
     pub(crate) fn decode_decimal(&self, index: usize) -> crate::Result<Decimal> {
         let ty = self.column_type(index);
         let bytes = self.bytes(index)?;
@@ -1132,6 +1146,10 @@ impl PgRow {
                 format!("{time}{offset}").into()
             }
             Type::UUID => self.decode_uuid(index)?.into(),
+            Type::INET => {
+                let (address, prefix) = decode_pg_inet(self.bytes(index)?)?;
+                format!("{address}/{prefix}").into()
+            }
             _ => self.decode_string(index)?.into(),
         })
     }
@@ -1177,6 +1195,22 @@ fn decode_uuid(bytes: &[u8]) -> crate::Result<Uuid> {
         .try_into()
         .map_err(|_| crate::error::fail("invalid PostgreSQL uuid length"))?;
     Ok(Uuid::from_bytes(arr))
+}
+
+/// Decodes PostgreSQL's binary `INET` (`[family: u8, prefix: u8, is_cidr: u8, length: u8, address]`) into
+/// the address and the length of its network prefix.
+fn decode_pg_inet(bytes: &[u8]) -> crate::Result<(IpAddr, u8)> {
+    let invalid = || crate::error::fail("invalid PostgreSQL inet value");
+    let [_family, prefix, _is_cidr, _length, address @ ..] = bytes else {
+        return Err(invalid());
+    };
+    let address = match address.len() {
+        4 => IpAddr::from(<[u8; 4]>::try_from(address)?),
+        16 => IpAddr::from(<[u8; 16]>::try_from(address)?),
+        _ => return Err(invalid()),
+    };
+
+    Ok((address, *prefix))
 }
 
 /// Decodes PostgreSQL's binary `NUMERIC` wire format (`[ndigits: u16, weight: i16, sign: u16, dscale: i16,
