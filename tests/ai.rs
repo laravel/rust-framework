@@ -6704,3 +6704,65 @@ async fn conversation_helper_starts_or_resumes_in_one_call() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn openai_compatible_sends_empty_content_with_tool_calls_when_enabled() {
+    #[ai::tool]
+    async fn get_price(symbol: String) -> String {
+        format!("{symbol}: $125")
+    }
+
+    test_app()
+        .scope(async || {
+            for (send_empty_content, expected) in [(true, Some(json!(""))), (false, None)] {
+                let http = client::fake()
+                    .with(
+                        "https://compat.test/v1/chat/completions",
+                        client::sequence()
+                            .push(client::response().json(json!({
+                                "choices": [{
+                                    "finish_reason": "tool_calls",
+                                    "message": {
+                                        "role": "assistant",
+                                        "content": null,
+                                        "tool_calls": [{
+                                            "id": "call_1",
+                                            "type": "function",
+                                            "function": { "name": "get_price", "arguments": "{\"symbol\":\"ACME\"}" }
+                                        }]
+                                    }
+                                }]
+                            })))
+                            .push(client::response().json(json!({
+                                "choices": [{
+                                    "finish_reason": "stop",
+                                    "message": { "role": "assistant", "content": "$125" }
+                                }]
+                            }))),
+                    )
+                    .prevent_stray_requests();
+
+                let response = ai::agent("Use get_price.")
+                    .tools(ai::tools![get_price])
+                    .prompt("What is the ACME price?")
+                    .provider(
+                        OpenAiCompatible::new("https://compat.test/v1")
+                            .default_model("m")
+                            .send_empty_content(send_empty_content),
+                    )
+                    .await
+                    .unwrap();
+
+                assert_eq!(response.output, "$125");
+                http.assert_sent(|request| {
+                    let body: Value = serde_json::from_slice(request.body()).unwrap();
+                    body["messages"].as_array().unwrap().iter().any(|message| {
+                        message["role"] == "assistant"
+                            && message["tool_calls"][0]["id"] == "call_1"
+                            && message.get("content") == expected.as_ref()
+                    })
+                });
+            }
+        })
+        .await;
+}

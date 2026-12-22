@@ -332,6 +332,8 @@ use laravel::config::ai::{Ai, OpenAiCompatible, ProviderConfig};
 })
 ```
 
+When a model calls a tool without writing any text, Laravel omits `content` from the assistant message it sends back. Some endpoints, such as Cloudflare Workers AI with certain models, reject a message without it. For those endpoints, call `send_empty_content(true)` on `OpenAiCompatible` to send an empty string instead.
+
 A failover provider tries each target in order whenever a provider returns a transient failure, such as a rate limit (`429`), an overloaded error (`529`), a server error (`5xx`), or a connection failure. Failover never retries client validation errors (`400`) and never switches providers after a stream has already sent tokens to the caller.
 
 Instead of hard-coding a model ID on an agent that runs across failover providers, pass a model tier such as `Model::Cheapest`, `Model::Balanced`, or `Model::Smartest`:

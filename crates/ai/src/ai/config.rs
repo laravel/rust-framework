@@ -1685,6 +1685,8 @@ pub struct OpenAiCompatible {
     pub audio_model: Option<String>,
     /// Optional default transcription (STT) model ID.
     pub transcription_model: Option<String>,
+    /// Whether assistant messages without text are sent with `"content": ""` instead of no `content`.
+    pub send_empty_content: bool,
     /// Extra HTTP headers sent on every request.
     pub headers: BTreeMap<String, String>,
 }
@@ -1704,6 +1706,7 @@ impl OpenAiCompatible {
             image_model: None,
             audio_model: None,
             transcription_model: None,
+            send_empty_content: false,
             headers: BTreeMap::new(),
         }
     }
@@ -1804,6 +1807,16 @@ impl OpenAiCompatible {
         self.transcription_model = Some(model.into());
         self
     }
+
+    /// Send `"content": ""` on assistant messages without text, such as a tool call.
+    ///
+    /// Laravel omits `content` from these messages by default. Turn this on for endpoints that
+    /// require it, such as some Cloudflare Workers AI models.
+    #[must_use]
+    pub fn send_empty_content(mut self, send: bool) -> Self {
+        self.send_empty_content = send;
+        self
+    }
 }
 
 impl fmt::Debug for OpenAiCompatible {
@@ -1820,6 +1833,7 @@ impl fmt::Debug for OpenAiCompatible {
             .field("image_model", &self.image_model)
             .field("audio_model", &self.audio_model)
             .field("transcription_model", &self.transcription_model)
+            .field("send_empty_content", &self.send_empty_content)
             .field("headers", &self.headers.keys().collect::<Vec<_>>())
             .finish()
     }

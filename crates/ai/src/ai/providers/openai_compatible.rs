@@ -100,7 +100,7 @@ impl OpenAiCompatibleProvider {
         {
             messages.push(json!({ "role": "system", "content": instructions }));
         }
-        messages.extend(encode_messages(&request.messages));
+        messages.extend(encode_messages(&request.messages, self.config.send_empty_content));
         body.insert("messages".into(), Value::Array(messages));
 
         if let Some(max_tokens) = request.max_tokens {
@@ -722,7 +722,7 @@ fn parse_response(provider: &str, fallback_model: &str, payload: &Value) -> Step
     }
 }
 
-fn encode_messages(messages: &[Message]) -> Vec<Value> {
+fn encode_messages(messages: &[Message], send_empty_content: bool) -> Vec<Value> {
     let mut out = Vec::new();
     for message in messages {
         match message.role {
@@ -767,7 +767,7 @@ fn encode_messages(messages: &[Message]) -> Vec<Value> {
                 let mut msg = Map::new();
                 msg.insert("role".into(), json!("assistant"));
                 let text = message.text();
-                if !text.is_empty() {
+                if !text.is_empty() || send_empty_content {
                     msg.insert("content".into(), json!(text));
                 }
                 let calls: Vec<Value> = message
