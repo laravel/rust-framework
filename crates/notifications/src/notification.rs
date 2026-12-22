@@ -254,8 +254,8 @@ pub trait Channel: Copy + Send + Sync + 'static {
     /// # Errors
     ///
     /// Return the error that kept the message from being sent. A queued delivery retries the
-    /// message, unless the error carries an HTTP client response with a 4xx status other than
-    /// 408, 409, or 429.
+    /// message, unless the error carries a [`Refused`](crate::queue::Refused), or an HTTP client
+    /// response with a 4xx status other than 408, 409, or 429.
     fn send(route: Self::Route, message: Self::Message) -> impl Future<Output = Result<()>> + Send;
 
     /// Check a message before anything is sent, such as against the provider's limits.

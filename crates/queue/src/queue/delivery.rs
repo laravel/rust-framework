@@ -67,11 +67,34 @@ pub fn refused(error: &Error) -> bool {
     })
 }
 
-/// A message that sending again can't deliver, without an HTTP error that says so, such as an
-/// email over the size limit or Slack's `channel_not_found`. A queued delivery fails without
-/// another attempt.
+/// A message that sending again can't deliver, such as one to a user who blocked the bot.
+///
+/// A mail transport or notification channel returns this error when the provider refuses a message
+/// for good without a 4xx response that says so. A queued delivery then fails without another
+/// attempt. Any other job fails for good with [`Attempt::fail`] instead.
+///
+/// ```
+/// use laravel::queue::Refused;
+///
+/// fn check(error: Option<&str>) -> laravel::Result<()> {
+///     match error {
+///         Some("bot_blocked") => Err(Refused::new("the user blocked the bot").into()),
+///         Some(error) => Err(laravel::Error::msg(format!("the provider failed: {error}"))),
+///         None => Ok(()),
+///     }
+/// }
+/// # assert!(check(Some("bot_blocked")).unwrap_err().is::<Refused>());
+/// ```
 #[derive(Debug)]
-pub struct Refused(#[doc(hidden)] pub String);
+pub struct Refused(String);
+
+impl Refused {
+    /// A refusal for `reason`, which appears in your logs and with the failed job, so leave out
+    /// secrets such as a webhook URL.
+    pub fn new(reason: impl Into<String>) -> Self {
+        Self(reason.into())
+    }
+}
 
 impl fmt::Display for Refused {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
