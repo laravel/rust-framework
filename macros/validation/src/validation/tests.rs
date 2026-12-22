@@ -313,8 +313,14 @@ fn misuse_names_the_expected_syntax_or_the_intended_rule() {
             "name the field without quotes, as in `country` or `shipping.country`",
         ),
         (quote!(#[validate(same(a, b))]), "expected `same(other_field)`"),
-        (quote!(#[validate(one_of = "a")]), "expected `one_of([value, ...])`"),
-        (quote!(#[validate(one_of("a", "b"))]), "expected `one_of([value, ...])`"),
+        (
+            quote!(#[validate(one_of = "a")]),
+            "expected `one_of([value, ...])` or `one_of(CONSTANT)`",
+        ),
+        (
+            quote!(#[validate(one_of("a", "b"))]),
+            "expected `one_of([value, ...])` or `one_of(CONSTANT)`",
+        ),
         (quote!(#[validate(contains("a"))]), "expected `contains([value, ...])`"),
         (quote!(#[validate(between(1))]), "expected `between(1, 10)`"),
         (
@@ -715,7 +721,7 @@ fn rejects_rules_it_cannot_apply_reliably() {
         ),
         (
             quote!(#[validate(one_of())] value: String),
-            "expected `one_of([value, ...])`",
+            "expected `one_of([value, ...])` or `one_of(CONSTANT)`",
         ),
         (
             quote!(#[validate(digits_between(4, 2))] value: String),

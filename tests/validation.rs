@@ -1247,6 +1247,44 @@ async fn membership_rules_accept_arrays_of_enum_variants() {
         .assert_invalid(&["roles"]);
 }
 
+#[tokio::test]
+async fn choice_rules_accept_constant_lists() {
+    #[derive(Serialize, Deserialize, laravel::Enum)]
+    #[serde(rename_all = "snake_case")]
+    enum DocumentKind {
+        PurchaseInvoice,
+        Receipt,
+        Imported,
+    }
+
+    const KINDS: [DocumentKind; 2] = [DocumentKind::PurchaseInvoice, DocumentKind::Receipt];
+
+    impl StoreDocument {
+        const RESERVED_NAMES: &[&str] = &["admin", "root"];
+    }
+
+    #[laravel::input]
+    #[validate(anyone)]
+    struct StoreDocument {
+        #[validate(one_of(KINDS))]
+        kind: DocumentKind,
+        #[validate(not_one_of(Self::RESERVED_NAMES))]
+        name: String,
+    }
+
+    let app = api_app(|route| {
+        route.post("/documents", |Valid(_): Valid<StoreDocument>| async { "ok" });
+    });
+    app.post("/api/documents")
+        .json(json!({"kind": "purchase_invoice", "name": "march"}))
+        .await
+        .assert_ok();
+    app.post("/api/documents")
+        .json(json!({"kind": "imported", "name": "root"}))
+        .await
+        .assert_invalid(&["kind", "name"]);
+}
+
 #[test]
 fn enum_lists_its_variants_in_declaration_order() {
     #[derive(Debug, PartialEq, Deserialize, Serialize, laravel::Enum)]

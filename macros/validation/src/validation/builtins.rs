@@ -182,7 +182,8 @@ impl Arguments {
             Self::Reference => format!("expected `{name}(other_field)`"),
             Self::References => format!("expected `{name}(other_field, ...)`"),
             Self::Choices => format!("expected `{name}(\"value\", ...)`"),
-            Self::ChoiceList | Self::Values => format!("expected `{name}([value, ...])`"),
+            Self::ChoiceList => format!("expected `{name}([value, ...])` or `{name}(CONSTANT)`"),
+            Self::Values => format!("expected `{name}([value, ...])`"),
             Self::Schemes => format!("expected `{name}` or `{name}(\"https\", ...)`"),
             Self::Bounds => format!("expected `{name}(1, 10)`"),
             Self::Places => format!("expected `{name}(2)` or `{name}(2, 4)`"),
@@ -333,6 +334,14 @@ impl Arguments {
                 }
                 let resolved = reference(&other, target.fields)?;
                 quote!(#rule::#ident(#resolved, #value))
+            }
+            (Self::ChoiceList, Shape::Listed(content)) if !content.peek(syn::token::Bracket) => {
+                let constant: syn::ExprPath = content.parse().map_err(fix)?;
+                content.parse::<Option<Token![,]>>()?;
+                if !content.is_empty() {
+                    return Err(usage(span));
+                }
+                quote!(#rule::#ident(#constant))
             }
             (Self::ChoiceList | Self::Values, Shape::Listed(content)) => {
                 let values: syn::ExprArray = content.parse().map_err(fix)?;
