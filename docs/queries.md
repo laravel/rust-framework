@@ -756,7 +756,7 @@ let popular = db::table("posts").filter(db::raw!("views > {views}") & col("draft
 
 When you write a reusable helper for a database-specific function or operator, such as a PostGIS spatial check or a PostgreSQL `ltree` operator, you don't want to hard-code column names into the SQL string. Captures in `db::raw!` accept query expressions such as columns, conditions, subqueries, and other raw fragments in addition to bound values.
 
-Accept `impl db::IntoExpr` in your helper, convert each argument with `into_expr()`, and embed it in `db::raw!`. Laravel quotes column identifiers, binds values as parameters, and updates table aliases automatically:
+Accept `impl db::IntoExpr` in your helper, convert each argument with `into_expr()`, and embed it in `db::raw!`. Laravel quotes column identifiers, binds values as parameters, and updates table aliases automatically, whether you pass `col(...)` or a typed [model](models.md) column:
 
 ```rust
 use laravel::db::{self, Condition, IntoExpr, col};
@@ -769,6 +769,11 @@ pub fn intersects(left: impl IntoExpr, right: impl IntoExpr) -> Condition {
 
 let nearby = db::table("stores")
     .filter(intersects(col("stores.location"), delivery_zone))
+    .get()
+    .await?;
+
+let nearby = Store::query()
+    .filter(intersects(Store::location, delivery_zone))
     .get()
     .await?;
 ```
