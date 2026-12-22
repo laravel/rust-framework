@@ -46,6 +46,7 @@ hmac.workspace = true
 http.workspace = true
 http-body.workspace = true
 icu_locale_core.workspace = true
+icu_locale_fallback.workspace = true
 icu_plurals.workspace = true
 idna.workspace = true
 indexmap.workspace = true
