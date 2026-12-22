@@ -117,9 +117,11 @@ pub use clap;
 ///
 /// `isolatable` adds `--isolated[=<CODE>]` to skip a run when another instance holds the
 /// command's cache lock. Use `isolated` to take the lock even without the flag. A skipped run
-/// exits with `CODE`, or `isolated_exit_code` (default `0`). A command struct can define
-/// [`isolatable_id`](Command::isolatable_id) and [`isolation_lock_expires_at`](Command::isolation_lock_expires_at)
-/// alongside `handle` to customize the lock.
+/// exits with `CODE`, or `isolated_exit_code` (default `0`). Set `isolation_expires = 10.minutes()`
+/// to change how long the lock survives if the command stops without releasing it (default one
+/// hour). A command struct can define [`isolatable_id`](Command::isolatable_id) and
+/// [`isolation_lock_expires_at`](Command::isolation_lock_expires_at) alongside `handle` to choose
+/// the lock from its arguments.
 ///
 /// ```
 /// use laravel::console::command;

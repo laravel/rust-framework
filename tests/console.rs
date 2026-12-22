@@ -1234,7 +1234,7 @@ impl Import {
     }
 }
 
-#[laravel::console::command("users:import-42", isolatable)]
+#[laravel::console::command("users:import-42", isolatable, isolation_expires = 10.minutes())]
 async fn import_42(#[arg(long)] wait: bool, gate: Inject<ImportGate>) -> u8 {
     if wait {
         gate.started.notify_one();
@@ -1273,6 +1273,23 @@ async fn isolation_is_opt_in_and_only_changes_the_exit_code_on_contention() {
     first.await.assert_exit_code(3);
     app.command("users:import-42 --isolated=12").await.assert_exit_code(3);
     app.command("mail:send 42 --isolated").await.assert_exit_code(2);
+}
+
+#[tokio::test]
+async fn a_command_function_sets_when_its_isolation_lock_expires() {
+    let app = import_app();
+    app.freeze_time();
+    let gate = app.resolve::<ImportGate>().await;
+    let mut first = app.command("users:import-42 --isolated --wait").into_future();
+    tokio::select! {
+        _ = gate.started.notified() => {},
+        result = &mut first => panic!("import exited early: {}", result.error_output()),
+    }
+
+    app.travel(599.seconds());
+    app.command("users:import-42 --isolated=12").await.assert_exit_code(12);
+    app.travel(1.second());
+    app.command("users:import-42 --isolated=12").await.assert_exit_code(3);
 }
 
 #[tokio::test]
