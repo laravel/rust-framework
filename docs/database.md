@@ -18,6 +18,7 @@
     - [Enums, UUIDs, and IP addresses](#enums-and-ip-addresses)
     - [Dates and timestamps](#dates-and-timestamps)
     - [Decimals](#decimals)
+    - [Custom database types](#custom-database-types)
     - [Streaming results](#scalars-streaming-and-multiple-results)
     - [Handling errors](#metadata-errors-and-escaping)
 - [Transactions](#transactions)
@@ -684,6 +685,93 @@ let total: Decimal = order.try_get("total")?;
 `Decimal` supports standard arithmetic (`+`, `-`, `*`, `/`), comparisons, and rounding helpers like `.round(2)` and `.with_scale(2)`. Borrow operands like `&subtotal + &tax` when you want to reuse them afterward.
 
 `Decimal` maps to `NUMERIC` on PostgreSQL, `DECIMAL` on MySQL, and `NUMERIC` or text on SQLite. Parse decimals from strings rather than floats so they preserve every digit. Because SQLite has no native exact decimal type and stores fractional `NUMERIC` values as floating-point numbers (roughly 15 digits of precision), store higher-precision decimals in a text column on SQLite.
+
+<a name="custom-database-types"></a>
+### Custom database types
+
+Your database may have column types that Laravel doesn't provide a Rust type for, especially if you use PostgreSQL extensions. For example, PostgreSQL's `ltree` extension stores a category's place in a tree as a path, such as `books.science`, and can find everything below `books` with a single condition. You may use a column like this in your queries and models by defining a Rust type for it.
+
+First, create the column in a migration. The `raw_column` method accepts the column's type as SQL:
+
+```rust
+tx.query("CREATE EXTENSION IF NOT EXISTS ltree").statement().await?;
+
+tx.schema()
+    .create("categories", |table| {
+        table.id();
+        table.string("name");
+        table.raw_column("path", "ltree").unique();
+    })
+    .await?;
+```
+
+Next, define the Rust type and implement `db::Decode` to read it. The `row.raw` method returns the column's `bytes`, along with the `type_name` of the column so that you can reject a column of another type. PostgreSQL sends each type in its own binary format. An `ltree` arrives as a version number, which is always `1`, followed by the path's text:
+
+```rust
+use laravel::db::{Decode, Row, Value};
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct CategoryPath(pub String);
+
+impl Decode for CategoryPath {
+    fn decode(row: &Row, index: usize) -> laravel::Result<Self> {
+        let column = row.raw(index)?;
+
+        match (column.type_name, column.bytes) {
+            ("ltree", [1, path @ ..]) => {
+                Ok(Self(std::str::from_utf8(path)?.to_owned()))
+            }
+            (name, _) => Err(laravel::Error::msg(format!(
+                "can't read `{name}` as a category path"
+            ))),
+        }
+    }
+}
+```
+
+Finally, convert the type into a `db::Value` so that you can save it and use it in conditions. PostgreSQL converts text to the column's type for you, so return the value as you would write it in SQL:
+
+```rust
+impl From<&CategoryPath> for Value<'_> {
+    fn from(path: &CategoryPath) -> Self {
+        path.0.clone().into()
+    }
+}
+
+impl From<CategoryPath> for Value<'_> {
+    fn from(path: CategoryPath) -> Self {
+        path.0.into()
+    }
+}
+```
+
+You may now use `CategoryPath` as a field on a [model](models.md) or a `db::FromRow` struct:
+
+```rust
+#[model]
+pub struct Category {
+    pub id: i64,
+    pub name: String,
+    pub path: CategoryPath,
+}
+
+let science = CategoryPath("books.science".into());
+
+let category = Category::first_where(Category::path.eq(science)).await?;
+```
+
+If the column is nullable, implement `db::Nullable` as well so that you can save an `Option<CategoryPath>`:
+
+```rust
+use laravel::db::Nullable;
+
+impl Nullable for CategoryPath {
+    fn null() -> Value<'static> {
+        Value::Text(None)
+    }
+}
+```
 
 <a name="scalars-streaming-and-multiple-results"></a>
 ### Streaming results

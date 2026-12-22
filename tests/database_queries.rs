@@ -6,7 +6,10 @@ use futures_util::{StreamExt, TryStreamExt};
 use laravel::Application;
 use laravel::config::Env;
 use laravel::config::database::{ConnectionConfig, Database};
-use laravel::db::{self, AssertSqlSafe, Connection, DatabaseError, DatabaseManager, Driver, QueryError, col};
+use laravel::db::{
+    self, AssertSqlSafe, Connection, DatabaseError, DatabaseManager, Decode, Driver, Nullable, QueryError, Row, Value,
+    col,
+};
 use laravel::time::civil::Time;
 
 fn connection() -> laravel::Result<Connection> {
@@ -1504,6 +1507,137 @@ async fn postgres_reads_times_with_a_time_zone_in_utc() -> laravel::Result<()> {
     );
 
     connection.close().await;
+    Ok(())
+}
+
+/// An `ltree`, which PostgreSQL sends as a version byte and then the path's text.
+#[derive(Clone, Debug, PartialEq)]
+struct CategoryPath(String);
+
+impl Decode for CategoryPath {
+    fn decode(row: &Row, index: usize) -> laravel::Result<Self> {
+        let column = row.raw(index)?;
+        match (column.type_name, column.bytes) {
+            ("ltree", [1, path @ ..]) => Ok(Self(std::str::from_utf8(path)?.to_owned())),
+            (type_name, _) => Err(laravel::Error::msg(format!(
+                "can't read `{type_name}` as a category path"
+            ))),
+        }
+    }
+}
+
+impl From<CategoryPath> for Value<'_> {
+    fn from(path: CategoryPath) -> Self {
+        path.0.into()
+    }
+}
+
+impl Nullable for CategoryPath {
+    fn null() -> Value<'static> {
+        Value::Text(None)
+    }
+}
+
+#[cfg(feature = "database-postgres")]
+#[tokio::test]
+#[ignore = "requires LARAVEL_TEST_POSTGRES_URL pointing to a disposable database"]
+async fn postgres_types_without_a_rust_type_round_trip_through_their_raw_bytes() -> laravel::Result<()> {
+    let mut config = ConnectionConfig::new(std::env::var("LARAVEL_TEST_POSTGRES_URL")?);
+    config.max_connections = 1;
+    let connection = DatabaseManager::new(&Database::default(), "/tmp").connect(config)?;
+    connection
+        .query("CREATE EXTENSION IF NOT EXISTS ltree")
+        .statement()
+        .await?;
+    connection
+        .schema()
+        .create("raw_categories", |table| {
+            table.temporary();
+            table.id();
+            table.raw_column("path", "ltree").nullable();
+        })
+        .await?;
+    let categories = || connection.table("raw_categories");
+    let path = CategoryPath("books.science".into());
+    categories().insert(db::values! { path: path.clone() }).await?;
+    categories().insert(db::values! { path: None::<CategoryPath> }).await?;
+
+    assert_eq!(
+        categories()
+            .order_by("id")
+            .pluck::<Option<CategoryPath>>("path")
+            .await?,
+        [Some(path.clone()), None]
+    );
+    assert_eq!(categories().filter(col("path").eq(path)).count().await?, 1);
+    let error = connection
+        .query("SELECT '127.0.0.1'::inet")
+        .scalar::<CategoryPath>()
+        .await
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("can't read `inet` as a category path"),
+        "{error}"
+    );
+
+    connection.close().await;
+    Ok(())
+}
+
+#[cfg(feature = "database-mysql")]
+#[tokio::test]
+#[ignore = "requires LARAVEL_TEST_MYSQL_URL pointing to a disposable database"]
+async fn mysql_raw_columns_name_their_type() -> laravel::Result<()> {
+    let mut config = ConnectionConfig::new(crate::support::mysql_or_mariadb_url().await?);
+    config.max_connections = 1;
+    let connection = DatabaseManager::new(&Database::default(), "/tmp").connect(config)?;
+    connection
+        .query(
+            "CREATE TEMPORARY TABLE raw_types (`geometry` geometry, `varchar` varchar(9), `varbinary` varbinary(9), \
+             `char` char(9), `binary` binary(1), `text` text, `blob` blob, `enum` enum('a'), `set` set('a'), \
+             `decimal` decimal(4, 2), `bit` bit(1), number int)",
+        )
+        .statement()
+        .await?;
+    connection
+        .query("INSERT INTO raw_types VALUES (POINT(1, 2), 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 1.5, 1, 1)")
+        .insert()
+        .await?;
+    let row = connection.query("SELECT * FROM raw_types").select_one().await?.unwrap();
+
+    for name in row.column_names().into_iter().filter(|name| *name != "number") {
+        assert_eq!(row.raw(name)?.type_name, name);
+    }
+    // The SRID, then the point's well-known binary...
+    let point = [
+        &[0; 4][..],
+        &[1, 1, 0, 0, 0],
+        &1_f64.to_le_bytes(),
+        &2_f64.to_le_bytes(),
+    ]
+    .concat();
+    assert_eq!(row.raw("geometry")?.bytes, point);
+    assert_eq!(row.raw("decimal")?.bytes, b"1.50");
+    assert!(row.raw("number").is_err());
+
+    connection.close().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn sqlite_raw_columns_are_text_or_a_blob() -> laravel::Result<()> {
+    let row = connection()?
+        .query("SELECT 'a' AS name, X'00ff' AS payload, 1 AS id, NULL AS missing")
+        .select_one()
+        .await?
+        .unwrap();
+
+    let (name, payload) = (row.raw("name")?, row.raw("payload")?);
+    assert_eq!((name.type_name, name.bytes), ("text", &b"a"[..]));
+    assert_eq!((payload.type_name, payload.bytes), ("blob", &[0, 255][..]));
+    assert!(row.raw("id").is_err());
+    assert!(row.raw("missing").is_err());
+
     Ok(())
 }
 

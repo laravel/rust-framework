@@ -197,6 +197,37 @@ fn column_types_compile_for_postgres() {
     );
 }
 
+#[cfg(all(feature = "database-postgres", feature = "database-mysql"))]
+#[test]
+fn raw_columns_write_their_type_into_the_statement() {
+    let change = |table: &mut Blueprint| {
+        table.raw_column("path", "varchar(40)").nullable();
+        table.raw_column("code", "varchar(8)").default("none").change();
+    };
+
+    assert_eq!(
+        sql(&postgres().schema().alter("posts", change)),
+        [
+            r#"alter table "posts" add column "path" varchar(40) null"#,
+            r#"alter table "posts" alter column "code" type varchar(8), alter column "code" set not null, alter column "code" drop default, alter column "code" set default E'none'"#,
+            r#"comment on column "posts"."code" is null"#,
+        ]
+    );
+    assert_eq!(
+        sql(&mysql().schema().alter("posts", change)),
+        [
+            "alter table `posts` add `path` varchar(40) null",
+            "alter table `posts` modify `code` varchar(8) not null default _utf8mb4 X'6e6f6e65'",
+        ]
+    );
+    assert_eq!(
+        sql(&sqlite().schema().create("posts", |table| {
+            table.raw_column("path", "varchar(40)");
+        })),
+        ["create table `posts` (`path` varchar(40) not null)"]
+    );
+}
+
 #[cfg(feature = "database-postgres")]
 #[test]
 fn timestamps_with_a_time_zone_compile_for_postgres() {

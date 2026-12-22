@@ -158,6 +158,7 @@ The schema builder provides methods for adding every common column type to your 
 | `vector(name, dimensions)` | A fixed-length embedding for [vector columns](#vector-columns) |
 | `morphs`, `uuid_morphs`, `ulid_morphs`, and their `nullable_` forms | `{name}_type` and `{name}_id` columns with an index on both |
 | `remember_token()` | A nullable `remember_token` of 100 characters |
+| `raw_column(name, "ltree")` | Any other type your database supports, written as SQL. To read the column, [define a Rust type for it](database.md#custom-database-types) |
 
 Each column decodes into the same Rust type across every supported database, whether you map it onto a [model](models.md) or a [`db::FromRow`](database.md#mapping-rows-to-structs) struct:
 

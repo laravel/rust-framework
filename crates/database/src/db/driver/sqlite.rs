@@ -16,7 +16,7 @@ use tokio::sync::oneshot;
 use uuid::Uuid;
 
 use crate::config::database::{SqliteJournalMode, SqliteOptions, SqliteSynchronous};
-use crate::db::Value;
+use crate::db::{RawColumn, Value};
 use crate::numeric::Decimal;
 
 use super::error::{DatabaseError, ErrorKind, ServerError, classify_sqlite};
@@ -880,6 +880,16 @@ impl SqliteRow {
             Some(cell) => Ok(cell),
             None => Err(DatabaseError::ColumnNotFound(index.to_string()).into()),
         }
+    }
+
+    pub(crate) fn raw_column(&self, index: usize) -> crate::Result<RawColumn<'_>> {
+        let (type_name, bytes) = match self.cell(index)? {
+            SqliteCell::Text(text) => ("text", text.as_bytes()),
+            SqliteCell::Blob(bytes) => ("blob", bytes.as_slice()),
+            other => return Err(sqlite_type_mismatch("RawColumn", other)),
+        };
+
+        Ok(RawColumn { type_name, bytes })
     }
 
     pub(crate) fn decode_bool(&self, index: usize) -> crate::Result<bool> {

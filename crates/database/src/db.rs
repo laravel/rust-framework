@@ -77,7 +77,7 @@ pub use self::query::{Query, QueryResult, ResultSet, TextEmbedder};
 #[doc(hidden)]
 pub use self::row::__decode_enum;
 pub(crate) use self::row::read;
-pub use self::row::{ColumnIndex, Decode, FromRow, Row};
+pub use self::row::{ColumnIndex, Decode, FromRow, RawColumn, Row};
 #[doc(hidden)]
 pub use self::seeders::{__Seeder, __seed, Seeders};
 pub(crate) use self::temporal::truncate_timestamp;

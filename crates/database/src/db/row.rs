@@ -99,6 +99,18 @@ tuple_from_row!(
 #[derive(Debug)]
 pub struct Row(pub(crate) DriverRow);
 
+/// A column's bytes and the name of its database type, from [`Row::raw`].
+#[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
+pub struct RawColumn<'a> {
+    /// The type's name on PostgreSQL, such as `geometry`, or `_int4` for an array of `int4`. On MySQL
+    /// and MariaDB, the type the server reports, such as `geometry` or `varchar`. On SQLite, `text` or
+    /// `blob`.
+    pub type_name: &'a str,
+    /// The value in the format the database sends it. PostgreSQL sends each type's binary format.
+    pub bytes: &'a [u8],
+}
+
 /// A column's zero-based position or name.
 #[derive(Debug)]
 pub enum ColumnIndex<'a> {
@@ -172,6 +184,37 @@ impl Row {
         })
     }
 
+    /// Read a column's bytes without decoding them, to implement [`Decode`] for a database type that
+    /// Laravel has no Rust type for. Check [`RawColumn::type_name`] before you parse the bytes, because
+    /// each type has its own format.
+    ///
+    /// ```
+    /// use laravel::db::{Decode, Row};
+    ///
+    /// /// A PostgreSQL `macaddr`.
+    /// struct MacAddress([u8; 6]);
+    ///
+    /// impl Decode for MacAddress {
+    ///     fn decode(row: &Row, index: usize) -> laravel::Result<Self> {
+    ///         let column = row.raw(index)?;
+    ///         if column.type_name != "macaddr" {
+    ///             return Err(laravel::Error::msg(format!("can't read `{}` as a MAC address", column.type_name)));
+    ///         }
+    ///
+    ///         Ok(Self(column.bytes.try_into()?))
+    ///     }
+    /// }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the column is missing or NULL. MySQL, MariaDB, and SQLite also return one for
+    /// a number, and MySQL and MariaDB for a date or time, because those don't arrive as bytes.
+    pub fn raw<'a>(&self, index: impl Into<ColumnIndex<'a>>) -> Result<RawColumn<'_>> {
+        let index = self.resolve_index(&index.into())?;
+        dispatch_row!(self.0, row => row.raw_column(index))
+    }
+
     /// Return the number of columns.
     #[must_use]
     pub fn len(&self) -> usize {
@@ -213,7 +256,7 @@ impl Row {
 /// A type that [`Row::try_get`] can read a column as.
 ///
 /// Primitives, strings, bytes, dates and times, decimals, JSON, UUIDs, ULIDs, IP addresses, and
-/// `Option` of each implement it.
+/// `Option` of each implement it. To read another database type, implement it with [`Row::raw`].
 #[diagnostic::on_unimplemented(note = "mark a `FromRow` field `#[db(json)]` to decode it from a JSON column")]
 pub trait Decode: Sized {
     /// Whether SQL NULL decodes into this type, as it does into `Option<T>`.

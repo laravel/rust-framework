@@ -828,6 +828,7 @@ impl Ddl {
                 Type::Geometry => "geometry".into(),
                 Type::Geography => "geography(geometry, 4326)".into(),
                 Type::Vector(dimensions) => format!("vector({dimensions})"),
+                Type::Raw(definition) => definition.as_str().into(),
             },
             Driver::MySql | Driver::MariaDb => match &column.kind {
                 Type::Char(length) => format!("char({length})"),
@@ -890,6 +891,7 @@ impl Ddl {
                 Type::Geography => "geometry srid 4326".into(),
                 Type::Vector(dimensions) if self.driver == Driver::MariaDb => format!("vector({dimensions})"),
                 Type::Vector(_) => return Err(vector_error()),
+                Type::Raw(definition) => definition.as_str().into(),
             },
             Driver::Sqlite => match &column.kind {
                 Type::Char(_) | Type::String(_) | Type::Uuid | Type::Ulid | Type::IpAddress | Type::MacAddress => {
@@ -913,6 +915,7 @@ impl Ddl {
                 Type::Binary { .. } => "blob".into(),
                 Type::Geometry | Type::Geography => "geometry".into(),
                 Type::Vector(_) => return Err(vector_error()),
+                Type::Raw(definition) => definition.as_str().into(),
             },
         };
 

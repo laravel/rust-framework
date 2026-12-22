@@ -21,7 +21,7 @@ use tokio_postgres_rustls::MakeRustlsConnect;
 use uuid::Uuid;
 
 use crate::config::database::{PostgresOptions, SslMode};
-use crate::db::Value;
+use crate::db::{RawColumn, Value};
 use crate::numeric::{Decimal, DecimalInternals as _};
 
 use super::error::{DatabaseError, ServerError, classify_postgres};
@@ -901,6 +901,13 @@ impl PgRow {
     fn bytes(&self, index: usize) -> crate::Result<&[u8]> {
         self.raw(index)?
             .ok_or_else(|| crate::error::fail("unexpected null value"))
+    }
+
+    pub(crate) fn raw_column(&self, index: usize) -> crate::Result<RawColumn<'_>> {
+        Ok(RawColumn {
+            type_name: self.column_type(index).name(),
+            bytes: self.bytes(index)?,
+        })
     }
 
     pub(crate) fn decode_bool(&self, index: usize) -> crate::Result<bool> {
