@@ -88,6 +88,12 @@ You may also set SQLite's [`journal_mode`](https://www.sqlite.org/pragma.html#pr
 DATABASE_URL=sqlite://storage/app/database.sqlite?mode=rwc&journal_mode=wal&synchronous=normal
 ```
 
+To open the file through a particular [SQLite VFS](https://www.sqlite.org/vfs.html), name it with `vfs`. The VFS may be one that SQLite includes, such as `unix-dotfile`, or one your application registers before it connects:
+
+```ini
+DATABASE_URL=sqlite://storage/app/database.sqlite?mode=rwc&vfs=unix-dotfile
+```
+
 <a name="defining-more-connections"></a>
 ### Defining more connections
 
