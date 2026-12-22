@@ -284,181 +284,45 @@ async fn execute_loop<A: Agent>(
 
     let response_format = build_response_format::<A::Output>();
 
-    // Execute with failover across resolved targets (only before any stream event is emitted)...
-    if active_fake.is_some() || targets.len() <= 1 {
-        let target = targets.into_iter().next();
-        let outcome = run_single_target(
-            &mut pending,
-            &invocation_id,
-            &agent_name,
-            &tools,
-            &middleware,
-            &stop_conditions,
-            max_steps,
-            max_tokens,
-            temperature,
-            top_p,
-            &stop_sequences,
-            reasoning,
-            base_tool_choice.as_ref(),
-            concurrency,
-            repair_unknown_tools,
-            cache_instructions,
-            cache_tool_definitions,
-            &response_format,
-            deadline,
-            initial_messages,
-            conversation_id.as_ref(),
-            primary_provider,
-            primary_model,
-            target.as_ref().map(|t| Arc::clone(&t.provider)),
-            active_fake.as_mut(),
-            stream_tx.as_ref(),
-        )
-        .await;
-        if let Some(steering) = pending.steering.as_mut() {
-            steering.close_undelivered();
-        }
-        return outcome;
-    }
-
-    // Multiple failover targets: try each until one succeeds or emits output...
-    let mut last_error = None;
-    for (idx, target) in targets.iter().enumerate() {
-        let emitted = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let attempt = run_single_target_with_emit_flag(
-            &mut pending,
-            &invocation_id,
-            &agent_name,
-            &tools,
-            &middleware,
-            &stop_conditions,
-            max_steps,
-            max_tokens,
-            temperature,
-            top_p,
-            &stop_sequences,
-            reasoning,
-            base_tool_choice.as_ref(),
-            concurrency,
-            repair_unknown_tools,
-            cache_instructions,
-            cache_tool_definitions,
-            &response_format,
-            deadline,
-            initial_messages.clone(),
-            conversation_id.as_ref(),
-            target.provider_name.clone(),
-            target.model.clone(),
-            Some(Arc::clone(&target.provider)),
-            None,
-            stream_tx.as_ref(),
-            Some(Arc::clone(&emitted)),
-        )
-        .await;
-
-        match attempt {
-            Ok(response) => {
-                if let Some(steering) = pending.steering.as_mut() {
-                    steering.close_undelivered();
-                }
-                return Ok(response);
-            }
-            Err(error) => {
-                let already_streamed = emitted.load(std::sync::atomic::Ordering::SeqCst);
-                let next_target = targets.get(idx + 1);
-                if !already_streamed
-                    && is_failoverable(&error)
-                    && let Some(next) = next_target
-                {
-                    let _ = crate::event::dispatch(events::AgentFailedOver {
-                        invocation_id: invocation_id.clone(),
-                        agent: agent_name.clone(),
-                        from_provider: target.provider_name.clone(),
-                        to_provider: next.provider_name.clone(),
-                        error: error.to_string(),
-                    })
-                    .await;
-                    last_error = Some(error);
-                    continue;
-                }
-                if let Some(steering) = pending.steering.as_mut() {
-                    steering.close_undelivered();
-                }
-                return Err(error);
-            }
-        }
-    }
-
-    if let Some(steering) = pending.steering.as_mut() {
-        steering.close_undelivered();
-    }
-    Err(last_error.unwrap_or_else(|| Error::msg("no AI provider answered the request")))
-}
-
-#[expect(clippy::too_many_arguments, reason = "internal loop driver keeps all state explicit")]
-async fn run_single_target<A: Agent>(
-    pending: &mut PendingPrompt<A>,
-    invocation_id: &str,
-    agent_name: &str,
-    tools: &Tools<A>,
-    middleware: &[BoxedMiddleware],
-    stop_conditions: &[Stop],
-    max_steps: usize,
-    max_tokens: Option<u32>,
-    temperature: Option<f32>,
-    top_p: Option<f32>,
-    stop_sequences: &[String],
-    reasoning: ReasoningEffort,
-    base_tool_choice: Option<&ToolChoice>,
-    concurrency: Option<usize>,
-    repair_unknown_tools: bool,
-    cache_instructions: bool,
-    cache_tool_definitions: bool,
-    response_format: &ResponseFormat,
-    deadline: Option<Instant>,
-    initial_messages: Vec<Message>,
-    conversation_id: Option<&ConversationId>,
-    provider_name: String,
-    model_name: String,
-    provider: Option<Arc<dyn ErasedTextProvider>>,
-    active_fake: Option<&mut ActiveFake>,
-    stream_tx: Option<&mpsc::Sender<Result<Event<A::Output>>>>,
-) -> Result<Response<A::Output>> {
-    run_single_target_with_emit_flag(
-        pending,
-        invocation_id,
-        agent_name,
-        tools,
-        middleware,
-        stop_conditions,
+    let mut targets = targets.into_iter();
+    let outcome = run_steps(
+        &mut pending,
+        &invocation_id,
+        &agent_name,
+        &tools,
+        &middleware,
+        &stop_conditions,
         max_steps,
         max_tokens,
         temperature,
         top_p,
-        stop_sequences,
+        &stop_sequences,
         reasoning,
-        base_tool_choice,
+        base_tool_choice.as_ref(),
         concurrency,
         repair_unknown_tools,
         cache_instructions,
         cache_tool_definitions,
-        response_format,
+        &response_format,
         deadline,
         initial_messages,
-        conversation_id,
-        provider_name,
-        model_name,
-        provider,
-        active_fake,
-        stream_tx,
-        None,
+        conversation_id.as_ref(),
+        primary_provider,
+        primary_model,
+        targets.next().map(|target| target.provider),
+        targets,
+        active_fake.as_mut(),
+        stream_tx.as_ref(),
     )
-    .await
+    .await;
+    if let Some(steering) = pending.steering.as_mut() {
+        steering.close_undelivered();
+    }
+    outcome
 }
 
 #[expect(clippy::too_many_arguments, reason = "internal loop driver keeps all state explicit")]
-async fn run_single_target_with_emit_flag<A: Agent>(
+async fn run_steps<A: Agent>(
     pending: &mut PendingPrompt<A>,
     invocation_id: &str,
     agent_name: &str,
@@ -480,12 +344,12 @@ async fn run_single_target_with_emit_flag<A: Agent>(
     deadline: Option<Instant>,
     initial_messages: Vec<Message>,
     conversation_id: Option<&ConversationId>,
-    default_provider: String,
-    default_model: String,
-    default_provider_impl: Option<Arc<dyn ErasedTextProvider>>,
+    mut default_provider: String,
+    mut default_model: String,
+    mut default_provider_impl: Option<Arc<dyn ErasedTextProvider>>,
+    mut failover_targets: std::vec::IntoIter<ResolvedTarget>,
     mut active_fake: Option<&mut ActiveFake>,
     stream_tx: Option<&mpsc::Sender<Result<Event<A::Output>>>>,
-    emitted_flag: Option<Arc<std::sync::atomic::AtomicBool>>,
 ) -> Result<Response<A::Output>> {
     let prompt_span = tracing::info_span!(
         "ai.prompt",
@@ -531,7 +395,6 @@ async fn run_single_target_with_emit_flag<A: Agent>(
             if let Some(tx) = stream_tx {
                 if !stream_started {
                     stream_started = true;
-                    mark_emitted(&emitted_flag);
                     let _ = tx
                         .send(Ok(Event::StreamStart {
                             invocation_id: invocation_id.to_owned(),
@@ -587,8 +450,17 @@ async fn run_single_target_with_emit_flag<A: Agent>(
 
     let mut step_number = 0usize;
     let mut final_step_response: Option<StepResponse> = None;
+    let mut next_target: Option<ResolvedTarget> = None;
 
     while step_number < max_steps {
+        if let Some(target) = next_target.take() {
+            default_provider = target.provider_name;
+            default_model = target.model;
+            default_provider_impl = Some(target.provider);
+            // Targets can share a provider name and model but use different accounts...
+            continuation_token = None;
+        }
+
         // Inject any live `steer()` messages arriving before this step...
         if let Some(steering) = pending.steering.as_mut() {
             for msg in steering.drain_immediate(step_number) {
@@ -663,9 +535,8 @@ async fn run_single_target_with_emit_flag<A: Agent>(
             pending_step = hook(pending_step).await?;
         }
 
-        if let Some(replaced) = pending_step.history_replaced.take() {
-            all_messages = replaced;
-        }
+        // Keep the original history until the step succeeds, so a failover prepares the step from it...
+        let replaced_history = pending_step.history_replaced.take();
 
         let step_provider_name = pending_step.provider.clone();
         let step_model_name = pending_step.model.clone();
@@ -751,7 +622,17 @@ async fn run_single_target_with_emit_flag<A: Agent>(
                     usage: None,
                 })
                 .await;
-                return Err(error);
+                next_target = Some(
+                    next_failover_target(
+                        error,
+                        &mut failover_targets,
+                        invocation_id,
+                        agent_name,
+                        &default_provider,
+                    )
+                    .await?,
+                );
+                continue;
             }
         };
 
@@ -759,6 +640,9 @@ async fn run_single_target_with_emit_flag<A: Agent>(
 
         let step_response = match kind {
             StepResultKind::Stop => {
+                if let Some(replaced) = replaced_history {
+                    all_messages = replaced;
+                }
                 stopped_by = StoppedBy::Middleware;
                 break;
             }
@@ -767,7 +651,6 @@ async fn run_single_target_with_emit_flag<A: Agent>(
                 if let Some(tx) = stream_tx {
                     if !stream_started {
                         stream_started = true;
-                        mark_emitted(&emitted_flag);
                         let _ = tx
                             .send(Ok(Event::StreamStart {
                                 invocation_id: invocation_id.to_owned(),
@@ -818,7 +701,6 @@ async fn run_single_target_with_emit_flag<A: Agent>(
                 if let Some(tx) = stream_tx {
                     if !stream_started {
                         stream_started = true;
-                        mark_emitted(&emitted_flag);
                         let _ = tx
                             .send(Ok(Event::StreamStart {
                                 invocation_id: invocation_id.to_owned(),
@@ -979,12 +861,26 @@ async fn run_single_target_with_emit_flag<A: Agent>(
                                 usage,
                             })
                             .await;
-                            return Err(error);
+                            next_target = Some(
+                                next_failover_target(
+                                    error,
+                                    &mut failover_targets,
+                                    invocation_id,
+                                    agent_name,
+                                    &default_provider,
+                                )
+                                .await?,
+                            );
+                            continue;
                         }
                     }
                 }
             }
         };
+
+        if let Some(replaced) = replaced_history {
+            all_messages = replaced;
+        }
 
         for callback in on_complete {
             callback(&step_response);
@@ -1263,10 +1159,31 @@ async fn run_single_target_with_emit_flag<A: Agent>(
     })
 }
 
-fn mark_emitted(flag: &Option<Arc<std::sync::atomic::AtomicBool>>) {
-    if let Some(flag) = flag {
-        flag.store(true, std::sync::atomic::Ordering::SeqCst);
+/// Take the next target to retry a failed step on, or return `error` when the step can't fail over.
+async fn next_failover_target(
+    error: Error,
+    failover_targets: &mut std::vec::IntoIter<ResolvedTarget>,
+    invocation_id: &str,
+    agent_name: &str,
+    from_provider: &str,
+) -> Result<ResolvedTarget> {
+    if !is_failoverable(&error) {
+        return Err(error);
     }
+    let Some(target) = failover_targets.next() else {
+        return Err(error);
+    };
+
+    let _ = crate::event::dispatch(events::AgentFailedOver {
+        invocation_id: invocation_id.to_owned(),
+        agent: agent_name.to_owned(),
+        from_provider: from_provider.to_owned(),
+        to_provider: target.provider_name.clone(),
+        error: error.to_string(),
+    })
+    .await;
+
+    Ok(target)
 }
 
 fn resolve_default_max_steps<A: Agent>(tools: &Tools<A>, repair_unknown_tools: bool) -> usize {
