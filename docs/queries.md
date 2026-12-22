@@ -750,27 +750,6 @@ let views = 1000;
 let popular = db::table("posts").filter(db::raw!("views > {views}") & col("draft").eq(false));
 ```
 
-You may also capture columns, conditions, subqueries, and other raw expressions. This lets you write a function for an operator or SQL function that your application uses in several places. In this example, `matches_pattern` accepts any column, along with the pattern to compare it with:
-
-```rust
-use laravel::db::{self, Condition, IntoExpr, col};
-
-fn matches_pattern(
-    column: impl IntoExpr,
-    pattern: impl IntoExpr,
-) -> Condition {
-    let column = column.into_expr();
-    let pattern = pattern.into_expr();
-
-    db::raw!("{column} ~* {pattern}").into()
-}
-
-let users = db::table("users")
-    .filter(matches_pattern(col("email"), "@example\\.(com|org)$"));
-```
-
-Laravel adds parentheses around a captured expression when it needs them, so capture a complete expression rather than a keyword such as `desc`.
-
 When you need to construct raw SQL dynamically at runtime, wrap the string in `AssertSqlSafe` after verifying that it contains no untrusted user input. Laravel embeds the string verbatim without parameter bindings:
 
 ```rust
