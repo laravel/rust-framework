@@ -1093,6 +1093,55 @@ async fn anthropic_sse_error_events_preserve_typed_errors_status_and_code() {
 }
 
 #[tokio::test]
+async fn provider_errors_redact_an_api_key_that_the_provider_quotes() {
+    const KEY: &str = "gsk-6d7e8f9a0b1c";
+    let quoted = json!({ "type": "error", "error": { "message": format!("Invalid API Key: {KEY}") } });
+    let streamed = client::response().body(format!("data: {quoted}\n\n"));
+
+    test_app()
+        .scope(async || {
+            let _http = client::fake()
+                .with(
+                    "https://compat.quotes.test/*",
+                    client::response().status(401).json(&quoted),
+                )
+                .with("https://gemini.quotes.test/*", client::response().json(&quoted))
+                .with(
+                    "https://cloud.quotes.test/*",
+                    client::response().status(429).json(&quoted),
+                )
+                .with("https://gemini-stream.quotes.test/*", streamed.clone())
+                .with("https://openai-stream.quotes.test/*", streamed.clone())
+                .with("https://anthropic-stream.quotes.test/*", streamed)
+                .prevent_stray_requests();
+            let compat = OpenAiCompatible::new("https://compat.quotes.test/v1").api_key(KEY);
+            let gemini = Gemini::with_api_key(KEY).base_url("https://gemini.quotes.test/v1beta");
+            let cloud = LaravelCloud::with_api_key(KEY).url("https://cloud.quotes.test");
+            let gemini_stream = Gemini::with_api_key(KEY).base_url("https://gemini-stream.quotes.test/v1beta");
+            let openai_stream = OpenAi::with_api_key(KEY).base_url("https://openai-stream.quotes.test/v1");
+            let anthropic_stream = Anthropic::with_api_key(KEY).base_url("https://anthropic-stream.quotes.test/v1");
+
+            let mut errors = Vec::new();
+            for provider in [ProviderTarget::from(compat), gemini.into(), cloud.into()] {
+                errors.push(ai::prompt("Hi").provider(provider).await.unwrap_err());
+            }
+            for provider in [
+                ProviderTarget::from(gemini_stream),
+                openai_stream.into(),
+                anthropic_stream.into(),
+            ] {
+                errors.push(ai::prompt("Hi").provider(provider).stream().finish().await.unwrap_err());
+            }
+
+            for error in errors {
+                assert!(error.to_string().ends_with("Invalid API Key: [redacted]"), "{error}");
+                assert!(!format!("{error:?}").contains(KEY), "{error:?}");
+            }
+        })
+        .await;
+}
+
+#[tokio::test]
 async fn token_usage_reporting_matches_provider_and_protocol_contracts() {
     use laravel::ai::events::StepFailed;
 

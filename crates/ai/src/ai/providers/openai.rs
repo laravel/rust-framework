@@ -9,7 +9,7 @@ use serde_json::{Map, Value, json};
 use super::{
     image_mime_for_format, map_http_error, map_laravel_cloud_http_error, parse_openai_audio_response,
     parse_openai_embeddings_response, parse_openai_image_response, parse_openai_transcription_response,
-    push_form_value, require_text_embedding_inputs,
+    push_form_value, redact_api_key, require_text_embedding_inputs,
 };
 use crate::ai::audio::{AudioProviderResponse, AudioRequest, Voice};
 use crate::ai::config::OpenAi;
@@ -80,9 +80,9 @@ impl OpenAiProvider {
 
     fn map_error(&self, response: &client::Response) -> Error {
         if self.laravel_cloud_errors {
-            map_laravel_cloud_http_error(&self.name, response)
+            map_laravel_cloud_http_error(&self.name, self.config.api_key.as_deref(), response)
         } else {
-            map_http_error(&self.name, response)
+            map_http_error(&self.name, self.config.api_key.as_deref(), response)
         }
     }
 
@@ -539,7 +539,7 @@ impl TextProvider for OpenAiProvider {
         }
 
         let sse = streamed.events();
-        let state = OpenAiStreamState::new(self.name.clone(), request.model.clone());
+        let state = OpenAiStreamState::new(self.name.clone(), self.config.api_key.clone(), request.model.clone());
 
         let out = futures_util::stream::unfold(
             (sse, state, Vec::<Result<StepEvent>>::new(), false),
@@ -608,6 +608,7 @@ impl TextProvider for OpenAiProvider {
 
 struct OpenAiStreamState {
     provider: String,
+    api_key: Option<String>,
     model: String,
     response_id: Option<String>,
     text: String,
@@ -624,9 +625,10 @@ struct OpenAiStreamState {
 }
 
 impl OpenAiStreamState {
-    fn new(provider: String, model: String) -> Self {
+    fn new(provider: String, api_key: Option<String>, model: String) -> Self {
         Self {
             provider,
+            api_key,
             model,
             response_id: None,
             text: String::new(),
@@ -819,6 +821,7 @@ impl OpenAiStreamState {
                     .or_else(|| payload.get("message"))
                     .and_then(Value::as_str)
                     .unwrap_or("OpenAI stream error");
+                let message = redact_api_key(message, self.api_key.as_deref());
                 return Err(Error::from(ProviderError::new(&self.provider, None, message, true)));
             }
             _ => {}

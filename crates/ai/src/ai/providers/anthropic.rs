@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashSet};
 use futures_util::StreamExt;
 use serde_json::{Map, Value, json};
 
-use super::{map_http_error, map_laravel_cloud_http_error};
+use super::{map_http_error, map_laravel_cloud_http_error, redact_api_key};
 use crate::ai::config::Anthropic;
 use crate::ai::error::{InsufficientCredits, Overloaded, ProviderError, RateLimited};
 use crate::ai::message::{
@@ -69,9 +69,9 @@ impl AnthropicProvider {
 
     fn map_error(&self, response: &client::Response) -> Error {
         if self.laravel_cloud_errors {
-            map_laravel_cloud_http_error(&self.name, response)
+            map_laravel_cloud_http_error(&self.name, self.config.api_key.as_deref(), response)
         } else {
-            map_http_error(&self.name, response)
+            map_http_error(&self.name, self.config.api_key.as_deref(), response)
         }
     }
 
@@ -224,7 +224,7 @@ impl TextProvider for AnthropicProvider {
         let out = futures_util::stream::unfold(
             (
                 sse,
-                AnthropicStreamState::new(self.name.clone(), request.model.clone()),
+                AnthropicStreamState::new(self.name.clone(), self.config.api_key.clone(), request.model.clone()),
                 Vec::<Result<StepEvent>>::new(),
                 false,
             ),
@@ -298,6 +298,7 @@ impl TextProvider for AnthropicProvider {
 
 struct AnthropicStreamState {
     provider: String,
+    api_key: Option<String>,
     model: String,
     response_id: Option<String>,
     text: String,
@@ -331,9 +332,10 @@ enum BlockTracker {
 }
 
 impl AnthropicStreamState {
-    fn new(provider: String, model: String) -> Self {
+    fn new(provider: String, api_key: Option<String>, model: String) -> Self {
         Self {
             provider,
+            api_key,
             model,
             response_id: None,
             text: String::new(),
@@ -520,7 +522,8 @@ impl AnthropicStreamState {
                     .pointer("/error/type")
                     .and_then(Value::as_str)
                     .unwrap_or_default();
-                return Err(map_anthropic_stream_error(&self.provider, error_type, message));
+                let message = redact_api_key(message, self.api_key.as_deref());
+                return Err(map_anthropic_stream_error(&self.provider, error_type, &message));
             }
             _ => {}
         }
