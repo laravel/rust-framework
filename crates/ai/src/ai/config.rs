@@ -44,6 +44,24 @@ impl From<String> for Model {
     }
 }
 
+/// A kind of AI task, passed to [`Ai::supports`] to ask whether a provider can do it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Modality {
+    /// Text generation, including agents.
+    Text,
+    /// Image generation.
+    Image,
+    /// Audio (speech) generation.
+    Audio,
+    /// Audio transcription.
+    Transcription,
+    /// Embeddings.
+    Embeddings,
+    /// Classification.
+    Classification,
+}
+
 /// Caching settings for embedding generation.
 ///
 /// | Field | Variable | Default |

@@ -305,6 +305,7 @@ http-body-util = "0.1"
 hyper = { version = "1.6", default-features = false, features = ["http1", "server"] }
 hyper-util = { version = "0.1.5", default-features = false, features = ["tokio", "service"] }
 icu_locale_core = "2"
+icu_locale_fallback = "2"
 icu_plurals = "2"
 idna = "1"
 indexmap = { version = "2", features = ["serde"] }

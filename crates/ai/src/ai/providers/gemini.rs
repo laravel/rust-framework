@@ -1162,16 +1162,7 @@ impl TextProvider for GeminiProvider {
                         Some(Err(error)) => {
                             return Some((Err(error.into()), (sse, state, pending_events, true)));
                         }
-                        None => {
-                            if !state.finished {
-                                state.emit_finish(&mut pending_events);
-                                if !pending_events.is_empty() {
-                                    let next = pending_events.remove(0);
-                                    return Some((next, (sse, state, pending_events, true)));
-                                }
-                            }
-                            return None;
-                        }
+                        None => return None,
                     }
                 }
             },
@@ -1203,8 +1194,6 @@ struct GeminiStreamState {
     text: String,
     steps: BTreeMap<usize, Map<String, Value>>,
     partial_args: BTreeMap<usize, String>,
-    final_interaction: Option<Value>,
-    finished: bool,
 }
 
 impl GeminiStreamState {
@@ -1219,8 +1208,6 @@ impl GeminiStreamState {
             text: String::new(),
             steps: BTreeMap::new(),
             partial_args: BTreeMap::new(),
-            final_interaction: None,
-            finished: false,
         }
     }
 
@@ -1251,7 +1238,7 @@ impl GeminiStreamState {
         }
 
         if event_type == "interaction.completed" {
-            self.final_interaction = Some(payload.get("interaction").cloned().unwrap_or_else(|| payload.clone()));
+            self.emit_finish(payload.get("interaction").unwrap_or(payload), out);
             return Ok(());
         }
 
@@ -1372,12 +1359,7 @@ impl GeminiStreamState {
         Ok(())
     }
 
-    fn emit_finish(&mut self, out: &mut Vec<Result<StepEvent>>) {
-        if self.finished {
-            return;
-        }
-        self.finished = true;
-
+    fn emit_finish(&mut self, interaction: &Value, out: &mut Vec<Result<StepEvent>>) {
         if let Some(id) = self.reasoning_id.take() {
             out.push(Ok(StepEvent::ReasoningEnd { id }));
         }
@@ -1387,11 +1369,10 @@ impl GeminiStreamState {
             }));
         }
 
-        let final_payload = self.final_interaction.as_ref().unwrap_or(&Value::Null);
-        let (pre_finish_reason, _) = extract_finish_reason(final_payload, false);
+        let (pre_finish_reason, _) = extract_finish_reason(interaction, false);
 
         let steps: Vec<Value> = if self.steps.is_empty() {
-            final_payload
+            interaction
                 .get("steps")
                 .and_then(Value::as_array)
                 .cloned()
@@ -1424,15 +1405,15 @@ impl GeminiStreamState {
             out.push(Ok(StepEvent::Citation(citation.clone())));
         }
 
-        let usage = extract_usage(final_payload);
-        let (finish_reason, raw_finish_reason) = extract_finish_reason(final_payload, !tool_calls.is_empty());
+        let usage = extract_usage(interaction);
+        let (finish_reason, raw_finish_reason) = extract_finish_reason(interaction, !tool_calls.is_empty());
         let text = if self.text.is_empty() {
             extract_text(&steps)
         } else {
             std::mem::take(&mut self.text)
         };
         let reasoning = extract_reasoning(&steps);
-        let response_id = final_payload.get("id").and_then(Value::as_str).map(str::to_owned);
+        let response_id = interaction.get("id").and_then(Value::as_str).map(str::to_owned);
         let continuation_token = if self.stored { response_id.clone() } else { None };
         let replay_blocks = extract_replay_blocks(&steps);
 
@@ -1612,7 +1593,7 @@ fn decode_arguments(raw: Option<&Value>) -> Value {
     match raw {
         Some(Value::Object(map)) => Value::Object(map.clone()),
         Some(Value::String(text)) if !text.trim().is_empty() => {
-            serde_json::from_str(text).unwrap_or_else(|_| json!({}))
+            serde_json::from_str(text).unwrap_or_else(|_| Value::String(text.clone()))
         }
         _ => json!({}),
     }
@@ -1628,7 +1609,13 @@ fn extract_replay_blocks(steps: &[Value]) -> Vec<ReplayBlock> {
             )
         })
         .cloned()
-        .map(ReplayBlock::new)
+        .map(|mut step| {
+            // Gemini's API defines a call's arguments as an object, so unparsed ones can't be replayed...
+            if step.get("arguments").is_some_and(Value::is_string) {
+                step["arguments"] = json!({});
+            }
+            ReplayBlock::new(step)
+        })
         .collect()
 }
 

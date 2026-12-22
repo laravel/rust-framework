@@ -13,8 +13,8 @@ use super::audio_fake::AudioRecording;
 use super::classification::{ClassificationProviderResponse, ClassificationRequest};
 use super::classification_fake::ClassificationRecording;
 use super::config::{
-    Ai as Settings, Anthropic, CustomProvider, ElevenLabs, EmbeddingsCache, Failover, Gemini, LaravelCloud, Model,
-    OpenAi, OpenAiCompatible, ProviderConfig, TypeSafe, Xai,
+    Ai as Settings, Anthropic, CustomProvider, ElevenLabs, EmbeddingsCache, Failover, Gemini, LaravelCloud, Modality,
+    Model, OpenAi, OpenAiCompatible, ProviderConfig, TypeSafe, Xai,
 };
 use super::embedding_fake::EmbeddingRecording;
 use super::embeddings::{EmbeddingProviderResponse, EmbeddingRequest};
@@ -114,14 +114,15 @@ pub(crate) async fn collect_step_stream_with_usage(
         return Ok(response);
     }
 
-    Err((
-        Error::from(ProviderError::new(
-            provider,
-            None,
-            "provider stream ended without a finish event",
-            true,
-        )),
-        reported_usage,
+    Err((unfinished_stream_error(provider), reported_usage))
+}
+
+pub(crate) fn unfinished_stream_error(provider: &str) -> Error {
+    Error::from(ProviderError::new(
+        provider,
+        None,
+        "provider stream ended without a finish event",
+        true,
     ))
 }
 
@@ -1115,6 +1116,52 @@ impl Registry {
         };
 
         factory(container, definition).await
+    }
+}
+
+impl Settings {
+    /// Whether the provider configured as `name` can do this kind of AI task.
+    ///
+    /// A provider may support a task without naming a default model for it, as OpenAI-compatible
+    /// servers do. Name the model with `.model(..)` when calling one of those.
+    ///
+    /// A failover list supports a task when every provider in it does, except
+    /// [`Modality::Embeddings`], which needs a single provider. A name that isn't configured
+    /// supports nothing.
+    ///
+    /// ```
+    /// use laravel::ai::Modality;
+    /// use laravel::config::ai::Ai;
+    ///
+    /// let ai = Ai::default();
+    ///
+    /// assert!(ai.supports("ollama", Modality::Image));
+    /// assert!(!ai.supports("anthropic", Modality::Image));
+    /// ```
+    #[must_use]
+    pub fn supports(&self, name: &str, modality: Modality) -> bool {
+        match self.provider(name) {
+            Some(ProviderConfig::Failover(failover)) if modality != Modality::Embeddings => {
+                failover.providers.iter().all(|target| {
+                    self.provider(target)
+                        .is_some_and(|config| can_build(target, config, modality))
+                })
+            }
+            Some(config) => can_build(name, config, modality),
+            None => false,
+        }
+    }
+}
+
+fn can_build(name: &str, config: &ProviderConfig, modality: Modality) -> bool {
+    match modality {
+        // Custom drivers always generate text, even without a default model...
+        Modality::Text => matches!(config, ProviderConfig::Custom(_)) || config.default_model().is_some(),
+        Modality::Image => build_image_provider(name, config).is_ok(),
+        Modality::Audio => build_audio_provider(name, config).is_ok(),
+        Modality::Transcription => build_transcription_provider(name, config).is_ok(),
+        Modality::Embeddings => build_embedding_provider(name, config).is_ok(),
+        Modality::Classification => build_classification_provider(name, config).is_ok(),
     }
 }
 

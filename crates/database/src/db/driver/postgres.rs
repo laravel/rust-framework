@@ -192,17 +192,20 @@ impl PgConn {
         })
     }
 
-    pub(crate) async fn column_names(&mut self, sql: &str) -> Result<Vec<String>, DatabaseError> {
-        let statement = self
-            .client
-            .prepare_typed(sql, &[])
-            .await
-            .map_err(|error| self.map_error(&error))?;
-        Ok(statement
-            .columns()
-            .iter()
-            .map(|column| column.name().to_owned())
-            .collect())
+    /// Reads the names from a row of nulls, without running `sql`. Preparing `sql` instead would create
+    /// a named statement, which can collide with another client's behind a transaction-mode pooler.
+    pub(crate) async fn column_names(
+        &mut self,
+        sql: &str,
+        params: &[Value<'static>],
+        time_precision: u8,
+        in_transaction: bool,
+    ) -> Result<Vec<String>, DatabaseError> {
+        let probe = format!("SELECT probe.* FROM (SELECT 1) AS one LEFT JOIN ({sql}) AS probe ON FALSE");
+        let row = self
+            .query_one(&probe, params, time_precision, false, in_transaction)
+            .await?;
+        Ok(row.iter().flat_map(PgRow::column_names).map(str::to_owned).collect())
     }
 
     pub(crate) async fn query_all(

@@ -6,9 +6,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use futures_util::StreamExt;
 use laravel::ai::{
     self, Agent, AgentOptions, AnonymousAgent, Approval, Decisions, Event, FailedToolCall, Keep, Message, Middleware,
-    Model, Next, PendingStep, ProviderOptions, ProviderTarget, Prune, ReasoningEffort, Reply, Schema, StepEvent,
-    StepRequest, StepResponse, StepResult, StepStream, Stop, StoppedBy, TextProvider, Tool, ToolChoice, ToolContext,
-    ToolOutput, Tools, Usage,
+    Modality, Model, Next, PendingStep, ProviderOptions, ProviderTarget, Prune, ReasoningEffort, Reply, Schema,
+    StepEvent, StepRequest, StepResponse, StepResult, StepStream, Stop, StoppedBy, TextProvider, Tool, ToolChoice,
+    ToolContext, ToolOutput, Tools, Usage,
 };
 use laravel::broadcast::Channel;
 use laravel::config::ai::{Ai, Anthropic, Gemini, LaravelCloud, OpenAi, OpenAiCompatible, ProviderConfig};
@@ -648,6 +648,201 @@ async fn tool_approvals_pause_edit_reject_and_mismatch() {
     .await;
 }
 
+#[tokio::test]
+async fn a_new_message_denies_the_tool_calls_waiting_for_approval() {
+    use laravel::config::database::ConnectionConfig;
+
+    let app = Application::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_config(|config, _| {
+            let mut ai_cfg = Ai::default();
+            ai_cfg.add_provider(
+                "anthropic",
+                Anthropic {
+                    api_key: Some("sk-ant-test".into()),
+                    base_url: "https://api.anthropic.test/v1".into(),
+                    ..Default::default()
+                },
+            );
+            config.set(ai_cfg);
+            config.database.default = "primary".into();
+            let mut conn = ConnectionConfig::new("sqlite::memory:");
+            conn.max_connections = 1;
+            config.database.connections.insert("primary".into(), conn);
+        })
+        .create();
+
+    app.scope(async || {
+        mod ai_tables_migration {
+            laravel::ai::tables!();
+        }
+
+        laravel::db::transaction(async |tx| ai_tables_migration::migrate(tx).await)
+            .await
+            .unwrap();
+
+        let refund = json!({ "order_id": 42, "amount_cents": 12_000 });
+        let tool_use = json!({ "type": "tool_use", "id": "toolu_1", "name": "issue_refund", "input": refund });
+        let reply = |content: Value, stop_reason: &str| {
+            client::response().json(json!({
+                "id": "msg_1",
+                "model": "claude-sonnet-4-5",
+                "content": [content],
+                "stop_reason": stop_reason,
+                "usage": { "input_tokens": 10, "output_tokens": 5 }
+            }))
+        };
+        let http_fake = client::fake()
+            .with(
+                "https://api.anthropic.test/v1/messages",
+                client::sequence()
+                    .push(reply(tool_use.clone(), "tool_use"))
+                    .push(reply(json!({ "type": "text", "text": "It shipped." }), "end_turn")),
+            )
+            .prevent_stray_requests();
+
+        let refunded = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let billing = || {
+            RefundAgent {
+                threshold_cents: 5_000,
+                refunded: Arc::clone(&refunded),
+            }
+            .for_user(("users", 1))
+        };
+
+        let paused = billing()
+            .prompt("Refund $120 on order #42")
+            .provider("anthropic")
+            .await
+            .unwrap();
+        assert!(paused.is_awaiting_approval());
+        let conversation = paused.conversation_id.unwrap();
+
+        billing()
+            .resume(&conversation)
+            .prompt("Wait. Did it ship?")
+            .provider("anthropic")
+            .await
+            .unwrap();
+
+        let body: Value = serde_json::from_slice(http_fake.sent()[1].body()).unwrap();
+        assert_eq!(
+            body["messages"],
+            json!([
+                { "role": "user", "content": [{ "type": "text", "text": "Refund $120 on order #42" }] },
+                { "role": "assistant", "content": [tool_use] },
+                { "role": "user", "content": [{
+                    "type": "tool_result",
+                    "tool_use_id": "toolu_1",
+                    "content": "The user sent a new message instead of responding to this tool call.",
+                    "is_error": true
+                }] },
+                { "role": "user", "content": [{ "type": "text", "text": "Wait. Did it ship?" }] }
+            ])
+        );
+
+        // Approving the denied call afterwards fails without issuing the refund...
+        let error = billing()
+            .resume(&conversation)
+            .approvals(Decisions::approve("toolu_1"))
+            .provider("anthropic")
+            .await
+            .unwrap_err();
+        assert_eq!(error.status(), StatusCode::CONFLICT);
+        assert!(refunded.lock().unwrap().is_empty());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn repaired_tool_call_pauses_for_approval_and_resumes_with_the_repaired_arguments() {
+    let app = test_app();
+    app.scope(async || {
+        let refunded = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let make_agent = || RefundAgent {
+            threshold_cents: 5_000,
+            refunded: Arc::clone(&refunded),
+        };
+
+        let _fake = ai::fake().script::<RefundAgent>([Reply::call(
+            "issue_refund",
+            json!({ "order_id": 42, "amount_cents": "12000" }),
+        )]);
+        let paused = make_agent()
+            .prompt("Refund $120 on order #42")
+            .repair_tool_call(|failed| async move {
+                let mut fixed = failed.tool_call;
+                fixed.arguments["amount_cents"] = json!(12_000);
+                Ok(Some(fixed))
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(paused.stopped_by, StoppedBy::Approval);
+        assert_eq!(
+            paused.pending_approvals[0].arguments,
+            json!({ "order_id": 42, "amount_cents": 12_000 })
+        );
+        assert!(refunded.lock().unwrap().is_empty());
+
+        let _fake = ai::fake().script::<RefundAgent>([Reply::text("Refunded.")]);
+        make_agent()
+            .resume_approvals(paused.messages, Decisions::approve_all())
+            .await
+            .unwrap();
+        assert_eq!(*refunded.lock().unwrap(), vec![(42, 12_000)]);
+    })
+    .await;
+}
+
+/// Refund the customer's latest order, in full when no amount is given.
+#[ai::tool(approve = needs_latest_refund_approval)]
+async fn refund_latest_order(amount_cents: Option<u64>) -> Result<String> {
+    Ok(format!("Refunded {amount_cents:?}"))
+}
+
+fn needs_latest_refund_approval(amount_cents: &Option<u64>) -> bool {
+    amount_cents.is_some_and(|cents| cents > 5_000)
+}
+
+#[tokio::test]
+async fn unparsed_arguments_are_repaired_before_approval_when_no_parameter_is_required() {
+    let app = test_app();
+    app.scope(async || {
+        let dynamic = Tool::dynamic(
+            "refund_dynamic",
+            "Refund the latest order.",
+            json!({ "type": "object", "properties": { "amount_cents": { "type": "integer" } } }),
+            |_ctx, args| async move { Ok(ToolOutput::Text(format!("Refunded {args}"))) },
+        )
+        .require_approval_when(|_agent, args| {
+            (args["amount_cents"].as_u64() > Some(5_000)).then(|| Approval::required(None))
+        });
+
+        for tool in [dynamic, refund_latest_order::tool()] {
+            let _fake = ai::fake().script::<AnonymousAgent>([
+                Reply::call(tool.name(), json!("{\"amount_cents\": 12000")),
+                Reply::text("Refunded."),
+            ]);
+            let paused = ai::agent("Handle refunds.")
+                .tool(tool)
+                .prompt("Refund $120")
+                .repair_tool_call(|failed| async move {
+                    let mut fixed = failed.tool_call;
+                    let raw = fixed.arguments.as_str().unwrap();
+                    fixed.arguments = serde_json::from_str(&format!("{raw}}}"))?;
+                    Ok(Some(fixed))
+                })
+                .await
+                .unwrap();
+
+            assert_eq!(paused.stopped_by, StoppedBy::Approval);
+            assert_eq!(paused.pending_approvals[0].arguments, json!({ "amount_cents": 12_000 }));
+        }
+    })
+    .await;
+}
+
 // ---------------------------------------------------------------------------
 // 5. Steering
 // ---------------------------------------------------------------------------
@@ -1222,6 +1417,150 @@ async fn openai_responses_wire_adapter_and_provider_failover() {
 }
 
 #[tokio::test]
+async fn failover_after_a_tool_step_continues_the_run_on_the_next_provider() {
+    use laravel::config::database::ConnectionConfig;
+
+    static REFUNDS: AtomicUsize = AtomicUsize::new(0);
+
+    /// Refund the order.
+    #[ai::tool]
+    async fn issue_refund() -> Result<String> {
+        REFUNDS.fetch_add(1, Ordering::SeqCst);
+        Ok("refunded".into())
+    }
+
+    let app = Application::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_config(|config, _| {
+            let mut ai_cfg = Ai {
+                default: "resilient".into(),
+                ..Default::default()
+            };
+            ai_cfg.add_provider(
+                "primary",
+                OpenAiCompatible::new("https://primary.llm.test/v1").default_model("m1"),
+            );
+            ai_cfg.add_provider(
+                "backup",
+                OpenAiCompatible::new("https://backup.llm.test/v1").default_model("m2"),
+            );
+            ai_cfg.add_provider("resilient", ProviderConfig::failover(["primary", "backup"]));
+            config.set(ai_cfg);
+            config.database.default = "primary".into();
+            let mut conn = ConnectionConfig::new("sqlite::memory:");
+            conn.max_connections = 1;
+            config.database.connections.insert("primary".into(), conn);
+        })
+        .create();
+
+    app.scope(async || {
+        mod ai_tables_migration {
+            laravel::ai::tables!();
+        }
+        laravel::db::transaction(async |tx| ai_tables_migration::migrate(tx).await)
+            .await
+            .unwrap();
+
+        let tool_call_json = json!({
+            "id": "chatcmpl-1",
+            "model": "m1",
+            "choices": [{
+                "index": 0,
+                "message": {
+                    "role": "assistant",
+                    "content": null,
+                    "tool_calls": [{
+                        "id": "call_a",
+                        "type": "function",
+                        "function": { "name": "issue_refund", "arguments": "{}" }
+                    }]
+                },
+                "finish_reason": "tool_calls"
+            }]
+        });
+        let tool_call_sse = concat!(
+            "data: {\"id\":\"chatcmpl-1\",\"model\":\"m1\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_a\",\"type\":\"function\",\"function\":{\"name\":\"issue_refund\",\"arguments\":\"{}\"}}]},\"finish_reason\":null}]}\n\n",
+            "data: {\"id\":\"chatcmpl-1\",\"model\":\"m1\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n",
+            "data: [DONE]\n\n",
+        );
+        let text_json = json!({
+            "id": "chatcmpl-2",
+            "model": "m2",
+            "choices": [{
+                "index": 0,
+                "message": { "role": "assistant", "content": "Refunded." },
+                "finish_reason": "stop"
+            }]
+        });
+        let text_sse = concat!(
+            "data: {\"id\":\"chatcmpl-2\",\"model\":\"m2\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Refunded.\"},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: [DONE]\n\n",
+        );
+
+        let http = client::fake()
+            .with(
+                "https://primary.llm.test/v1/chat/completions",
+                client::sequence()
+                    .push(client::response().json(&tool_call_json))
+                    .push(client::response().status(503))
+                    .push(client::response().body(tool_call_sse))
+                    .push(client::response().status(503)),
+            )
+            .with(
+                "https://backup.llm.test/v1/chat/completions",
+                client::sequence()
+                    .push(client::response().json(&text_json))
+                    .push(client::response().body(text_sse)),
+            )
+            .prevent_stray_requests();
+
+        for streaming in [false, true] {
+            REFUNDS.store(0, Ordering::SeqCst);
+            let prompt = ai::agent("Handle refunds.")
+                .for_user(("user", 1))
+                .prompt("Refund order 42")
+                .tool(issue_refund::tool());
+            let response = if streaming {
+                prompt.stream().finish().await.unwrap()
+            } else {
+                prompt.await.unwrap()
+            };
+
+            assert_eq!(response.output, "Refunded.");
+            assert_eq!(response.provider, "backup");
+            assert_eq!(REFUNDS.load(Ordering::SeqCst), 1);
+
+            let recorded = http.recorded();
+            let backup_body: Value = serde_json::from_slice(recorded.last().unwrap().0.body()).unwrap();
+            let sent_roles: Vec<&str> = backup_body["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|message| message["role"].as_str().unwrap())
+                .collect();
+            assert_eq!(sent_roles, ["system", "user", "assistant", "tool"]);
+
+            #[derive(laravel::db::FromRow)]
+            struct StoredMessage {
+                role: String,
+            }
+            let stored_roles: Vec<String> = laravel::db::table("agent_conversation_messages")
+                .select(["role"])
+                .filter(laravel::db::col("conversation_id").eq(response.conversation_id.as_deref().unwrap()))
+                .order_by(laravel::db::col("id").asc())
+                .get::<StoredMessage>()
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|message| message.role)
+                .collect();
+            assert_eq!(stored_roles, ["user", "assistant", "tool", "assistant"]);
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn laravel_cloud_gateway_routes_anthropic_and_open_responses_and_enforces_rules() {
     use laravel::ai::{Attachment, ProviderOptions, ReplayBlock};
 
@@ -1743,6 +2082,94 @@ async fn gemini_interactions_wire_adapter_handles_json_sse_tools_citations_and_e
         assert_eq!(failed_over.output, "Backup after 429!");
     })
     .await;
+}
+
+/// Refund an order, or the customer's latest order when no ID is given.
+#[ai::tool]
+async fn refund_order(order_id: Option<u64>) -> Result<String> {
+    Ok(format!("Refunded {order_id:?}"))
+}
+
+#[tokio::test]
+async fn streams_cut_off_before_the_provider_finishes_fail_the_step() {
+    let gemini_call = concat!(
+        "data: {\"event_type\":\"step.start\",\"index\":0,\"step\":{\"type\":\"function_call\",\"id\":\"fc_1\",\"name\":\"refund_order\",\"arguments\":{}}}\n\n",
+        "data: {\"event_type\":\"step.delta\",\"index\":0,\"delta\":{\"type\":\"arguments_delta\",\"arguments\":\"{\\\"order_id\\\": 4\"}}\n\n",
+    );
+    let openai_text = concat!(
+        "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_1\",\"model\":\"gpt-6.2-sol\"}}\n\n",
+        "data: {\"type\":\"response.output_text.delta\",\"item_id\":\"msg_1\",\"delta\":\"The capital of\"}\n\n",
+    );
+
+    test_app()
+        .scope(async || {
+            let _http = client::fake()
+                .with("https://gemini.cut.test/*", client::response().body(gemini_call))
+                .with("https://openai.cut.test/*", client::response().body(openai_text))
+                .prevent_stray_requests();
+            let gemini = Gemini::with_api_key("key").base_url("https://gemini.cut.test/v1beta");
+            let openai = OpenAi::with_api_key("key").base_url("https://openai.cut.test/v1");
+
+            for provider in [ProviderTarget::from(gemini), ProviderTarget::from(openai)] {
+                let mut stream = ai::prompt("Hi").tool(refund_order::tool()).provider(provider).stream();
+                let mut error = None;
+                while let Some(event) = stream.next().await {
+                    match event {
+                        Ok(Event::ToolCall(call)) => panic!("the cut-off call was requested: {call:?}"),
+                        Ok(Event::Finished(response)) => panic!("the stream finished: {response:?}"),
+                        Ok(_) => {}
+                        Err(cut_off) => error = Some(cut_off),
+                    }
+                }
+
+                let error = error.expect("the stream should end with an error");
+                assert!(error.is::<ai::ProviderError>(), "unexpected error: {error:?}");
+            }
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn gemini_tool_calls_with_unparsable_arguments_do_not_run() {
+    let call = concat!(
+        "data: {\"event_type\":\"step.start\",\"index\":0,\"step\":{\"type\":\"function_call\",\"id\":\"fc_1\",\"name\":\"refund_order\",\"arguments\":{}}}\n\n",
+        "data: {\"event_type\":\"step.delta\",\"index\":0,\"delta\":{\"type\":\"arguments_delta\",\"arguments\":\"{\\\"order_id\\\": 4\"}}\n\n",
+        "data: {\"event_type\":\"interaction.completed\",\"interaction\":{\"id\":\"int_1\",\"status\":\"requires_action\"}}\n\n",
+    );
+    let answer = concat!(
+        "data: {\"event_type\":\"step.delta\",\"index\":0,\"delta\":{\"type\":\"text\",\"text\":\"Which order?\"}}\n\n",
+        "data: {\"event_type\":\"interaction.completed\",\"interaction\":{\"id\":\"int_2\",\"status\":\"completed\"}}\n\n",
+    );
+
+    test_app()
+        .scope(async || {
+            let http = client::fake()
+                .with(
+                    "https://gemini.args.test/*",
+                    client::sequence()
+                        .push(client::response().body(call))
+                        .push(client::response().body(answer)),
+                )
+                .prevent_stray_requests();
+
+            let response = ai::prompt("Refund my order")
+                .tool(refund_order::tool())
+                .provider(Gemini::with_api_key("key").base_url("https://gemini.args.test/v1beta"))
+                .stream()
+                .finish()
+                .await
+                .unwrap();
+
+            assert_eq!(response.output, "Which order?");
+            let result = &response.steps[0].tool_results[0];
+            assert!(result.failed, "the tool ran: {result:?}");
+            assert_eq!(result.arguments, json!("{\"order_id\": 4"));
+
+            let replayed: Value = serde_json::from_slice(http.recorded()[1].0.body()).unwrap();
+            assert_eq!(replayed["input"][1]["type"], "function_call");
+            assert_eq!(replayed["input"][1]["arguments"], json!({}));
+        })
+        .await;
 }
 
 #[tokio::test]
@@ -6748,4 +7175,116 @@ async fn openai_compatible_keeps_numeric_content() {
             assert_eq!(response.text, "125");
         })
         .await;
+}
+
+#[test]
+fn config_reports_which_modalities_each_provider_supports() {
+    use Modality::{Audio, Classification, Embeddings, Image, Text, Transcription};
+
+    let mut ai = Ai::default();
+    ai.add_provider("custom", ProviderConfig::custom("in-house"));
+    ai.add_provider("media", ProviderConfig::failover(["openai", "gemini"]));
+    ai.add_provider("mixed", ProviderConfig::failover(["openai", "anthropic"]));
+
+    let supported = |name: &str| {
+        [Text, Image, Audio, Transcription, Embeddings, Classification]
+            .into_iter()
+            .filter(|modality| ai.supports(name, *modality))
+            .collect::<Vec<_>>()
+    };
+
+    assert_eq!(supported("anthropic"), [Text]);
+    assert_eq!(supported("openai"), [Text, Image, Audio, Transcription, Embeddings]);
+    assert_eq!(
+        supported("gemini"),
+        [Text, Image, Audio, Transcription, Embeddings, Classification]
+    );
+    assert_eq!(supported("laravel-cloud"), [Text, Embeddings, Classification]);
+    assert_eq!(supported("xai"), [Text, Image]);
+    assert_eq!(supported("eleven"), [Audio, Transcription]);
+    assert_eq!(supported("typesafe"), [Classification]);
+    assert_eq!(supported("ollama"), [Text, Image, Audio, Transcription, Embeddings]);
+    assert_eq!(supported("custom"), [Text]);
+    assert_eq!(supported("media"), [Text, Image, Audio, Transcription]);
+    assert_eq!(supported("mixed"), [Text]);
+    assert_eq!(supported("missing"), []);
+}
+
+#[tokio::test]
+async fn a_step_that_ends_while_its_tools_run_leaves_no_unanswered_calls() {
+    use laravel::config::database::ConnectionConfig;
+
+    let app = Application::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_config(|config, _| {
+            config.set(Ai::default());
+            config.database.default = "primary".into();
+            let mut conn = ConnectionConfig::new("sqlite::memory:");
+            conn.max_connections = 1;
+            config.database.connections.insert("primary".into(), conn);
+        })
+        .create();
+
+    app.scope(async || {
+        mod ai_tables_migration {
+            laravel::ai::tables!();
+        }
+
+        laravel::db::transaction(async |tx| ai_tables_migration::migrate(tx).await)
+            .await
+            .unwrap();
+
+        /// Check how many of a product are in stock.
+        #[ai::tool]
+        async fn check_stock(ctx: ToolContext, product: String) -> Result<String> {
+            ctx.progress(format!("Checking {product}..."));
+            std::future::pending().await
+        }
+
+        let _fake = ai::fake()
+            .reply::<AnonymousAgent>("Hello!")
+            .script::<AnonymousAgent>([Reply::call("check_stock", json!({ "product": "lamp" }))])
+            .script::<AnonymousAgent>([Reply::call("missing_tool", json!({}))])
+            .reply::<AnonymousAgent>("Sure.");
+
+        let first = ai::prompt("Hi").for_user(("users", 1)).await.unwrap();
+        let conversation = first.conversation_id.unwrap();
+
+        // The user stops the answer while the tool runs...
+        let mut stream = ai::prompt("Is the lamp in stock?")
+            .conversation(Some(&conversation), ("users", 1))
+            .tool(check_stock::tool())
+            .stream();
+        while let Some(event) = stream.next().await {
+            if matches!(event.unwrap(), Event::ToolResult { preliminary: true, .. }) {
+                break;
+            }
+        }
+        drop(stream);
+
+        // The model calls a tool the agent doesn't have...
+        let error = ai::prompt("Is the mug in stock?")
+            .conversation(Some(&conversation), ("users", 1))
+            .await
+            .unwrap_err();
+        assert!(error.is::<ai::NoSuchTool>());
+
+        let next = ai::prompt("Never mind.")
+            .conversation(Some(&conversation), ("users", 1))
+            .await
+            .unwrap();
+        assert_eq!(next.messages.iter().flat_map(Message::tool_calls).count(), 0);
+        assert_eq!(
+            next.messages.iter().map(Message::text).collect::<Vec<_>>(),
+            [
+                "Hi",
+                "Hello!",
+                "Is the lamp in stock?",
+                "Is the mug in stock?",
+                "Never mind.",
+                "Sure."
+            ]
+        );
+    })
+    .await;
 }
