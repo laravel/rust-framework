@@ -39,6 +39,8 @@ pub(super) const CHUNK: usize = 1000;
 const THROUGH: &str = "laravel_through_key";
 const ROW: &str = "laravel_row";
 const RANKED: &str = "laravel_ranked";
+const DISTINCT: &str = "laravel_distinct";
+const VALUE: &str = "laravel_value";
 const PARTITION: &str = "laravel_partition";
 const EXTREME: &str = "laravel_extreme";
 /// The alias of a through relation's intermediate table when the parent or related model reads
@@ -2330,10 +2332,13 @@ impl Plan<'_> {
 
     /// Runs `aggregate` over `keys`: a single-parent query when [`per_parent`](Self::per_parent)
     /// has one, or chunked correlated/grouped queries otherwise.
+    ///
+    /// The `identity` columns tell one related row from another when the query is `distinct`.
     async fn run_aggregate(
         &self,
         owners: Builder,
         related: Builder,
+        identity: Vec<Selection>,
         keys: &[Expr],
         aggregate: &Aggregate,
         location: &'static Location<'static>,
@@ -2371,16 +2376,28 @@ impl Plan<'_> {
             return Ok(AggregateOutcome::Rows(all_rows));
         }
 
-        let mut grouped = related.called_at(location);
-        grouped.select.columns = vec![through.clone().alias(THROUGH), aggregate.select()];
-        grouped.select.group_by = vec![through.clone()];
+        let related = related.called_at(location);
         for chunk_keys in keys.chunks(CHUNK) {
-            let chunk = self.apply_pick(
-                grouped
+            let mut chunk = self.apply_pick(
+                related
                     .clone()
                     .filter(through.clone().is_in(chunk_keys.iter().cloned())),
                 Some(chunk_keys),
             );
+            let mut through = through.clone();
+            let mut aggregate = aggregate.clone();
+            if chunk.select.distinct {
+                chunk.select.columns.clone_from(&identity);
+                let key = std::mem::replace(&mut through, col(format!("{DISTINCT}.{THROUGH}")));
+                chunk.select.columns.push(key.alias(THROUGH));
+                if let Some(column) = aggregate.column_mut() {
+                    let value = std::mem::replace(column, col(format!("{DISTINCT}.{VALUE}")));
+                    chunk.select.columns.push(value.alias(VALUE));
+                }
+                chunk = chunk.wrapped(DISTINCT);
+            }
+            chunk.select.columns = vec![through.clone().alias(THROUGH), aggregate.select()];
+            chunk.select.group_by = vec![through];
             all_rows.extend(chunk.into_query().select().await?);
         }
 
@@ -2504,8 +2521,10 @@ where
             let key_exprs: Vec<Expr> = keys.iter().cloned().map(IntoExpr::into_expr).collect();
             let owners = on_parents(__query::<P>(), parents).into_untyped();
             let related = on_parents(query, parents).into_untyped();
+            let mut identity = vec![col(format!("{}.{}", plan.related_table, plan.related_key_name)).into()];
+            S::Join::__select(&mut identity);
             match plan
-                .run_aggregate(owners, related, &key_exprs, aggregate, location)
+                .run_aggregate(owners, related, identity, &key_exprs, aggregate, location)
                 .await?
             {
                 AggregateOutcome::Exists(found) => {
@@ -2800,13 +2819,29 @@ where
 /// Applies `query`'s limit and offset to each parent's rows.
 ///
 /// The query numbers the rows of each key in the query's order, then keeps the rows whose
-/// numbers are in range.
-fn ranked(mut query: Builder, through: Expr, related_table: &str, related_key_name: &str) -> Builder {
+/// numbers are in range. A `distinct` query's repeated rows count once, at the first one's place.
+fn ranked(mut query: Builder, mut through: Expr, related_table: &str, related_key_name: &str) -> Builder {
     let limit = query.select.limit.take();
     let offset = query.select.offset.take().unwrap_or(0);
     let mut order = std::mem::take(&mut query.select.order_by);
     if order.is_empty() {
         order.push(col(format!("{related_table}.{related_key_name}")).asc());
+    }
+    if query.select.distinct {
+        let columns: Vec<Expr> = query
+            .select
+            .columns
+            .iter()
+            .filter_map(Selection::output_name)
+            .map(|name| col(format!("{DISTINCT}.{name}")))
+            .collect();
+        query.select.distinct = false;
+        query.select.columns.push(row_number(vec![through], order).alias(ROW));
+        query = query.wrapped(DISTINCT);
+        query.select.columns = columns.iter().cloned().map(Selection::from).collect();
+        query.select.group_by = columns;
+        through = col(format!("{DISTINCT}.{THROUGH}"));
+        order = vec![col(format!("{DISTINCT}.{ROW}")).min().asc()];
     }
     query.select.columns.push(row_number(vec![through], order).alias(ROW));
 

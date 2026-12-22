@@ -287,6 +287,14 @@ impl Aggregate {
         self.expr().alias(AGGREGATE)
     }
 
+    /// Returns the column that the aggregate reads, or `None` when it only counts rows.
+    pub(super) const fn column_mut(&mut self) -> Option<&mut Expr> {
+        match self {
+            Self::Count | Self::Exists => None,
+            Self::Column { column, .. } => Some(column),
+        }
+    }
+
     /// Returns the column and ordering direction for a `max` or `min` aggregate, or `None` for any
     /// other aggregate.
     pub(super) fn extreme_column(&self) -> Option<(&Expr, Direction)> {
