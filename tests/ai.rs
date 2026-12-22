@@ -2173,6 +2173,97 @@ async fn gemini_tool_calls_with_unparsable_arguments_do_not_run() {
 }
 
 #[tokio::test]
+async fn openai_compatible_streams_keep_parallel_tool_calls_apart() {
+    let paris = r#"{"city":"Paris"}"#;
+    let rome = r#"{"city":"Rome"}"#;
+    let whole =
+        |id: &str, arguments: &str| json!({ "id": id, "function": { "name": "weather", "arguments": arguments } });
+    let at_index = |index: u64, mut tool_call: Value| {
+        tool_call["index"] = json!(index);
+        tool_call
+    };
+    let continuation = |arguments: &str| json!({ "function": { "arguments": arguments } });
+
+    let streams = [
+        ("no index", vec![whole("call_a", paris), whole("call_b", rome)]),
+        (
+            "one shared index",
+            vec![at_index(0, whole("call_a", paris)), at_index(0, whole("call_b", rome))],
+        ),
+        (
+            "continuations without an index or ID",
+            vec![
+                whole("call_a", ""),
+                continuation(paris),
+                whole("call_b", ""),
+                continuation(rome),
+            ],
+        ),
+        (
+            "interleaved continuations with only an index",
+            vec![
+                at_index(0, whole("call_a", "")),
+                at_index(1, whole("call_b", "")),
+                at_index(1, continuation(rome)),
+                at_index(0, continuation(paris)),
+            ],
+        ),
+    ];
+
+    test_app()
+        .scope(async || {
+            for (case, tool_calls) in streams {
+                let mut chunks: Vec<String> = tool_calls
+                    .iter()
+                    .map(|tool_call| {
+                        let chunk = json!({ "choices": [{ "index": 0, "delta": { "tool_calls": [tool_call] } }] });
+                        format!("data: {chunk}\n\n")
+                    })
+                    .collect();
+                chunks.push(
+                    "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n".into(),
+                );
+                chunks.push("data: [DONE]\n\n".into());
+                let _http = client::fake()
+                    .with("https://parallel.llm.test/*", client::response().body(chunks.concat()))
+                    .prevent_stray_requests();
+
+                let mut stream = ai::prompt("What is the weather in Paris and in Rome?")
+                    .tool(Tool::client(
+                        "weather",
+                        "The weather in a city.",
+                        json!({ "type": "object" }),
+                    ))
+                    .provider(OpenAiCompatible::new("https://parallel.llm.test/v1").default_model("llama-3.3"))
+                    .stream();
+                let mut started = Vec::new();
+                let mut calls = Vec::new();
+                while let Some(event) = stream.next().await {
+                    match event.unwrap() {
+                        Event::ToolInputStart { id, .. } => started.push(id),
+                        Event::ToolInputDelta { id, .. } => {
+                            assert!(started.contains(&id), "{case}: `{id}` streamed input before it started");
+                        }
+                        Event::ToolCall(call) => calls.push((call.id, call.arguments)),
+                        _ => {}
+                    }
+                }
+
+                assert_eq!(started, ["call_a", "call_b"], "{case}");
+                assert_eq!(
+                    calls,
+                    [
+                        ("call_a".to_owned(), json!({ "city": "Paris" })),
+                        ("call_b".to_owned(), json!({ "city": "Rome" })),
+                    ],
+                    "{case}"
+                );
+            }
+        })
+        .await;
+}
+
+#[tokio::test]
 async fn runtime_byok_providers_failover_custom_instances_and_fakes() {
     let app = test_app();
 

@@ -458,6 +458,13 @@ impl TextProvider for OpenAiCompatibleProvider {
     }
 }
 
+struct PartialToolCall {
+    index: u64,
+    id: String,
+    name: String,
+    arguments: String,
+}
+
 struct ChatStreamState {
     provider: String,
     model: String,
@@ -469,7 +476,7 @@ struct ChatStreamState {
     raw_finish_reason: Option<String>,
     text_started: bool,
     reasoning_started: bool,
-    calls: BTreeMap<usize, (String, String, String)>,
+    calls: Vec<PartialToolCall>,
     finished: bool,
 }
 
@@ -486,7 +493,7 @@ impl ChatStreamState {
             raw_finish_reason: None,
             text_started: false,
             reasoning_started: false,
-            calls: BTreeMap::new(),
+            calls: Vec::new(),
             finished: false,
         }
     }
@@ -550,44 +557,8 @@ impl ChatStreamState {
             }
 
             if let Some(tool_deltas) = delta.get("tool_calls").and_then(Value::as_array) {
-                for tc in tool_deltas {
-                    let index = tc.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
-                    let entry = self.calls.entry(index).or_insert_with(|| {
-                        let id = tc
-                            .get("id")
-                            .and_then(Value::as_str)
-                            .map(str::to_owned)
-                            .unwrap_or_else(|| format!("call_{index}"));
-                        let name = tc
-                            .pointer("/function/name")
-                            .and_then(Value::as_str)
-                            .unwrap_or_default()
-                            .to_owned();
-                        out.push(Ok(StepEvent::ToolInputStart {
-                            id: id.clone(),
-                            tool_name: name.clone(),
-                        }));
-                        (id, name, String::new())
-                    });
-                    if let Some(id) = tc.get("id").and_then(Value::as_str)
-                        && !id.is_empty()
-                    {
-                        entry.0 = id.to_owned();
-                    }
-                    if let Some(name) = tc.pointer("/function/name").and_then(Value::as_str)
-                        && !name.is_empty()
-                    {
-                        entry.1 = name.to_owned();
-                    }
-                    if let Some(args_delta) = tc.pointer("/function/arguments").and_then(Value::as_str)
-                        && !args_delta.is_empty()
-                    {
-                        entry.2.push_str(args_delta);
-                        out.push(Ok(StepEvent::ToolInputDelta {
-                            id: entry.0.clone(),
-                            delta: args_delta.to_owned(),
-                        }));
-                    }
+                for tool_delta in tool_deltas {
+                    self.handle_tool_delta(tool_delta, out);
                 }
             }
         }
@@ -596,6 +567,63 @@ impl ChatStreamState {
             self.raw_finish_reason = Some(reason.to_owned());
             self.finish_reason = map_chat_finish(reason);
         }
+    }
+
+    fn handle_tool_delta(&mut self, tool_delta: &Value, out: &mut Vec<Result<StepEvent>>) {
+        let text_at = |pointer| {
+            tool_delta
+                .pointer(pointer)
+                .and_then(Value::as_str)
+                .filter(|text| !text.is_empty())
+        };
+        let index = tool_delta.get("index").and_then(Value::as_u64);
+        let id = text_at("/id");
+        let name = text_at("/function/name");
+
+        let position = self.position_of_call(index, id, name).unwrap_or_else(|| {
+            let index = index.unwrap_or(self.calls.len() as u64);
+            let call = PartialToolCall {
+                index,
+                id: id.map_or_else(|| format!("call_{index}"), str::to_owned),
+                name: name.unwrap_or_default().to_owned(),
+                arguments: String::new(),
+            };
+            out.push(Ok(StepEvent::ToolInputStart {
+                id: call.id.clone(),
+                tool_name: call.name.clone(),
+            }));
+            self.calls.push(call);
+            self.calls.len() - 1
+        });
+        let call = &mut self.calls[position];
+
+        if let Some(name) = name {
+            call.name = name.to_owned();
+        }
+        if let Some(arguments) = text_at("/function/arguments") {
+            call.arguments.push_str(arguments);
+            out.push(Ok(StepEvent::ToolInputDelta {
+                id: call.id.clone(),
+                delta: arguments.to_owned(),
+            }));
+        }
+    }
+
+    /// The position of the call a delta continues, or `None` when the delta starts a new call.
+    ///
+    /// Some endpoints omit `index` or send the same one for every call, so a function named under a new ID is a new call.
+    fn position_of_call(&self, index: Option<u64>, id: Option<&str>, name: Option<&str>) -> Option<usize> {
+        let shares_index = |call: &PartialToolCall| index.is_none_or(|index| call.index == index);
+        let same_id = self
+            .calls
+            .iter()
+            .rposition(|call| shares_index(call) && id == Some(call.id.as_str()));
+
+        if same_id.is_some() || (id.is_some() && name.is_some()) {
+            return same_id;
+        }
+
+        self.calls.iter().rposition(shares_index)
     }
 
     fn emit_finish(&mut self, out: &mut Vec<Result<StepEvent>>) {
@@ -616,15 +644,15 @@ impl ChatStreamState {
         }
 
         let mut tool_calls = Vec::new();
-        for (_, (id, name, raw_args)) in std::mem::take(&mut self.calls) {
-            let arguments: Value = if raw_args.trim().is_empty() {
+        for partial in std::mem::take(&mut self.calls) {
+            let arguments: Value = if partial.arguments.trim().is_empty() {
                 json!({})
             } else {
-                serde_json::from_str(&raw_args).unwrap_or_else(|_| Value::String(raw_args))
+                serde_json::from_str(&partial.arguments).unwrap_or(Value::String(partial.arguments))
             };
             let call = ToolCall {
-                id,
-                name,
+                id: partial.id,
+                name: partial.name,
                 arguments,
                 result_id: None,
             };
