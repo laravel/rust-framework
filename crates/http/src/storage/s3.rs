@@ -1,12 +1,12 @@
-use super::bucket::{Bucket, Head, ListPage, Object, Range, backend, invalid_response};
+use super::bucket::{Bucket, Head, ListPage, Object, Range, backend, invalid_response, refused_delete};
 use super::{Metadata, error};
-use crate::Result;
 use crate::config::filesystems::S3Disk;
+use crate::{Error, Result};
 use aws_sdk_s3::{
     Client,
     config::{Credentials, Region, timeout::TimeoutConfig},
     primitives::{ByteStream as AwsStream, DateTime},
-    types::{CompletedMultipartUpload, CompletedPart},
+    types::{CompletedMultipartUpload, CompletedPart, Delete, ObjectIdentifier},
 };
 use aws_smithy_http_client::tls::{Provider, rustls_provider::CryptoMode};
 use bytes::Bytes;
@@ -264,6 +264,40 @@ impl Bucket for S3 {
             .await
             .map_err(backend)?;
         Ok(())
+    }
+
+    async fn delete_batch(&self, keys: &[String]) -> Result<Vec<(String, Error)>> {
+        let objects = keys
+            .iter()
+            .map(|key| ObjectIdentifier::builder().key(self.key(key)).build())
+            .collect::<std::result::Result<_, _>>()
+            .map_err(backend)?;
+        let delete = Delete::builder()
+            .set_objects(Some(objects))
+            .quiet(true)
+            .build()
+            .map_err(backend)?;
+        let output = self
+            .client()
+            .await
+            .delete_objects()
+            .bucket(&self.config.bucket)
+            .delete(delete)
+            .send()
+            .await
+            .map_err(backend)?;
+        output
+            .errors()
+            .iter()
+            .map(|error| {
+                let key = error.key().and_then(|key| key.strip_prefix(&self.config.prefix));
+                refused_delete(
+                    key.map(str::to_owned),
+                    error.code().unwrap_or_default(),
+                    error.message().unwrap_or_default(),
+                )
+            })
+            .collect()
     }
 
     async fn list_page(&self, prefix: &str, delimiter: bool, max_keys: u16, token: Option<&str>) -> Result<ListPage> {

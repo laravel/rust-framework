@@ -1,13 +1,13 @@
-use std::{fmt, path::PathBuf, pin::Pin, sync::Arc, time::SystemTime};
+use std::{collections::HashSet, fmt, path::PathBuf, pin::Pin, sync::Arc, time::SystemTime};
 
 use bytes::{Bytes, BytesMut};
 use futures_util::future::BoxFuture;
 use tokio::io::{AsyncSeekExt, AsyncWriteExt};
 
 use super::{NotFound, bucket::Bucket as _, error, local::Local};
-use crate::Result;
 use crate::config::filesystems::Promotion;
 use crate::stream::{Stream, StreamExt, TryStreamExt};
+use crate::{Error, Result};
 
 /// A stream of a file's contents, in chunks. When the read fails partway, the stream yields an
 /// error.
@@ -553,6 +553,80 @@ impl Disk {
         })
     }
 
+    /// Deletes several files. S3 and Laravel Cloud disks delete up to 1,000 files with each request.
+    /// Deleting a missing file succeeds. A read-through disk deletes the files from its fallback,
+    /// then from its primary.
+    ///
+    /// When some files can't be deleted, the others still are, and the error lists the files that
+    /// are left:
+    ///
+    /// ```no_run
+    /// use laravel::storage::{self, DeleteFailed};
+    ///
+    /// # async fn example(reports: Vec<String>) -> laravel::Result<()> {
+    /// if let Err(error) = storage::disk("s3")?.delete_many(&reports).await {
+    ///     let Some(failed) = error.downcast_ref::<DeleteFailed>() else {
+    ///         return Err(error);
+    ///     };
+    ///     for (path, reason) in failed.failures() {
+    ///         tracing::warn!("{path} is still on the disk: {reason:#}");
+    ///     }
+    /// }
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Fails with [`InvalidPath`](super::InvalidPath) for an invalid path, before deleting any
+    /// file, or with [`DeleteFailed`](super::DeleteFailed) when some files can't be deleted.
+    ///
+    /// # Panics
+    ///
+    /// On a local disk, panics outside an application context.
+    #[track_caller]
+    pub fn delete_many(&self, paths: impl IntoIterator<Item: AsRef<str>>) -> impl Future<Output = Result<()>> + Send {
+        let paths = paths
+            .into_iter()
+            .map(|path| normalize(path.as_ref(), false))
+            .collect::<Result<Vec<_>>>();
+
+        crate::error::returned_here(async move {
+            let failures = self.delete_many_inner(&paths?).await;
+            if failures.is_empty() {
+                return Ok(());
+            }
+
+            Err(error::delete_failed(failures))
+        })
+    }
+
+    fn delete_many_inner<'a>(&'a self, paths: &'a [String]) -> BoxFuture<'a, Vec<(String, Error)>> {
+        Box::pin(async move {
+            match &*self.0 {
+                Backend::Store(store) => store.delete_many(paths).await,
+                Backend::ReadThrough { primary, fallback, .. } => {
+                    let mut failures = Vec::new();
+                    for (path, error) in fallback.delete_many_inner(paths).await {
+                        // A read-only fallback also refuses paths that it has no file for...
+                        if !matches!(fallback.exists(&path).await, Ok(false)) {
+                            failures.push((path, error));
+                        }
+                    }
+
+                    let kept: HashSet<&str> = failures.iter().map(|(path, _)| path.as_str()).collect();
+                    let paths: Vec<String> = paths
+                        .iter()
+                        .filter(|path| !kept.contains(path.as_str()))
+                        .cloned()
+                        .collect();
+                    failures.extend(primary.delete_many_inner(&paths).await);
+
+                    failures
+                }
+            }
+        })
+    }
+
     /// Copies a file to `destination` on this disk, replacing any file there.
     ///
     /// # Errors
@@ -827,13 +901,15 @@ impl Disk {
         })
     }
 
-    /// Deletes a directory and everything in it. A read-through disk deletes the directory from
-    /// its fallback, then from its primary.
+    /// Deletes a directory and everything in it. S3 and Laravel Cloud disks delete up to 1,000 files
+    /// with each request. A read-through disk deletes the directory from its fallback, then from its
+    /// primary.
     ///
     /// # Errors
     ///
     /// Fails with [`InvalidPath`](super::InvalidPath) for an invalid path, including the disk's
-    /// root, or when the disk can't be written.
+    /// root, or when the disk can't be written. When a bucket can't delete some of the files, fails
+    /// with [`DeleteFailed`](super::DeleteFailed) after the first request that left files behind.
     ///
     /// # Panics
     ///
@@ -932,6 +1008,16 @@ impl Store {
 
     async fn delete(&self, path: &str) -> Result<()> {
         on_driver!(self, driver => driver.delete(path).await).map_err(|error| self.failed("delete", path, error))
+    }
+
+    async fn delete_many(&self, paths: &[String]) -> Vec<(String, Error)> {
+        on_driver!(self, driver => driver.delete_many(paths).await)
+            .into_iter()
+            .map(|(path, error)| {
+                let error = self.failed("delete", &path, error);
+                (path, error)
+            })
+            .collect()
     }
 
     async fn make_directory(&self, path: &str) -> Result<()> {

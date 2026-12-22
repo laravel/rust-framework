@@ -6,7 +6,7 @@ use futures_util::StreamExt;
 use futures_util::future::BoxFuture;
 use serde_json::{Map, Value, json};
 
-use super::{encode_questions, map_gemini_http_error, parse_classification_response};
+use super::{encode_questions, map_gemini_http_error, parse_classification_response, redact_api_key};
 use crate::ai::audio::{AudioProviderResponse, AudioRequest, Voice};
 use crate::ai::classification::{ClassificationInput, ClassificationProviderResponse, ClassificationRequest};
 use crate::ai::config::Gemini;
@@ -55,6 +55,10 @@ impl GeminiProvider {
             name: name.to_owned(),
             config,
         }
+    }
+
+    fn map_error(&self, response: &client::Response) -> Error {
+        map_gemini_http_error(&self.name, self.config.api_key.as_deref(), response)
     }
 
     fn api_key(&self) -> Result<&str> {
@@ -112,7 +116,7 @@ impl GeminiProvider {
 
         let response = req.await?;
         if !response.successful() {
-            return Err(map_gemini_http_error(&self.name, &response));
+            return Err(self.map_error(&response));
         }
 
         let payload: Value = response.json().map_err(|error| {
@@ -169,7 +173,7 @@ impl GeminiProvider {
 
         let response = req.await?;
         if !response.successful() {
-            return Err(map_gemini_http_error(&self.name, &response));
+            return Err(self.map_error(&response));
         }
 
         let payload: Value = response.json().map_err(|error| {
@@ -394,7 +398,7 @@ impl GeminiProvider {
 
         let response = req.await?;
         if !response.successful() {
-            return Err(map_gemini_http_error(&self.name, &response));
+            return Err(self.map_error(&response));
         }
 
         response.json().map_err(|error| {
@@ -1116,11 +1120,16 @@ impl TextProvider for GeminiProvider {
 
         if !streamed.successful() {
             let full = streamed.into_response().await?;
-            return Err(map_gemini_http_error(&self.name, &full));
+            return Err(self.map_error(&full));
         }
 
         let sse = streamed.events();
-        let state = GeminiStreamState::new(self.name.clone(), request.model.clone(), stored);
+        let state = GeminiStreamState::new(
+            self.name.clone(),
+            self.config.api_key.clone(),
+            request.model.clone(),
+            stored,
+        );
 
         let out = futures_util::stream::unfold(
             (sse, state, Vec::<Result<StepEvent>>::new(), false),
@@ -1175,17 +1184,18 @@ impl TextProvider for GeminiProvider {
         let (body, stored) = self.build_body(request, false);
         let response = self.prepare_http(request, body, false)?.await?;
         if !response.successful() {
-            return Err(map_gemini_http_error(&self.name, &response));
+            return Err(self.map_error(&response));
         }
 
         let payload: Value = response.json()?;
-        validate_response(&self.name, &payload)?;
+        validate_response(&self.name, self.config.api_key.as_deref(), &payload)?;
         Ok(parse_response(&self.name, &request.model, &payload, stored))
     }
 }
 
 struct GeminiStreamState {
     provider: String,
+    api_key: Option<String>,
     model: String,
     stored: bool,
     message_id: String,
@@ -1197,9 +1207,10 @@ struct GeminiStreamState {
 }
 
 impl GeminiStreamState {
-    fn new(provider: String, model: String, stored: bool) -> Self {
+    fn new(provider: String, api_key: Option<String>, model: String, stored: bool) -> Self {
         Self {
             provider,
+            api_key,
             model,
             stored,
             message_id: format!("msg_{}", ulid::Ulid::generate().to_string().to_ascii_lowercase()),
@@ -1226,6 +1237,7 @@ impl GeminiStreamState {
                 .pointer("/error/message")
                 .and_then(Value::as_str)
                 .unwrap_or("Unknown Gemini streaming error");
+            let message = redact_api_key(message, self.api_key.as_deref());
             return Err(Error::from(ProviderError::new(&self.provider, None, message, false)));
         }
 
@@ -1456,7 +1468,7 @@ fn append_step_text(
     }
 }
 
-fn validate_response(provider: &str, payload: &Value) -> Result<()> {
+fn validate_response(provider: &str, api_key: Option<&str>, payload: &Value) -> Result<()> {
     if let Some(err) = payload.get("error") {
         let code = err.get("code").and_then(Value::as_str).unwrap_or("unknown");
         let message = err
@@ -1466,7 +1478,7 @@ fn validate_response(provider: &str, payload: &Value) -> Result<()> {
         return Err(Error::from(ProviderError::new(
             provider,
             None,
-            format!("Gemini Error: [{code}] {message}"),
+            redact_api_key(&format!("Gemini Error: [{code}] {message}"), api_key),
             false,
         )));
     }
@@ -1486,7 +1498,7 @@ fn validate_response(provider: &str, payload: &Value) -> Result<()> {
         return Err(Error::from(ProviderError::new(
             provider,
             None,
-            format!("Gemini Error: [{code}] {message}"),
+            redact_api_key(&format!("Gemini Error: [{code}] {message}"), api_key),
             false,
         )));
     }

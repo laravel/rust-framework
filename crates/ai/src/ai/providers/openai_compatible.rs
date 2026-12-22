@@ -37,6 +37,10 @@ impl OpenAiCompatibleProvider {
         }
     }
 
+    fn map_error(&self, response: &client::Response) -> Error {
+        map_http_error(&self.name, self.config.api_key.as_deref(), response)
+    }
+
     fn endpoint(&self) -> String {
         format!("{}/chat/completions", self.config.base_url.trim_end_matches('/'))
     }
@@ -72,7 +76,7 @@ impl OpenAiCompatibleProvider {
 
         let response = req.await?;
         if !response.successful() {
-            return Err(map_http_error(&self.name, &response));
+            return Err(self.map_error(&response));
         }
 
         let payload: Value = response.json().map_err(|error| {
@@ -251,7 +255,7 @@ impl OpenAiCompatibleProvider {
             .await?;
 
         if !response.successful() {
-            return Err(map_http_error(&self.name, &response));
+            return Err(self.map_error(&response));
         }
 
         let payload: Value = response.json().map_err(|error| {
@@ -295,7 +299,7 @@ impl OpenAiCompatibleProvider {
             .await?;
 
         if !response.successful() {
-            return Err(map_http_error(&self.name, &response));
+            return Err(self.map_error(&response));
         }
 
         Ok(parse_openai_audio_response(request, &response_format, &response))
@@ -330,7 +334,7 @@ impl OpenAiCompatibleProvider {
             .await?;
 
         if !response.successful() {
-            return Err(map_http_error(&self.name, &response));
+            return Err(self.map_error(&response));
         }
 
         let payload: Value = response.json().map_err(|error| {
@@ -379,7 +383,7 @@ impl TextProvider for OpenAiCompatibleProvider {
 
         if !streamed.successful() {
             let full = streamed.into_response().await?;
-            return Err(map_http_error(&self.name, &full));
+            return Err(self.map_error(&full));
         }
 
         let sse = streamed.events();
@@ -450,7 +454,7 @@ impl TextProvider for OpenAiCompatibleProvider {
         let body = self.build_body(request, false);
         let response = self.prepare_http(request, body).await?;
         if !response.successful() {
-            return Err(map_http_error(&self.name, &response));
+            return Err(self.map_error(&response));
         }
 
         let payload: Value = response.json()?;

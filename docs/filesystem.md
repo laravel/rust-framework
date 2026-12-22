@@ -535,6 +535,31 @@ use laravel::storage;
 storage::delete("avatars/1.png").await?;
 ```
 
+To delete several files at once, pass their paths to `delete_many`. On S3 and Laravel Cloud disks, each request deletes up to 1,000 files:
+
+```rust
+storage::delete_many([
+    "reports/january.csv", 
+    "reports/february.csv"
+]).await?;
+```
+
+If some of the files can't be deleted, Laravel still deletes the others and returns a `storage::DeleteFailed` error, which lists each remaining path and the reason:
+
+```rust
+use laravel::storage::{self, DeleteFailed};
+
+if let Err(error) = storage::delete_many(&paths).await {
+    let Some(failed) = error.downcast_ref::<DeleteFailed>() else {
+        return Err(error);
+    };
+
+    for (path, reason) in failed.failures() {
+        tracing::warn!("{path} is still on the disk: {reason:#}");
+    }
+}
+```
+
 <a name="directories"></a>
 ## Directories
 

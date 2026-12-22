@@ -91,7 +91,7 @@ pub(crate) async fn send_evaluate_request(
 
     let response = req.await?;
     if !response.successful() {
-        return Err(map_http_error(provider, &response));
+        return Err(map_http_error(provider, Some(api_key), &response));
     }
 
     let payload: Value = response.json().map_err(|error| {

@@ -429,8 +429,25 @@ fn decode_embedding_value(provider: &str, value: &Value) -> Result<Vec<f32>> {
     )))
 }
 
+/// Replace the request's API key in a provider's message, since some endpoints quote the key they refuse.
+pub(crate) fn redact_api_key(message: &str, api_key: Option<&str>) -> String {
+    match api_key.filter(|key| !key.is_empty()) {
+        Some(key) => message.replace(key, "[redacted]"),
+        None => message.to_owned(),
+    }
+}
+
+/// The response's body, or its status's reason phrase when the body is empty.
+fn response_text<'a>(response: &Response, body: &'a str) -> &'a str {
+    if body.trim().is_empty() {
+        response.status().canonical_reason().unwrap_or("request failed")
+    } else {
+        body.trim()
+    }
+}
+
 /// Map an unsuccessful HTTP response from a provider into a typed AI error.
-pub(crate) fn map_http_error(provider: &str, response: &Response) -> Error {
+pub(crate) fn map_http_error(provider: &str, api_key: Option<&str>, response: &Response) -> Error {
     let status = response.status().as_u16();
     let retry_after = parse_retry_after(response.header("retry-after"));
     let body = response.text();
@@ -442,14 +459,8 @@ pub(crate) fn map_http_error(provider: &str, response: &Response) -> Error {
                 .or_else(|| v.get("message"))
                 .and_then(Value::as_str)
         })
-        .unwrap_or_else(|| {
-            if body.trim().is_empty() {
-                response.status().canonical_reason().unwrap_or("request failed")
-            } else {
-                body.trim()
-            }
-        })
-        .to_owned();
+        .unwrap_or_else(|| response_text(response, &body));
+    let message = redact_api_key(message, api_key);
 
     let lower = message.to_ascii_lowercase();
     if status == 402
@@ -485,7 +496,7 @@ pub(crate) fn map_http_error(provider: &str, response: &Response) -> Error {
 /// Mirrors `HandlesLaravelCloudErrors`: treats `401`, `403`, and `429` (`error.code == "rate_limited"`
 /// without a `Retry-After` header) as non-failoverable invalid API key errors, and treats
 /// `[500, 502, 503, 504, 520, 522, 524, 529]` as transiently overloaded.
-pub(crate) fn map_laravel_cloud_http_error(provider: &str, response: &Response) -> Error {
+pub(crate) fn map_laravel_cloud_http_error(provider: &str, api_key: Option<&str>, response: &Response) -> Error {
     let status = response.status().as_u16();
     let retry_after_header = response.header("retry-after").unwrap_or_default();
     let retry_after = parse_retry_after(Some(retry_after_header).filter(|h| !h.is_empty()));
@@ -501,14 +512,8 @@ pub(crate) fn map_laravel_cloud_http_error(provider: &str, response: &Response) 
                 .or_else(|| v.get("message"))
                 .and_then(Value::as_str)
         })
-        .unwrap_or_else(|| {
-            if body.trim().is_empty() {
-                response.status().canonical_reason().unwrap_or("request failed")
-            } else {
-                body.trim()
-            }
-        })
-        .to_owned();
+        .unwrap_or_else(|| response_text(response, &body));
+    let message = redact_api_key(message, api_key);
 
     if status == 401
         || status == 403
@@ -542,7 +547,7 @@ pub(crate) fn map_laravel_cloud_http_error(provider: &str, response: &Response) 
 ///
 /// Unwraps list-wrapped Gemini error payloads (`0.error`) and classifies `401`, `400` with
 /// `API_KEY_INVALID`, and `403` unregistered/leaked-key responses as non-failoverable.
-pub(crate) fn map_gemini_http_error(provider: &str, response: &Response) -> Error {
+pub(crate) fn map_gemini_http_error(provider: &str, api_key: Option<&str>, response: &Response) -> Error {
     let status = response.status().as_u16();
     let retry_after = parse_retry_after(response.header("retry-after"));
     let body = response.text();
@@ -552,14 +557,8 @@ pub(crate) fn map_gemini_http_error(provider: &str, response: &Response) -> Erro
         .and_then(|v| v.pointer("/0/error").or_else(|| v.get("error")));
     let message = err_obj
         .and_then(|e| e.get("message").and_then(Value::as_str))
-        .unwrap_or_else(|| {
-            if body.trim().is_empty() {
-                response.status().canonical_reason().unwrap_or("request failed")
-            } else {
-                body.trim()
-            }
-        })
-        .to_owned();
+        .unwrap_or_else(|| response_text(response, &body));
+    let message = redact_api_key(message, api_key);
 
     let is_invalid_key = match status {
         401 => true,

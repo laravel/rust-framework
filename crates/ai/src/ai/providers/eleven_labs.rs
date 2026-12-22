@@ -77,7 +77,7 @@ impl ElevenLabsProvider {
 
         let response = req.await?;
         if !response.successful() {
-            return Err(map_http_error(&self.name, &response));
+            return Err(map_http_error(&self.name, self.config.api_key.as_deref(), &response));
         }
 
         let mime_type = response
@@ -141,7 +141,7 @@ impl ElevenLabsProvider {
 
         let response = req.await?;
         if !response.successful() {
-            return Err(map_http_error(&self.name, &response));
+            return Err(map_http_error(&self.name, self.config.api_key.as_deref(), &response));
         }
 
         let payload: Value = response.json().map_err(|error| {

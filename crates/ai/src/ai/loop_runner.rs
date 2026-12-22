@@ -422,6 +422,7 @@ async fn run_steps<A: Agent>(
                     let _ = tx
                         .send(Ok(Event::StreamStart {
                             invocation_id: invocation_id.to_owned(),
+                            conversation_id: conversation_id.map(|id| id.as_str().to_owned()),
                             provider: default_provider.clone(),
                             model: default_model.clone(),
                         }))
@@ -678,6 +679,7 @@ async fn run_steps<A: Agent>(
                         let _ = tx
                             .send(Ok(Event::StreamStart {
                                 invocation_id: invocation_id.to_owned(),
+                                conversation_id: conversation_id.map(|id| id.as_str().to_owned()),
                                 provider: resp.provider.clone(),
                                 model: resp.model.clone(),
                             }))
@@ -728,6 +730,7 @@ async fn run_steps<A: Agent>(
                         let _ = tx
                             .send(Ok(Event::StreamStart {
                                 invocation_id: invocation_id.to_owned(),
+                                conversation_id: conversation_id.map(|id| id.as_str().to_owned()),
                                 provider: step_provider_name.clone(),
                                 model: step_model_name.clone(),
                             }))
