@@ -474,6 +474,12 @@ pub(crate) async fn ensure_conversation(
     Ok(())
 }
 
+/// Run `callback` in a transaction, so the messages it appends are stored together or not at all.
+#[cfg(feature = "database")]
+pub(crate) async fn store_together(callback: impl AsyncFnOnce() -> Result<()>) -> Result<()> {
+    crate::db::transaction(async |_| callback().await).await
+}
+
 #[cfg(feature = "database")]
 pub(crate) async fn append_conversation_message(
     id: &ConversationId,
@@ -584,6 +590,11 @@ pub(crate) async fn ensure_conversation(
     _custom_meta: Option<&serde_json::Value>,
 ) -> Result<()> {
     Ok(())
+}
+
+#[cfg(not(feature = "database"))]
+pub(crate) async fn store_together(callback: impl AsyncFnOnce() -> Result<()>) -> Result<()> {
+    callback().await
 }
 
 #[cfg(not(feature = "database"))]

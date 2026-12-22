@@ -114,14 +114,15 @@ pub(crate) async fn collect_step_stream_with_usage(
         return Ok(response);
     }
 
-    Err((
-        Error::from(ProviderError::new(
-            provider,
-            None,
-            "provider stream ended without a finish event",
-            true,
-        )),
-        reported_usage,
+    Err((unfinished_stream_error(provider), reported_usage))
+}
+
+pub(crate) fn unfinished_stream_error(provider: &str) -> Error {
+    Error::from(ProviderError::new(
+        provider,
+        None,
+        "provider stream ended without a finish event",
+        true,
     ))
 }
 

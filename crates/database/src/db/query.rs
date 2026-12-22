@@ -101,7 +101,10 @@ impl QueryOp {
                 .query_all(sql, params, precision, true, in_tx)
                 .await
                 .map(|rows| QueryOutput::Rows(rows.into_iter().map(Row).collect())),
-            Self::ColumnNames => conn.column_names(sql).await.map(QueryOutput::ColumnNames),
+            Self::ColumnNames => conn
+                .column_names(sql, params, precision, in_tx)
+                .await
+                .map(QueryOutput::ColumnNames),
             Self::SelectOne => conn
                 .query_one(sql, params, precision, true, in_tx)
                 .await

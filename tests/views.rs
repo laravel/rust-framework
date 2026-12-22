@@ -603,6 +603,8 @@ async fn pages_reload_once_the_server_restarts_while_vite_runs_in_debug() {
     let html = head(app.clone()).await;
     assert!(html.contains(r#"new EventSource("/_laravel/reload")"#), "{html}");
     assert!(html.contains("laravel:restarted"), "{html}");
+    assert!(html.contains(r#"addEventListener("pagehide""#), "{html}");
+    assert!(html.contains(r#"addEventListener("pageshow""#), "{html}");
 
     let response = app.into_router().oneshot(get("/_laravel/reload")).await.unwrap();
     assert_eq!(response.headers()["content-type"], "text/event-stream");
