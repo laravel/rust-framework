@@ -12,7 +12,7 @@ use tokio::sync::mpsc;
 use super::agent::{Agent, PendingPrompt, Response};
 use super::conversation::{
     ConversationId, DEFAULT_MAX_CONVERSATION_MESSAGES, MessageStatus, TurnRecord, append_conversation_message,
-    ensure_conversation, load_conversation, mark_latest_assistant_status,
+    ensure_conversation, load_conversation, mark_latest_assistant_status, store_together,
 };
 use super::error::{
     ApprovalMismatch, InvalidOutput, InvalidToolInput, NoSuchTool, is_failoverable, tool_error_for_model,
@@ -1011,20 +1011,6 @@ async fn run_single_target_with_emit_flag<A: Agent>(
             step_response.replay_blocks.clone(),
             Some(step_response.provider.clone()),
         );
-        if let Some(conv_id) = conversation_id {
-            let record = TurnRecord {
-                status: Some(MessageStatus::Completed),
-                usage: Some(&step_response.usage),
-                provider: Some(step_response.provider.as_str()),
-                model: Some(step_response.model.as_str()),
-                invocation_id: Some(invocation_id),
-                citations: step_response.citations.as_slice(),
-                custom_meta: pending.conversation_meta.as_ref(),
-            };
-            append_conversation_message(conv_id, agent_name, &assistant_msg, &record).await?;
-        }
-        all_messages.push(assistant_msg.clone());
-        response_messages.push(assistant_msg);
 
         // Execute tool calls if the model requested any...
         let mut step_tool_results = Vec::new();
@@ -1055,6 +1041,42 @@ async fn run_single_target_with_emit_flag<A: Agent>(
             client_tool_pause = outcome.tool_without_execute;
         }
 
+        let tool_msg = (!step_tool_results.is_empty()).then(|| Message::tool_results(step_tool_results.clone()));
+
+        // Store the tool calls once their tools finish, so a stopped or failed step leaves no unanswered calls...
+        if let Some(conv_id) = conversation_id {
+            store_together(async || {
+                let record = TurnRecord {
+                    status: Some(MessageStatus::Completed),
+                    usage: Some(&step_response.usage),
+                    provider: Some(step_response.provider.as_str()),
+                    model: Some(step_response.model.as_str()),
+                    invocation_id: Some(invocation_id),
+                    citations: step_response.citations.as_slice(),
+                    custom_meta: pending.conversation_meta.as_ref(),
+                };
+                append_conversation_message(conv_id, agent_name, &assistant_msg, &record).await?;
+
+                if let Some(tool_msg) = &tool_msg {
+                    let record = TurnRecord {
+                        status: Some(MessageStatus::Completed),
+                        custom_meta: pending.conversation_meta.as_ref(),
+                        ..TurnRecord::default()
+                    };
+                    append_conversation_message(conv_id, agent_name, tool_msg, &record).await?;
+                }
+                if !pending_approvals.is_empty() {
+                    mark_latest_assistant_status(conv_id, MessageStatus::AwaitingApproval).await?;
+                }
+                Ok(())
+            })
+            .await?;
+        }
+        for message in std::iter::once(assistant_msg).chain(tool_msg) {
+            all_messages.push(message.clone());
+            response_messages.push(message);
+        }
+
         let completed_step = Step {
             number: step_number,
             provider: step_response.provider.clone(),
@@ -1062,7 +1084,7 @@ async fn run_single_target_with_emit_flag<A: Agent>(
             text: step_response.text.clone(),
             reasoning: step_response.reasoning.clone(),
             tool_calls: step_response.tool_calls.clone(),
-            tool_results: step_tool_results.clone(),
+            tool_results: step_tool_results,
             finish_reason: step_response.finish_reason,
             raw_finish_reason: step_response.raw_finish_reason.clone(),
             usage: step_response.usage.clone(),
@@ -1080,29 +1102,12 @@ async fn run_single_target_with_emit_flag<A: Agent>(
 
         steps.push(completed_step);
 
-        if !step_tool_results.is_empty() {
-            let tool_msg = Message::tool_results(step_tool_results);
-            if let Some(conv_id) = conversation_id {
-                let record = TurnRecord {
-                    status: Some(MessageStatus::Completed),
-                    custom_meta: pending.conversation_meta.as_ref(),
-                    ..TurnRecord::default()
-                };
-                append_conversation_message(conv_id, agent_name, &tool_msg, &record).await?;
-            }
-            all_messages.push(tool_msg.clone());
-            response_messages.push(tool_msg);
-        }
-
         continuation_token = step_response.continuation_token.clone();
         prev_signature = Some(current_sig);
         final_step_response = Some(step_response);
 
         // Pause if any tool calls require human approval...
         if !pending_approvals.is_empty() {
-            if let Some(conv_id) = conversation_id {
-                mark_latest_assistant_status(conv_id, MessageStatus::AwaitingApproval).await?;
-            }
             stopped_by = StoppedBy::Approval;
             let _ = crate::event::dispatch(events::ToolApprovalRequested {
                 invocation_id: invocation_id.to_owned(),

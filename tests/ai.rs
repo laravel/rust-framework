@@ -6704,3 +6704,82 @@ async fn conversation_helper_starts_or_resumes_in_one_call() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn a_step_that_ends_while_its_tools_run_leaves_no_unanswered_calls() {
+    use laravel::config::database::ConnectionConfig;
+
+    let app = Application::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_config(|config, _| {
+            config.set(Ai::default());
+            config.database.default = "primary".into();
+            let mut conn = ConnectionConfig::new("sqlite::memory:");
+            conn.max_connections = 1;
+            config.database.connections.insert("primary".into(), conn);
+        })
+        .create();
+
+    app.scope(async || {
+        mod ai_tables_migration {
+            laravel::ai::tables!();
+        }
+
+        laravel::db::transaction(async |tx| ai_tables_migration::migrate(tx).await)
+            .await
+            .unwrap();
+
+        /// Check how many of a product are in stock.
+        #[ai::tool]
+        async fn check_stock(ctx: ToolContext, product: String) -> Result<String> {
+            ctx.progress(format!("Checking {product}..."));
+            std::future::pending().await
+        }
+
+        let _fake = ai::fake()
+            .reply::<AnonymousAgent>("Hello!")
+            .script::<AnonymousAgent>([Reply::call("check_stock", json!({ "product": "lamp" }))])
+            .script::<AnonymousAgent>([Reply::call("missing_tool", json!({}))])
+            .reply::<AnonymousAgent>("Sure.");
+
+        let first = ai::prompt("Hi").for_user(("users", 1)).await.unwrap();
+        let conversation = first.conversation_id.unwrap();
+
+        // The user stops the answer while the tool runs...
+        let mut stream = ai::prompt("Is the lamp in stock?")
+            .conversation(Some(&conversation), ("users", 1))
+            .tool(check_stock::tool())
+            .stream();
+        while let Some(event) = stream.next().await {
+            if matches!(event.unwrap(), Event::ToolResult { preliminary: true, .. }) {
+                break;
+            }
+        }
+        drop(stream);
+
+        // The model calls a tool the agent doesn't have...
+        let error = ai::prompt("Is the mug in stock?")
+            .conversation(Some(&conversation), ("users", 1))
+            .await
+            .unwrap_err();
+        assert!(error.is::<ai::NoSuchTool>());
+
+        let next = ai::prompt("Never mind.")
+            .conversation(Some(&conversation), ("users", 1))
+            .await
+            .unwrap();
+        assert_eq!(next.messages.iter().flat_map(Message::tool_calls).count(), 0);
+        assert_eq!(
+            next.messages.iter().map(Message::text).collect::<Vec<_>>(),
+            [
+                "Hi",
+                "Hello!",
+                "Is the lamp in stock?",
+                "Is the mug in stock?",
+                "Never mind.",
+                "Sure."
+            ]
+        );
+    })
+    .await;
+}
