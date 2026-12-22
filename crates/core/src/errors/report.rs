@@ -10,6 +10,7 @@ use axum_core::response::{IntoResponse, Response};
 use http::StatusCode;
 use serde_json::Value;
 
+use super::cloud::CloudReporter;
 use super::panic;
 use crate::error::Error;
 
@@ -70,6 +71,19 @@ pub fn log_rendered(log: impl FnOnce()) {
     CONSOLE_RENDERED.set(false);
 }
 
+/// Reports an error that Laravel recovered from by itself, such as a failed event listener. Unlike
+/// [`report`](crate::report), it doesn't mark the error as handled.
+#[track_caller]
+pub fn report_from_framework(error: impl Into<Error>) {
+    use crate::context::Internals as _;
+
+    let error = error.into();
+    match crate::context::Context::current() {
+        Some(context) => context.report(error),
+        None => log(&error, false),
+    }
+}
+
 thread_local! {
     static CONSOLE_RENDERED: Cell<bool> = const { Cell::new(false) };
 }
@@ -99,6 +113,7 @@ pub struct Reporter {
     ignored: Vec<Matches>,
     reporters: Vec<Report>,
     capture_backtraces: bool,
+    cloud: Option<CloudReporter>,
 }
 
 impl Reporter {
@@ -107,19 +122,22 @@ impl Reporter {
         ignored: Vec<Matches>,
         reporters: Vec<Report>,
         capture_backtraces: bool,
+        cloud: Option<CloudReporter>,
     ) -> Self {
         Self {
             statuses,
             ignored,
             reporters,
             capture_backtraces,
+            cloud,
         }
     }
 
-    /// Whether new server errors and panics capture an unresolved backtrace outside debug mode.
+    /// Whether new server errors and panics capture an unresolved backtrace outside debug mode:
+    /// when the application asks for them, or while Laravel Cloud's error monitoring is on.
     #[must_use]
     pub const fn capture_backtraces(&self) -> bool {
-        self.capture_backtraces
+        self.capture_backtraces || self.cloud.is_some()
     }
 
     /// Whether `error`'s type was registered with `dont_report`.
@@ -185,6 +203,14 @@ impl Reporter {
                 log(&panic::into_error(&*panicked), false);
             }
         }
+        // Laravel Cloud's reporter runs last, so `stop` can only skip the log line...
+        if let Some(cloud) = &self.cloud {
+            match panic::catch_unwind_sync(|| cloud.report(error)) {
+                Ok(true) if cloud.stops() => return true,
+                Ok(_) => {}
+                Err(panicked) => log(&panic::into_error(&*panicked), false),
+            }
+        }
         log(error, console_rendered);
 
         true
@@ -206,6 +232,7 @@ impl std::fmt::Debug for Reporter {
             .field("ignored", &self.ignored.len())
             .field("reporters", &self.reporters.len())
             .field("capture_backtraces", &self.capture_backtraces)
+            .field("cloud", &self.cloud.is_some())
             .finish()
     }
 }

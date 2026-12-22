@@ -320,7 +320,7 @@ async fn changed<M: Searchable>(model: &M) -> Result<()> {
                 "the write of `{model}` {key} is saved, but syncing it failed, so the index may be stale; sync the \
                  row again with `search::sync`, or run `search:import {model}`"
             ));
-            crate::report(error);
+            crate::errors::report::report_from_framework(error);
         }
         Ok(())
     })

@@ -26,7 +26,7 @@ use super::model::__Parameter;
 use super::pattern::{Placeholder, Segment, encode_text};
 use super::router::{ANY, Route, ScopedBindings, Target, method_filter};
 use super::url::{Params, encode_path, encode_segment};
-use crate::context::{Context, Internals};
+use crate::context::{Context, Internals, RouteDetails};
 use crate::error::{Error, Result, abort};
 use crate::head::Head;
 use crate::http::middleware::limits::{self, Limits, RouteLimits};
@@ -60,6 +60,7 @@ pub(super) struct RouteIdentity {
     fields: Vec<(String, String)>,
     extractors: Arc<[TypeId]>,
     location: &'static Location<'static>,
+    details: Arc<RouteDetails>,
 }
 
 impl CurrentRoute {
@@ -809,6 +810,11 @@ fn identity(route: &Route) -> Arc<RouteIdentity> {
         fields: super::pattern::fields(&route.uri),
         extractors: Arc::clone(&route.extractors),
         location: route.location,
+        details: Arc::new(RouteDetails {
+            methods: method_names(&route.methods),
+            domain: route.domain.clone(),
+            handler: route.target.to_string(),
+        }),
     })
 }
 
@@ -975,6 +981,7 @@ pub(super) fn attach_current_route(
         if let Some(request) = context.request() {
             request.set_route(Arc::clone(&route.uri));
             request.set_route_location(route.location);
+            request.set_route_details(Arc::clone(&route.details));
             let current = match static_current_route {
                 Some(prebuilt) => Arc::clone(prebuilt),
                 None => Arc::new(CurrentRoute {

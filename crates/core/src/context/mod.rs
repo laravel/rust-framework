@@ -8,6 +8,7 @@ mod values;
 
 use std::any::Any;
 use std::fmt;
+use std::net::IpAddr;
 use std::panic::Location;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError};
@@ -202,14 +203,28 @@ impl From<String> for LazyOrigin {
     }
 }
 
+/// The matched route as error reports describe it, built once per route when the application starts.
+#[derive(Debug)]
+pub struct RouteDetails {
+    /// The HTTP methods, as `route:list` shows them.
+    pub methods: Vec<String>,
+    /// The domain pattern, or `None` for a route on any host.
+    pub domain: Option<String>,
+    /// The path of the route's handler, such as `app::http::handlers::users::show`, or a
+    /// description of a route without one, such as `view about`.
+    pub handler: String,
+}
+
 pub struct RequestState {
     id: Option<http::HeaderValue>,
+    client_ip: Option<IpAddr>,
     method: http::Method,
     origin: LazyOrigin,
     /// The request's URI, cloned cheaply via its reference-counted bytes.
     uri: http::Uri,
     route: OnceLock<Arc<str>>,
     route_location: OnceLock<&'static Location<'static>>,
+    route_details: OnceLock<Arc<RouteDetails>>,
     current_route: OnceLock<Arc<dyn Any + Send + Sync>>,
     boundary_snapshot: OnceLock<Arc<http::request::Parts>>,
     boundary_snapshot_clean: AtomicBool,
@@ -255,11 +270,13 @@ impl RequestState {
 
         Self {
             id: None,
+            client_ip: None,
             method: request.method().clone(),
             origin: origin.into(),
             uri: request.uri().clone(),
             route: OnceLock::new(),
             route_location: OnceLock::new(),
+            route_details: OnceLock::new(),
             current_route: OnceLock::new(),
             boundary_snapshot: OnceLock::new(),
             boundary_snapshot_clean: AtomicBool::new(false),
@@ -287,6 +304,18 @@ impl RequestState {
     pub fn with_id(mut self, id: http::HeaderValue) -> Self {
         self.id = Some(id);
         self
+    }
+
+    /// Attach the client's address, as `Request::ip()` resolves it behind trusted proxies.
+    #[must_use]
+    pub fn with_client_ip(mut self, ip: IpAddr) -> Self {
+        self.client_ip = (!ip.is_unspecified()).then_some(ip);
+        self
+    }
+
+    /// The client's address, when the kernel knows it.
+    pub fn client_ip(&self) -> Option<IpAddr> {
+        self.client_ip
     }
 
     /// The request's ID, when the kernel generated or accepted one.
@@ -345,6 +374,16 @@ impl RequestState {
     /// Record where the matched route was registered.
     pub fn set_route_location(&self, location: &'static Location<'static>) {
         let _ = self.route_location.set(location);
+    }
+
+    /// The matched route's methods, domain, and handler, once routing matches a route.
+    pub fn route_details(&self) -> Option<&RouteDetails> {
+        self.route_details.get().map(Arc::as_ref)
+    }
+
+    /// Record the matched route's methods, domain, and handler.
+    pub fn set_route_details(&self, details: Arc<RouteDetails>) {
+        let _ = self.route_details.set(details);
     }
 
     /// Record the matched route metadata (erased `CurrentRoute`) so routing doesn't need to

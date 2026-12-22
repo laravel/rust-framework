@@ -266,7 +266,7 @@ fn ensure_browsers_keep(
         if config.app.debug || config.app.env == Environment::Testing {
             return Err(error);
         }
-        crate::report(error);
+        crate::errors::report::report_from_framework(error);
         return Ok(None);
     }
 
@@ -287,7 +287,7 @@ fn ensure_browsers_keep(
     if config.app.debug || config.app.env == Environment::Testing {
         return Err(error);
     }
-    crate::report(error);
+    crate::errors::report::report_from_framework(error);
 
     Ok(Some(encrypted))
 }

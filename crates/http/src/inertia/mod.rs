@@ -849,7 +849,7 @@ async fn render_prop_failure<M: Middleware>(
                     inertia.share(key, prop.rescue());
                 }
             }
-            Err(share_error) => crate::report(share_error),
+            Err(share_error) => crate::errors::report::report_from_framework(share_error),
         }
         share_head(inertia, &context, true);
     }

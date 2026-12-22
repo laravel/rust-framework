@@ -1546,6 +1546,261 @@ async fn a_reporter_that_panics_doesnt_stop_the_response() {
         .assert_see("no recommendations today");
 }
 
+const LOAD_ORDER_LINE: u32 = line!() + 2;
+async fn load_order() -> laravel::Result<String> {
+    Ok(std::fs::read_to_string("/missing/order.json")?)
+}
+
+fn traces_app(
+    cloud_error_monitoring: Option<&str>,
+    frames: Arc<Mutex<Vec<Vec<laravel::errors::Frame>>>>,
+) -> Application {
+    let mut env = vec![("APP_DEBUG", "false")];
+    env.extend(cloud_error_monitoring.map(|settings| ("LARAVEL_CLOUD_EXCEPTIONS", settings)));
+
+    Application::configure()
+        .replace_env(Env::from_iter(env))
+        .with_routing(|routing, _| {
+            routing.routes(|route: &mut Router| {
+                route.get("/order", load_order);
+                route.get("/report", show_report);
+            });
+        })
+        .with_errors(move |errors, _| {
+            errors.report_all(move |error| frames.lock().unwrap().push(error.frames()));
+        })
+        .create()
+}
+
+#[tokio::test]
+async fn reporters_read_the_frames_of_errors_and_panics_while_laravel_cloud_monitors_errors() {
+    let frames = Arc::new(Mutex::new(Vec::new()));
+    let app = traces_app(
+        Some(r#"{"stop":false,"capture_request_payload":false,"redact_headers":["authorization"]}"#),
+        Arc::clone(&frames),
+    );
+
+    app.get("/order").await.assert_internal_server_error();
+    app.get("/report").await.assert_internal_server_error();
+
+    let frames = frames.lock().unwrap();
+    let origins: Vec<_> = frames
+        .iter()
+        .map(|frames| {
+            let origin = frames.first().expect("the report has frames");
+            (
+                origin
+                    .file
+                    .as_deref()
+                    .is_some_and(|file| file.ends_with("tests/errors.rs")),
+                origin.line,
+                origin.function.clone().unwrap_or_default(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        origins.iter().map(|(file, line, _)| (*file, *line)).collect::<Vec<_>>(),
+        [(true, Some(LOAD_ORDER_LINE)), (true, Some(PANIC_LINE))],
+        "{origins:#?}"
+    );
+    assert!(origins[0].2.contains("load_order"), "{origins:#?}");
+    assert!(origins[1].2.contains("show_report"), "{origins:#?}");
+    assert!(
+        frames.iter().all(|frames| frames.len() > 1),
+        "the frames go past the origin"
+    );
+}
+
+const CHARGE_ORDER_LINE: u32 = line!() + 3;
+async fn charge_order() -> laravel::Result<&'static str> {
+    laravel::context::add("tenant", "acme");
+    Err(laravel::Error::from(std::io::Error::other("gateway timed out")).context("charge failed"))
+}
+
+async fn recover() -> &'static str {
+    laravel::report(std::io::Error::other("cache offline"));
+    "recovered"
+}
+
+/// An application that Laravel Cloud monitors with `settings`, and the lines its socket receives.
+fn monitored_app(settings: &str) -> (Application, Arc<Mutex<Vec<String>>>) {
+    use std::io::{BufRead, BufReader};
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let socket = format!("tcp://{}", listener.local_addr().unwrap());
+    let lines = Arc::new(Mutex::new(Vec::new()));
+    let received = Arc::clone(&lines);
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let received = Arc::clone(&received);
+            std::thread::spawn(move || {
+                for line in BufReader::new(stream.unwrap()).lines() {
+                    received.lock().unwrap().push(line.unwrap());
+                }
+            });
+        }
+    });
+
+    let app = Application::configure()
+        .replace_env(Env::from_iter([
+            ("APP_DEBUG", "false"),
+            ("LARAVEL_CLOUD_LOG_SOCKET", socket.as_str()),
+            ("LARAVEL_CLOUD_EXCEPTIONS", settings),
+            ("APP_KEY", "base64:a2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2s="),
+        ]))
+        .with_routing(|routing, _| {
+            routing
+                .routes(|route: &mut Router| {
+                    route.post("/orders/{order}", charge_order);
+                    route.get("/recover", recover);
+                })
+                .web(|route: &mut Router| {
+                    route.get("/oversized-session", |session: laravel::session::Session| async move {
+                        session.put("notes", "x".repeat(5000));
+                        "saved"
+                    });
+                });
+        })
+        .create();
+
+    (app, lines)
+}
+
+/// The first `count` lines a socket received, once it has.
+fn received(lines: &Mutex<Vec<String>>, count: usize) -> Vec<serde_json::Value> {
+    for _ in 0..500 {
+        let lines = lines.lock().unwrap();
+        if lines.len() >= count {
+            assert!(
+                lines.iter().all(|line| line.starts_with(r#"{"_cloud_event":"error","#)),
+                "{lines:#?}"
+            );
+            return lines.iter().map(|line| serde_json::from_str(line).unwrap()).collect();
+        }
+        drop(lines);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("the socket received {:#?}", lines.lock().unwrap());
+}
+
+#[tokio::test]
+async fn laravel_cloud_receives_reported_errors_with_their_request() {
+    let (app, lines) = monitored_app(r#"{"stop":false,"redact_headers":["Authorization"]}"#);
+    let (logs, _guard) = crate::support::Lines::capture();
+
+    app.post("/orders/7?coupon=spring")
+        .with_ip([203, 0, 113, 7])
+        .header("authorization", "Bearer secret-token")
+        .header("cloud-request-id", "0197d1b0-7e5c-7a1f-9c43-2b6f0e8d4a11")
+        .await
+        .assert_internal_server_error();
+    app.get("/recover").await.assert_ok();
+
+    let events = received(&lines, 2);
+    let failed = &events[0];
+    assert_eq!(
+        failed.as_object().unwrap().keys().collect::<Vec<_>>(),
+        [
+            "_cloud_event",
+            "id",
+            "timestamp",
+            "laravel_context",
+            "trace_id",
+            "execution_type",
+            "execution_context",
+            "user_id",
+            "handled",
+            "type",
+            "message",
+            "trace"
+        ]
+    );
+    assert_eq!(failed["type"], type_name::<std::io::Error>());
+    assert_eq!(failed["message"], "charge failed");
+    assert_eq!(failed["trace"][0]["file"], "tests/errors.rs", "{failed:#}");
+    assert_eq!(failed["trace"][0]["in_app"], true);
+    // A dependency from crates.io is outside the application, and its file starts at its crate...
+    let tokio = failed["trace"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|frame| frame["file"].as_str().is_some_and(|file| file.starts_with("tokio-")))
+        .unwrap_or_else(|| panic!("no tokio frame: {failed:#}"));
+    assert_eq!(tokio["in_app"], false, "{tokio:#}");
+    assert_eq!(failed["trace"][0]["line"], CHARGE_ORDER_LINE);
+    // Where `laravel::Error::from(` starts on its line...
+    assert_eq!(failed["trace"][0]["column"], 9, "{failed:#}");
+    assert!(
+        failed["trace"][0]["function"]
+            .as_str()
+            .unwrap()
+            .contains("charge_order"),
+        "{failed:#}"
+    );
+    assert_eq!(failed["handled"], false);
+    assert_eq!(failed["laravel_context"], json!({ "tenant": "acme" }));
+    assert_eq!(failed["trace_id"], "0197d1b0-7e5c-7a1f-9c43-2b6f0e8d4a11");
+    assert_eq!(failed["execution_type"], "request");
+    let request = &failed["execution_context"];
+    assert_eq!(request["method"], "POST");
+    assert_eq!(request["url"], "http://localhost/orders/7?coupon=spring");
+    assert_eq!(request["ip"], "203.0.113.7");
+    assert_eq!(
+        request["route"],
+        json!({
+            "path": "/orders/{order}",
+            "methods": ["POST"],
+            "domain": null,
+            "action": format!("{}::charge_order", module_path!()),
+        }),
+        "{request:#}"
+    );
+    assert_eq!(
+        request["headers"]["authorization"],
+        json!(["Bearer [12 bytes redacted]"])
+    );
+    assert_eq!(
+        request["headers"]["cloud-request-id"],
+        json!(["0197d1b0-7e5c-7a1f-9c43-2b6f0e8d4a11"])
+    );
+
+    let recovered = &events[1];
+    assert_eq!(recovered["message"], "cache offline");
+    assert_eq!(recovered["handled"], true);
+
+    assert_eq!(logs.report()["fields"]["message"], "charge failed: gateway timed out");
+}
+
+#[tokio::test]
+async fn errors_laravel_reports_by_itself_reach_laravel_cloud_as_unhandled() {
+    let (app, lines) = monitored_app("{}");
+
+    // Browsers ignore a session cookie this large, so Laravel reports it and still responds...
+    app.get("/oversized-session").await.assert_ok();
+
+    let event = &received(&lines, 1)[0];
+    assert!(
+        event["message"].as_str().unwrap().contains("session cookie"),
+        "{event:#}"
+    );
+    assert_eq!(event["handled"], false, "{event:#}");
+}
+
+#[tokio::test]
+async fn laravel_cloud_stops_errors_it_receives_from_being_logged() {
+    let (app, lines) = monitored_app("{}");
+    let (logs, _guard) = crate::support::Lines::capture();
+
+    app.post("/orders/7").await.assert_internal_server_error();
+
+    assert_eq!(received(&lines, 1)[0]["message"], "charge failed");
+    assert!(
+        logs.json().iter().all(|line| line["target"] != "laravel::errors"),
+        "{:#?}",
+        logs.json()
+    );
+}
+
 const CSP_NONCE: &str = "r4nd0m-n0nce";
 
 #[laravel::http::middleware]

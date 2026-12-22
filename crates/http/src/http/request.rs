@@ -175,7 +175,7 @@ pub(crate) fn has_loaded_input(extensions: &http::Extensions) -> bool {
     extensions.get::<LoadedInput>().is_some()
 }
 
-pub(crate) fn client_ip(extensions: &http::Extensions) -> IpAddr {
+pub fn client_ip(extensions: &http::Extensions) -> IpAddr {
     extensions
         .get::<TrustedClient>()
         .map(|client| client.0)

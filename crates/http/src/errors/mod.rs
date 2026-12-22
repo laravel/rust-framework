@@ -359,6 +359,7 @@ impl ErrorHandler {
             std::mem::take(&mut errors.ignored),
             std::mem::take(&mut errors.reporters),
             errors.capture_backtraces,
+            laravel_core::errors::cloud::CloudReporter::new(config),
         );
 
         Self {
