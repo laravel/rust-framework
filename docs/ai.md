@@ -9,6 +9,7 @@
     - [ElevenLabs](#elevenlabs)
     - [xAI](#xai)
     - [TypeSafe](#typesafe)
+    - [Cohere, Voyage AI, and Jina](#cohere-voyage-ai-and-jina)
     - [Ollama](#ollama)
     - [Default models](#default-models)
     - [Providers and failover](#providers-and-failover)
@@ -58,6 +59,7 @@
     - [Similarity search tool](#similarity-search-tool)
     - [Caching embeddings](#caching-embeddings)
     - [Batching and streaming](#batching-and-streaming)
+- [Reranking](#reranking)
 - [Classification](#classification)
     - [Yes / no decisions](#yes-no-decisions)
     - [Choosing an option](#choosing-an-option)
@@ -73,12 +75,13 @@
     - [Testing audio](#testing-audio)
     - [Testing transcriptions](#testing-transcriptions)
     - [Testing embeddings](#testing-embeddings)
+    - [Testing reranking](#testing-reranking)
     - [Testing classification](#testing-classification)
 
 <a name="introduction"></a>
 ## Introduction
 
-The Laravel Rust AI SDK provides a unified, expressive API for interacting with AI providers such as OpenAI, Anthropic, Google Gemini, ElevenLabs, xAI, and Laravel Cloud. With the AI SDK, you can build multi-step agents with tools and structured output, stream responses to the browser, generate images, synthesize and transcribe audio, create vector embeddings, and classify content using one consistent interface.
+The Laravel Rust AI SDK provides a unified, expressive API for interacting with AI providers such as OpenAI, Anthropic, Google Gemini, ElevenLabs, xAI, and Laravel Cloud. With the AI SDK, you can build multi-step agents with tools and structured output, stream responses to the browser, generate images, synthesize and transcribe audio, create vector embeddings, rerank search results, and classify content using one consistent interface.
 
 For example, a customer support application can define an agent with instructions and tools, then prompt it anywhere in your application:
 
@@ -235,6 +238,18 @@ TYPESAFE_CLASSIFICATION_MODEL=jev-1.14
 
 You may set `TYPESAFE_URL` to target a custom base URL. TypeSafe is a classification provider and does not support text generation or embeddings.
 
+<a name="cohere-voyage-ai-and-jina"></a>
+### Cohere, Voyage AI, and Jina
+
+[Reranking](#reranking) uses Cohere by default, so you only need to set `COHERE_API_KEY`. To use Voyage AI or Jina instead, set `AI_RERANKING_PROVIDER` to `voyageai` or `jina`, along with that provider's key:
+
+```ini
+AI_RERANKING_PROVIDER=voyageai
+VOYAGEAI_API_KEY=your-api-key
+```
+
+Jina reads its key from `JINA_API_KEY`. You may override the default models with `COHERE_RERANKING_MODEL`, `VOYAGEAI_RERANKING_MODEL`, and `JINA_RERANKING_MODEL`, or set `COHERE_URL`, `VOYAGEAI_URL`, or `JINA_URL` to target a custom base URL. Laravel supports these providers for reranking only.
+
 <a name="ollama"></a>
 ### Ollama
 
@@ -288,6 +303,18 @@ Providers that support [embeddings](#embeddings) also define a default embedding
 | OpenAI | `text-embedding-3-small` |
 | Gemini | `gemini-embedding-2` |
 | Ollama | `nomic-embed-text` |
+
+</div>
+
+Providers that support [reranking](#reranking) define a default reranking model:
+
+<div style="overflow-x: auto; white-space: nowrap;">
+
+| Provider | Model |
+| --- | --- |
+| Cohere | `rerank-v5.0-pro` |
+| Voyage AI | `rerank-3` |
+| Jina | `jina-reranker-v3.5` |
 
 </div>
 
@@ -2599,6 +2626,44 @@ while let Some(chunk) = stream.next().await {
 
 Because `Embedding`, `EmbeddingResponse`, and `EmbeddingsResponse` implement `Serialize` and `Deserialize`, you can also return embeddings directly from durable [workflow](workflows.md) steps so retries never re-bill completed embedding work.
 
+<a name="reranking"></a>
+## Reranking
+
+Search is good at finding documents that might answer a question, but the best answer isn't always the first result. A reranking model reads each document alongside the question and scores how well it answers it. For example, a help center can fetch a few dozen matching articles with a fast [search](search.md), then rerank them to show the five that best answer the customer's question.
+
+Pass the documents and the query to `ai::rerank`, and chain `.limit(...)` to receive only the most relevant results. Each result has the document's `index` in the list you passed, so you can find the model it came from:
+
+```rust
+use laravel::ai;
+
+use crate::models::Article;
+
+pub async fn best_answers(
+    articles: &[Article],
+    question: &str,
+) -> laravel::Result<Vec<Article>> {
+    let bodies = articles.iter().map(|article| &article.body);
+
+    let ranked = ai::rerank(bodies, question).limit(5).await?;
+
+    Ok(ranked
+        .results
+        .iter()
+        .map(|result| articles[result.index].clone())
+        .collect())
+}
+```
+
+The `results` are ordered from most to least relevant. Each one also has the `document` text and its relevance `score`, where higher is more relevant. Each model scores documents differently, so if you hide results below a certain score, choose that score by testing real queries against the model you use.
+
+Override the provider or model with `.provider(...)` and `.model(...)`, or pass `ai::failover([...])` to fall back automatically when a provider is rate-limited or unavailable:
+
+```rust
+let ranked = ai::rerank(documents, "How do I reset my password?")
+    .provider(ai::failover(["cohere", "voyageai"]))
+    .await?;
+```
+
 <a name="classification"></a>
 ## Classification
 
@@ -2886,9 +2951,10 @@ Laravel dispatches typed [events](events.md) in `laravel::ai::events` across eve
 - `GeneratingAudio`, `AudioGenerated`, and `AudioFailed`: dispatched around audio generation, carrying `provider`, `model`, `mime_type`, `byte_len`, and `Usage`.
 - `GeneratingTranscription`, `TranscriptionGenerated`, and `TranscriptionFailed`: dispatched around transcription, carrying `provider`, `model`, `segment_count`, and `TranscriptionUsage`.
 - `GeneratingEmbeddings`, `EmbeddingsGenerated`, and `EmbeddingsFailed`: dispatched around embedding generation, carrying input count, dimensions, `Usage`, `cache_hits`, and `cache_misses`.
+- `Reranking`, `Reranked`, and `RerankingFailed`: dispatched around reranking, carrying `provider`, `model`, `document_count`, `result_count`, and `Usage`.
 - `Classifying`, `Classified`, and `ClassificationFailed`: dispatched around classification, carrying `provider`, `model`, `question_count`, and `Usage`.
 
-Every run also emits `tracing` spans (`ai.prompt`, `ai.step`, `ai.tool`, `laravel.ai.image`, `laravel.ai.audio`, `laravel.ai.transcribe`, `ai.embed`, and `laravel.ai.classify`) tagged with OpenTelemetry semantic attributes (`gen_ai.agent.name`, `gen_ai.system`, `gen_ai.request.model`, `gen_ai.tool.name`, and `gen_ai.embeddings.dimension.count`). To export them, check out the [tracing guide](tracing.md).
+Every run also emits `tracing` spans (`ai.prompt`, `ai.step`, `ai.tool`, `laravel.ai.image`, `laravel.ai.audio`, `laravel.ai.transcribe`, `ai.embed`, `ai.rerank`, and `laravel.ai.classify`) tagged with OpenTelemetry semantic attributes (`gen_ai.agent.name`, `gen_ai.system`, `gen_ai.request.model`, `gen_ai.tool.name`, and `gen_ai.embeddings.dimension.count`). To export them, check out the [tracing guide](tracing.md).
 
 <a name="testing"></a>
 ## Testing
@@ -3165,6 +3231,33 @@ async fn publishing_an_article_generates_an_embedding(app: Application) {
 ```
 
 The closure passed to `assert_generated` receives a `&RecordedEmbedding`, exposing `inputs`, `dimensions`, `purpose`, `provider`, and `model`, along with `contains(...)` and `texts()`. You can also assert that no embeddings were generated at all with `fake.assert_nothing_generated()`.
+
+<a name="testing-reranking"></a>
+### Testing reranking
+
+Call `ai::fake_reranking()` to intercept `ai::rerank` calls in your tests. By default, documents keep their original order. To test what your application does with a different order, pass each result's index and score to `.reply(...)`, most relevant first:
+
+```rust
+use laravel::ai;
+use laravel::testing::prelude::*;
+
+#[laravel::test]
+async fn help_search_shows_the_best_answer_first(app: Application) {
+    let fake = ai::fake_reranking().reply([(2, 0.97), (0, 0.31)]);
+
+    app.get("/help?question=How+do+I+reset+my+password")
+        .await
+        .assert_ok();
+
+    fake.assert_reranked(|req| {
+        req.query.contains("reset my password") && req.limit == Some(5)
+    });
+
+    fake.assert_reranked_times(1);
+}
+```
+
+The closure passed to `assert_reranked` receives a `&RecordedReranking`, exposing `documents`, `query`, `limit`, `provider`, and `model`. You may also compute results from each call with `.reply_with(...)`, reject unexpected calls with `.prevent_stray_reranking()`, or assert that nothing was reranked with `fake.assert_nothing_reranked()`.
 
 <a name="testing-classification"></a>
 ### Testing classification

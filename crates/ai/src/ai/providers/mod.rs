@@ -6,6 +6,7 @@ mod gemini;
 mod laravel_cloud;
 mod openai;
 mod openai_compatible;
+mod reranking;
 mod typesafe;
 mod xai;
 
@@ -15,6 +16,7 @@ pub(crate) use gemini::GeminiProvider;
 pub(crate) use laravel_cloud::LaravelCloudProvider;
 pub(crate) use openai::OpenAiProvider;
 pub(crate) use openai_compatible::OpenAiCompatibleProvider;
+pub(crate) use reranking::RerankEndpointProvider;
 pub(crate) use typesafe::{
     TypeSafeProvider, encode_evaluate_body, encode_questions, parse_classification_response, send_evaluate_request,
 };
