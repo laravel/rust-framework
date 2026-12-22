@@ -854,6 +854,28 @@ pub async fn ag_ui_chat(message: String) -> Stream<String> {
 }
 ```
 
+Some AG-UI clients, such as [TanStack AI](https://tanstack.com/ai), choose their own `threadId` and `runId`, send them with each request, and expect to see them again in the response. By default, Laravel reports the [conversation's](#conversations) ID as the `threadId` and generates a new `runId` for each prompt. To report the client's IDs instead, pass them to `thread_id` and `run_id`:
+
+```rust
+#[laravel::input]
+#[serde(rename_all = "camelCase")]
+#[validate(authenticated)]
+pub struct ChatInput {
+    pub message: String,
+    pub thread_id: String,
+    pub run_id: String,
+}
+
+pub async fn chat(Valid(input): Valid<ChatInput>) -> Stream<String> {
+    ai::agent("You are a helpful assistant.")
+        .prompt(input.message)
+        .stream()
+        .ag_ui()
+        .thread_id(input.thread_id)
+        .run_id(input.run_id)
+}
+```
+
 When a browser disconnects mid-stream, Laravel drops the stream receiver and cancels the upstream provider request immediately so you stop paying for unused tokens.
 
 <a name="consuming-streams-in-rust"></a>

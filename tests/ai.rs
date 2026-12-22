@@ -755,6 +755,87 @@ async fn a_new_message_denies_the_tool_calls_waiting_for_approval() {
 }
 
 #[tokio::test]
+async fn ag_ui_streams_report_one_thread_and_run_from_start_to_finish() {
+    use laravel::config::database::ConnectionConfig;
+
+    let app = Application::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_config(|config, _| {
+            config.set(Ai::default());
+            config.database.default = "primary".into();
+            let mut conn = ConnectionConfig::new("sqlite::memory:");
+            conn.max_connections = 1;
+            config.database.connections.insert("primary".into(), conn);
+        })
+        .with_routing(|routing, _| {
+            routing.web(|route| {
+                let refund = || RefundAgent::default().for_user(("users", 1)).prompt("Refund order #42");
+                route.get("/conversation", async move || refund().stream().ag_ui());
+                route.get("/client", async move || {
+                    refund().stream().ag_ui().thread_id("thread-1").run_id("run-1")
+                });
+            });
+        })
+        .create();
+
+    app.scope(async || {
+        mod ai_tables_migration {
+            laravel::ai::tables!();
+        }
+
+        laravel::db::transaction(async |tx| ai_tables_migration::migrate(tx).await)
+            .await
+            .unwrap();
+
+        let approval = || {
+            [Reply::call(
+                "issue_refund",
+                json!({ "order_id": 42, "amount_cents": 12_000 }),
+            )]
+        };
+        let _fake = ai::fake()
+            .script::<RefundAgent>(approval())
+            .reply::<RefundAgent>("Refunded.")
+            .script::<RefundAgent>(approval())
+            .reply::<RefundAgent>("Refunded.");
+
+        for outcome in [json!("interrupt"), Value::Null] {
+            let (started, finished) = ag_ui_run(&app.get("/conversation").await.text());
+            let is_conversation = laravel::db::table("agent_conversations")
+                .filter(laravel::db::col("id").eq(started["threadId"].as_str().unwrap()))
+                .exists()
+                .await
+                .unwrap();
+            assert!(is_conversation, "RUN_STARTED: {started}");
+            assert_eq!(finished["threadId"], started["threadId"]);
+            assert_eq!(finished["runId"], started["runId"]);
+            assert_eq!(finished["outcome"]["type"], outcome);
+        }
+
+        for outcome in [json!("interrupt"), Value::Null] {
+            let (started, finished) = ag_ui_run(&app.get("/client").await.text());
+            for frame in [&started, &finished] {
+                assert_eq!(frame["threadId"], "thread-1");
+                assert_eq!(frame["runId"], "run-1");
+            }
+            assert_eq!(finished["outcome"]["type"], outcome);
+        }
+    })
+    .await;
+}
+
+/// The `RUN_STARTED` and `RUN_FINISHED` frames of an AG-UI response body.
+fn ag_ui_run(body: &str) -> (Value, Value) {
+    let frame = |kind: &str| {
+        body.lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line.strip_prefix("data: ")?).ok())
+            .find(|frame| frame["type"] == kind)
+            .unwrap_or_else(|| panic!("missing {kind} frame: {body}"))
+    };
+    (frame("RUN_STARTED"), frame("RUN_FINISHED"))
+}
+
+#[tokio::test]
 async fn repaired_tool_call_pauses_for_approval_and_resumes_with_the_repaired_arguments() {
     let app = test_app();
     app.scope(async || {

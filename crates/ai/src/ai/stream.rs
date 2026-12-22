@@ -30,6 +30,9 @@ pub enum Event<T = String> {
     StreamStart {
         /// Unique invocation ID.
         invocation_id: String,
+        /// Conversation ID when the run used [`Agent::for_user`](super::Agent::for_user).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        conversation_id: Option<String>,
         /// Provider name.
         provider: String,
         /// Model ID.
@@ -184,6 +187,8 @@ pub struct Stream<T = String> {
     on_finish: Option<OnFinishHook<T>>,
     on_abort: Option<Box<dyn FnOnce() + Send>>,
     protocol: Protocol,
+    thread_id: Option<String>,
+    run_id: Option<String>,
     finished: bool,
 }
 
@@ -214,6 +219,8 @@ impl<T: Send + 'static> Stream<T> {
             on_finish: None,
             on_abort: None,
             protocol: Protocol::Laravel,
+            thread_id: None,
+            run_id: None,
             finished: false,
         }
     }
@@ -253,6 +260,24 @@ impl<T: Send + 'static> Stream<T> {
     #[must_use]
     pub fn ag_ui(mut self) -> Self {
         self.protocol = Protocol::AgUi;
+        self
+    }
+
+    /// Set the `threadId` an [`ag_ui`](Self::ag_ui) response reports, usually the one the client sent.
+    ///
+    /// Defaults to the conversation ID, or a random ID when the run has no stored conversation.
+    #[must_use]
+    pub fn thread_id(mut self, thread_id: impl Into<String>) -> Self {
+        self.thread_id = Some(thread_id.into());
+        self
+    }
+
+    /// Set the `runId` an [`ag_ui`](Self::ag_ui) response reports, usually the one the client sent.
+    ///
+    /// Defaults to the invocation ID.
+    #[must_use]
+    pub fn run_id(mut self, run_id: impl Into<String>) -> Self {
+        self.run_id = Some(run_id.into());
         self
     }
 
@@ -605,7 +630,7 @@ fn into_ag_ui_sse<T: Serialize + Clone + Send + 'static>(mut stream: Stream<T>) 
     EventStream::channel(async move |sse| {
         let mut started = false;
         let mut finished = false;
-        let mut thread_id = ulid::Ulid::generate().to_string().to_ascii_lowercase();
+        let mut thread_id = String::new();
         let mut run_id = String::new();
         let mut step_num = 0usize;
         let mut streamed_tool_calls: HashSet<String> = HashSet::new();
@@ -618,10 +643,19 @@ fn into_ag_ui_sse<T: Serialize + Clone + Send + 'static>(mut stream: Stream<T>) 
                         continue;
                     }
                     match event {
-                        Event::StreamStart { invocation_id, .. } => {
-                            run_id = invocation_id;
+                        Event::StreamStart {
+                            invocation_id,
+                            conversation_id,
+                            ..
+                        } => {
                             if !started {
                                 started = true;
+                                thread_id = stream
+                                    .thread_id
+                                    .take()
+                                    .or(conversation_id)
+                                    .unwrap_or_else(|| ulid::Ulid::generate().to_string().to_ascii_lowercase());
+                                run_id = stream.run_id.take().unwrap_or(invocation_id);
                                 sse.send(SseEvent::message(
                                     json!({ "type": "RUN_STARTED", "threadId": thread_id, "runId": run_id })
                                         .to_string(),
@@ -798,12 +832,7 @@ fn into_ag_ui_sse<T: Serialize + Clone + Send + 'static>(mut stream: Stream<T>) 
                             .await?;
                         }
                         Event::StepFinish(_) => {}
-                        Event::Finished(response) => {
-                            if let Some(conv) = &response.conversation_id {
-                                thread_id = conv.clone();
-                            }
-                            final_response = Some(response);
-                        }
+                        Event::Finished(response) => final_response = Some(response),
                     }
                 }
                 Err(error) => {
