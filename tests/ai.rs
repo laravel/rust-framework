@@ -648,6 +648,47 @@ async fn tool_approvals_pause_edit_reject_and_mismatch() {
     .await;
 }
 
+#[tokio::test]
+async fn repaired_tool_call_pauses_for_approval_and_resumes_with_the_repaired_arguments() {
+    let app = test_app();
+    app.scope(async || {
+        let refunded = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let make_agent = || RefundAgent {
+            threshold_cents: 5_000,
+            refunded: Arc::clone(&refunded),
+        };
+
+        let _fake = ai::fake().script::<RefundAgent>([Reply::call(
+            "issue_refund",
+            json!({ "order_id": 42, "amount_cents": "12000" }),
+        )]);
+        let paused = make_agent()
+            .prompt("Refund $120 on order #42")
+            .repair_tool_call(|failed| async move {
+                let mut fixed = failed.tool_call;
+                fixed.arguments["amount_cents"] = json!(12_000);
+                Ok(Some(fixed))
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(paused.stopped_by, StoppedBy::Approval);
+        assert_eq!(
+            paused.pending_approvals[0].arguments,
+            json!({ "order_id": 42, "amount_cents": 12_000 })
+        );
+        assert!(refunded.lock().unwrap().is_empty());
+
+        let _fake = ai::fake().script::<RefundAgent>([Reply::text("Refunded.")]);
+        make_agent()
+            .resume_approvals(paused.messages, Decisions::approve_all())
+            .await
+            .unwrap();
+        assert_eq!(*refunded.lock().unwrap(), vec![(42, 12_000)]);
+    })
+    .await;
+}
+
 // ---------------------------------------------------------------------------
 // 5. Steering
 // ---------------------------------------------------------------------------

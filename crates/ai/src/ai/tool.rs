@@ -560,6 +560,7 @@ pub enum FailedToolCallKind {
 }
 
 type ToolHandler<A> = Arc<dyn for<'a> Fn(&'a A, ToolContext, Value) -> BoxFuture<'a, Result<ToolOutput>> + Send + Sync>;
+type InputValidator = Arc<dyn Fn(&Value) -> Result<()> + Send + Sync>;
 type ApprovalChecker<A> = Arc<dyn Fn(&A, &Value) -> Option<Approval> + Send + Sync>;
 
 /// One tool usable by an agent `A`: a `#[tool]` function, a dynamic runtime tool, a client-only
@@ -576,6 +577,7 @@ pub(crate) enum ToolKind<A: ?Sized> {
         strict: bool,
         sequential: bool,
         handler: Option<ToolHandler<A>>,
+        input_validator: Option<InputValidator>,
         approval: Option<ApprovalChecker<A>>,
     },
     Provider(ProviderTool),
@@ -591,6 +593,7 @@ impl<A: ?Sized> Clone for Tool<A> {
                 strict,
                 sequential,
                 handler,
+                input_validator,
                 approval,
             } => Self {
                 kind: ToolKind::Function {
@@ -600,6 +603,7 @@ impl<A: ?Sized> Clone for Tool<A> {
                     strict: *strict,
                     sequential: *sequential,
                     handler: handler.clone(),
+                    input_validator: input_validator.clone(),
                     approval: approval.clone(),
                 },
             },
@@ -646,9 +650,23 @@ impl<A: ?Sized> Tool<A> {
                 strict: false,
                 sequential: false,
                 handler: Some(Arc::new(handler)),
+                input_validator: None,
                 approval: None,
             },
         }
+    }
+
+    /// Check a call's input before it is approved or executed (used by `#[tool]`).
+    #[doc(hidden)]
+    #[must_use]
+    pub fn __validate_input_with<F>(mut self, validator: F) -> Self
+    where
+        F: Fn(&Value) -> Result<()> + Send + Sync + 'static,
+    {
+        if let ToolKind::Function { input_validator, .. } = &mut self.kind {
+            *input_validator = Some(Arc::new(validator));
+        }
+        self
     }
 
     /// Create a dynamic tool defined at runtime (such as an MCP tool or user-configured webhook).
@@ -681,6 +699,7 @@ impl<A: ?Sized> Tool<A> {
                 strict: false,
                 sequential: false,
                 handler: None,
+                input_validator: None,
                 approval: None,
             },
         }
@@ -778,6 +797,16 @@ impl<A: ?Sized> Tool<A> {
 
     pub(crate) fn has_execute(&self) -> bool {
         matches!(self.kind, ToolKind::Function { handler: Some(_), .. })
+    }
+
+    pub(crate) fn validate_input(&self, input: &Value) -> Result<()> {
+        match &self.kind {
+            ToolKind::Function {
+                input_validator: Some(validate),
+                ..
+            } => validate(input),
+            _ => Ok(()),
+        }
     }
 
     pub(crate) fn check_approval(&self, agent: &A, arguments: &Value) -> Option<Approval> {

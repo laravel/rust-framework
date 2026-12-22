@@ -14,9 +14,7 @@ use super::conversation::{
     ConversationId, DEFAULT_MAX_CONVERSATION_MESSAGES, MessageStatus, TurnRecord, append_conversation_message,
     ensure_conversation, load_conversation, mark_latest_assistant_status,
 };
-use super::error::{
-    ApprovalMismatch, InvalidOutput, InvalidToolInput, NoSuchTool, is_failoverable, tool_error_for_model,
-};
+use super::error::{ApprovalMismatch, InvalidOutput, NoSuchTool, is_failoverable, tool_error_for_model};
 use super::events;
 use super::fake::{Recording, Reply};
 use super::message::{FinishReason, Message, ReasoningEffort, Role, StoppedBy, Usage};
@@ -757,7 +755,7 @@ async fn run_single_target_with_emit_flag<A: Agent>(
 
         let StepResult { kind, on_complete } = step_result;
 
-        let step_response = match kind {
+        let mut step_response = match kind {
             StepResultKind::Stop => {
                 stopped_by = StoppedBy::Middleware;
                 break;
@@ -1004,6 +1002,17 @@ async fn run_single_target_with_emit_flag<A: Agent>(
         })
         .await;
 
+        for call in &mut step_response.tool_calls {
+            repair_tool_call(
+                &pending.agent,
+                tools,
+                call,
+                &active_tool_defs,
+                pending.repair_tool_call.as_ref(),
+            )
+            .await?;
+        }
+
         let assistant_msg = Message::assistant_step(
             step_response.text.clone(),
             step_response.reasoning.clone(),
@@ -1039,7 +1048,6 @@ async fn run_single_target_with_emit_flag<A: Agent>(
                 step_number + 1 >= max_steps,
                 concurrency,
                 repair_unknown_tools,
-                pending.repair_tool_call.as_ref(),
                 invocation_id,
                 step_number,
                 agent_name,
@@ -1310,7 +1318,6 @@ async fn execute_step_tools<A: Agent>(
     is_final_step: bool,
     concurrency: Option<usize>,
     repair_unknown_tools: bool,
-    prompt_repair_hook: Option<&super::agent::RepairToolCallFn>,
     invocation_id: &str,
     step_number: usize,
     agent_name: &str,
@@ -1323,25 +1330,8 @@ async fn execute_step_tools<A: Agent>(
     let mut tool_without_execute = false;
     let mut resolved_plan: Vec<(ToolCall, bool)> = Vec::new();
 
-    for call in calls {
-        let mut call = call.clone();
-        let mut found = tools.find(&call.name);
-
-        if found.is_none() {
-            // Try custom tool call repair hooks first...
-            let failed = FailedToolCall {
-                tool_call: call.clone(),
-                kind: FailedToolCallKind::NoSuchTool,
-                error: format!("unknown tool `{}`", call.name),
-                available_tools: active_defs.to_vec(),
-            };
-            if let Some(repaired) = run_repair_hooks(agent, prompt_repair_hook, failed).await? {
-                call = repaired;
-                found = tools.find(&call.name);
-            }
-        }
-
-        let Some(tool) = found else {
+    for call in calls.iter().cloned() {
+        let Some(tool) = tools.find(&call.name) else {
             if is_final_step || repair_unknown_tools {
                 resolved_plan.push((call, false));
                 continue;
@@ -1395,10 +1385,8 @@ async fn execute_step_tools<A: Agent>(
                     agent,
                     tool,
                     call,
-                    active_defs,
                     &available_names,
                     is_final_step,
-                    prompt_repair_hook,
                     invocation_id,
                     step_number,
                     agent_name,
@@ -1425,11 +1413,9 @@ async fn execute_step_tools<A: Agent>(
 async fn execute_one_tool<A: Agent>(
     agent: &A,
     tool: Option<&Tool<A>>,
-    mut call: ToolCall,
-    active_defs: &[ToolDefinition],
+    call: ToolCall,
     available_names: &str,
     is_final_step: bool,
-    prompt_repair_hook: Option<&super::agent::RepairToolCallFn>,
     invocation_id: &str,
     step_number: usize,
     agent_name: &str,
@@ -1513,8 +1499,8 @@ async fn execute_one_tool<A: Agent>(
     };
 
     let ctx = ToolContext::new(invocation_id.to_owned(), call.id.clone(), step_number, prelim_tx);
-    let mut attempt_result = if let (Some(rx), Some(tx)) = (prelim_rx.as_mut(), stream_tx) {
-        let execute = tool.execute(agent, ctx.clone(), call.arguments.clone());
+    let attempt_result = if let (Some(rx), Some(tx)) = (prelim_rx.as_mut(), stream_tx) {
+        let execute = tool.execute(agent, ctx, call.arguments.clone());
         tokio::pin!(execute);
 
         let result = loop {
@@ -1560,24 +1546,8 @@ async fn execute_one_tool<A: Agent>(
 
         result
     } else {
-        tool.execute(agent, ctx.clone(), call.arguments.clone()).await
+        tool.execute(agent, ctx, call.arguments.clone()).await
     };
-
-    // If tool arguments failed to parse, try `repair_tool_call` once before returning error to model...
-    if let Err(ref error) = attempt_result
-        && error.is::<InvalidToolInput>()
-    {
-        let failed = FailedToolCall {
-            tool_call: call.clone(),
-            kind: FailedToolCallKind::InvalidInput,
-            error: error.to_string(),
-            available_tools: active_defs.to_vec(),
-        };
-        if let Ok(Some(repaired)) = run_repair_hooks(agent, prompt_repair_hook, failed).await {
-            call.arguments = repaired.arguments;
-            attempt_result = tool.execute(agent, ctx, call.arguments.clone()).await;
-        }
-    }
 
     let result = match attempt_result {
         Ok(output) => {
@@ -1647,6 +1617,44 @@ async fn execute_one_tool<A: Agent>(
     }
 
     result
+}
+
+/// Repair an unknown tool name or invalid arguments in place, so the approval check, the message
+/// history, and execution all see the call that will run.
+async fn repair_tool_call<A: Agent>(
+    agent: &A,
+    tools: &Tools<A>,
+    call: &mut ToolCall,
+    active_defs: &[ToolDefinition],
+    prompt_hook: Option<&super::agent::RepairToolCallFn>,
+) -> Result<()> {
+    if tools.find(&call.name).is_none() {
+        let failed = FailedToolCall {
+            tool_call: call.clone(),
+            kind: FailedToolCallKind::NoSuchTool,
+            error: format!("unknown tool `{}`", call.name),
+            available_tools: active_defs.to_vec(),
+        };
+        if let Some(repaired) = run_repair_hooks(agent, prompt_hook, failed).await? {
+            *call = repaired;
+        }
+    }
+
+    if let Some(tool) = tools.find(&call.name)
+        && let Err(error) = tool.validate_input(&call.arguments)
+    {
+        let failed = FailedToolCall {
+            tool_call: call.clone(),
+            kind: FailedToolCallKind::InvalidInput,
+            error: error.to_string(),
+            available_tools: active_defs.to_vec(),
+        };
+        if let Ok(Some(repaired)) = run_repair_hooks(agent, prompt_hook, failed).await {
+            call.arguments = repaired.arguments;
+        }
+    }
+
+    Ok(())
 }
 
 async fn run_repair_hooks<A: Agent>(
