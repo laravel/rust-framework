@@ -1628,8 +1628,21 @@ impl Compiler<'_> {
         for part in &raw.parts {
             match part {
                 RawPart::Sql(sql) => self.sql.push_str(sql.as_str()),
-                RawPart::Value(value) => self.bind(value.clone()),
+                RawPart::Expr(expr) => self.raw_operand(expr)?,
             }
+        }
+
+        Ok(())
+    }
+
+    /// Write an expression between raw SQL, parenthesized when an operator beside it could split it.
+    fn raw_operand(&mut self, expr: &Expr) -> Result<()> {
+        match &expr.0 {
+            ExprKind::Value(value) => self.bind(value.clone()),
+            ExprKind::Binary(..) | ExprKind::Json(_) | ExprKind::Raw(_) => {
+                self.parenthesized(|compiler| compiler.expr(expr))?;
+            }
+            _ => self.expr(expr)?,
         }
 
         Ok(())

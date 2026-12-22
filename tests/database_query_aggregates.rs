@@ -113,6 +113,8 @@ async fn aggregates_of_a_union_read_columns_any_member_qualifies(app: Applicatio
 
         assert_eq!(union.sum::<i64>("refunded.total").await?, Some(490));
         assert_eq!(union.max::<i64>(col("paid.total") * 2).await?, Some(500));
+        let total = col("refunded.total");
+        assert_eq!(union.max::<i64>(db::raw!("{total} * 2")).await?, Some(500));
 
         Ok(())
     })

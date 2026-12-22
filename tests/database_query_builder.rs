@@ -5,7 +5,10 @@ use futures_util::TryStreamExt;
 use laravel::Application;
 use laravel::config::Env;
 use laravel::config::database::{ConnectionConfig, Database};
-use laravel::db::{self, AssertSqlSafe, Builder, Connection, DatabaseManager, Direction, Driver, Value, col, values};
+use laravel::db::{
+    self, AssertSqlSafe, Builder, Condition, Connection, DatabaseManager, Direction, Driver, IntoExpr, Value, col,
+    values,
+};
 use laravel::numeric::Decimal;
 use serde_json::json;
 
@@ -871,6 +874,52 @@ async fn json_path_writes_start_a_null_column_from_an_empty_document() {
             ["update `users` set `tags` = json_set(coalesce(`tags`, json_array()), '$[0]', json_extract(?, '$'))"]
         );
     }
+}
+
+#[test]
+fn raw_fragments_capture_expressions() {
+    fn matches(column: impl IntoExpr, pattern: impl IntoExpr) -> Condition {
+        let (column, pattern) = (column.into_expr(), pattern.into_expr());
+        db::raw!("{column} regexp {pattern}").into()
+    }
+
+    let connection = sqlite();
+    let users = || connection.table("users");
+
+    assert_sql(
+        &users().filter(matches(col("users.email"), "^t")),
+        "select * from `users` where `users`.`email` regexp ?",
+        &[text("^t")],
+    );
+
+    // Only an expression that an operator beside it could split is parenthesized...
+    let (total, half) = (col("total") + 1, db::raw!("price / 2"));
+    let (active, newest) = (col("active").eq(true), users().select([db::raw!("max(id)")]));
+    let names = [col("first"), col("last")];
+    assert_sql(
+        &users().filter(db::raw!(
+            "{total} * 2 > {half} and not {active} and id < {newest} and concat({...names}) <> ''"
+        )),
+        "select * from `users` where (`total` + ?) * 2 > (price / 2) and not (`active` = ?) and id < (select max(id) from `users`) and concat(`first`, `last`) <> ''",
+        &[value(1), value(true)],
+    );
+}
+
+macro_rules! filter_with {
+    ($sql:literal) => {
+        sqlite().table("users").filter(db::raw!($sql))
+    };
+}
+
+#[test]
+fn raw_fragments_bind_captures_in_sql_that_another_macro_passes() {
+    let minimum = 5;
+
+    assert_sql(
+        &filter_with!("votes > {minimum} and tag <> '{{}}'"),
+        "select * from `users` where votes > ? and tag <> '{}'",
+        &[value(5)],
+    );
 }
 
 #[tokio::test]

@@ -1625,6 +1625,12 @@ async fn has_has_where_and_doesnt_have_filter_by_related_rows() -> laravel::Resu
 
             let parents = Category::query().has(Category::children).pluck(Category::name).await?;
             assert_eq!(parents, ["Root"], "a self relation compares with the outer row");
+            let name = Category::name;
+            let parents = Category::query()
+                .has_where(Category::children, db::raw!("{name} = 'Child'"))
+                .pluck(Category::name)
+                .await?;
+            assert_eq!(parents, ["Root"], "a column captured in raw SQL reads the related row");
             let leaves = Category::query()
                 .doesnt_have(Category::children)
                 .order_by(Category::id)

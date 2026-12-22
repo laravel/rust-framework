@@ -118,6 +118,12 @@ impl<T> IntoExpr for RelationAggregate<T> {
     }
 }
 
+impl<T> IntoExpr for &RelationAggregate<T> {
+    fn into_expr(self) -> Expr {
+        self.subquery.clone()
+    }
+}
+
 impl<T> From<RelationAggregate<T>> for Order {
     fn from(aggregate: RelationAggregate<T>) -> Self {
         aggregate.asc()

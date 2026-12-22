@@ -1642,6 +1642,23 @@ async fn postgres_binds_null_to_a_type_without_a_binary_format() -> laravel::Res
     Ok(())
 }
 
+macro_rules! select_value {
+    ($connection:expr, $sql:literal) => {
+        db::query!($connection, $sql)
+    };
+}
+
+#[tokio::test]
+async fn queries_bind_captures_in_sql_that_another_macro_passes() -> laravel::Result<()> {
+    let votes = 5;
+    let found = select_value!(connection()?, "SELECT {votes} + 1")
+        .scalar::<i64>()
+        .await?;
+    assert_eq!(found, Some(6));
+
+    Ok(())
+}
+
 #[tokio::test]
 async fn sqlite_raw_columns_are_text_or_a_blob() -> laravel::Result<()> {
     let row = connection()?

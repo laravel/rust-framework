@@ -44,6 +44,7 @@ use self::routing::RoutingState;
 
 pub use laravel_core::db::{AssertSqlSafe, SqlSafeStr, SqlStr};
 
+pub(crate) use self::builder::borrowed_exprs;
 pub use self::builder::{
     Builder, Condition, Direction, Expr, InOrderOfColumn, IntoColumn, IntoCondition, IntoExpr, IntoList, IntoRows,
     IntoSelections, IntoUpdates, IntoVector, MultipleRecordsFound, Order, OrderColumn, Raw, RecordNotFound, Search,
