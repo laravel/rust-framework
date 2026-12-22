@@ -750,6 +750,18 @@ let views = 1000;
 let popular = db::table("posts").filter(db::raw!("views > {views}") & col("draft").eq(false));
 ```
 
+Captures in `db::raw!` also accept query expressions such as columns, conditions, subqueries, and other raw fragments. For example, a helper for a database-specific function can accept any `db::IntoExpr` and embed it directly:
+
+```rust
+use laravel::db::{self, Condition, IntoExpr};
+
+pub fn intersects(left: impl IntoExpr, right: impl IntoExpr) -> Condition {
+    let (left, right) = (left.into_expr(), right.into_expr());
+
+    db::raw!("st_intersects({left}, {right})").into()
+}
+```
+
 When you need to construct raw SQL dynamically at runtime, wrap the string in `AssertSqlSafe` after verifying that it contains no untrusted user input. Laravel embeds the string verbatim without parameter bindings:
 
 ```rust
