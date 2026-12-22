@@ -204,31 +204,6 @@ pub struct StorePost {
 
 Laravel compares variants by their Serde names, so `visibility=published` decodes to `Visibility::Published` and `visibility=archived` fails validation. You may also pass variants to `not_one_of`, `contains`, `doesnt_contain`, and [conditional rules](#conditional-rules).
 
-The form for a new post usually lists the same choices in a dropdown. To keep the dropdown and the rule in step, put the choices in a constant, pass it to the page, and name it in the rule:
-
-```rust
-use laravel::inertia::{self, Page, props};
-
-const NEW_POST_VISIBILITIES: [Visibility; 2] = [Visibility::Draft, Visibility::Published];
-
-pub async fn create() -> Page {
-    inertia::render(
-        "Posts/Create",
-        props! { visibilities => NEW_POST_VISIBILITIES },
-    )
-}
-
-#[laravel::input]
-pub struct StorePost {
-    #[validate(required, max_length(255))]
-    title: String,
-    #[validate(one_of(NEW_POST_VISIBILITIES))]
-    visibility: Visibility,
-}
-```
-
-Both `one_of` and `not_one_of` accept a constant array or slice of strings or variants.
-
 Some applications wrap IDs in their own types, so a `CategoryId` can't be passed where a `UserId` belongs. Derive `Newtype` for such a wrapper, and the field accepts and validates the same input as the type it wraps:
 
 ```rust
