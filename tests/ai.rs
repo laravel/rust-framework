@@ -1786,6 +1786,94 @@ async fn gemini_interactions_wire_adapter_handles_json_sse_tools_citations_and_e
     .await;
 }
 
+/// Refund an order, or the customer's latest order when no ID is given.
+#[ai::tool]
+async fn refund_order(order_id: Option<u64>) -> Result<String> {
+    Ok(format!("Refunded {order_id:?}"))
+}
+
+#[tokio::test]
+async fn streams_cut_off_before_the_provider_finishes_fail_the_step() {
+    let gemini_call = concat!(
+        "data: {\"event_type\":\"step.start\",\"index\":0,\"step\":{\"type\":\"function_call\",\"id\":\"fc_1\",\"name\":\"refund_order\",\"arguments\":{}}}\n\n",
+        "data: {\"event_type\":\"step.delta\",\"index\":0,\"delta\":{\"type\":\"arguments_delta\",\"arguments\":\"{\\\"order_id\\\": 4\"}}\n\n",
+    );
+    let openai_text = concat!(
+        "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_1\",\"model\":\"gpt-6.2-sol\"}}\n\n",
+        "data: {\"type\":\"response.output_text.delta\",\"item_id\":\"msg_1\",\"delta\":\"The capital of\"}\n\n",
+    );
+
+    test_app()
+        .scope(async || {
+            let _http = client::fake()
+                .with("https://gemini.cut.test/*", client::response().body(gemini_call))
+                .with("https://openai.cut.test/*", client::response().body(openai_text))
+                .prevent_stray_requests();
+            let gemini = Gemini::with_api_key("key").base_url("https://gemini.cut.test/v1beta");
+            let openai = OpenAi::with_api_key("key").base_url("https://openai.cut.test/v1");
+
+            for provider in [ProviderTarget::from(gemini), ProviderTarget::from(openai)] {
+                let mut stream = ai::prompt("Hi").tool(refund_order::tool()).provider(provider).stream();
+                let mut error = None;
+                while let Some(event) = stream.next().await {
+                    match event {
+                        Ok(Event::ToolCall(call)) => panic!("the cut-off call was requested: {call:?}"),
+                        Ok(Event::Finished(response)) => panic!("the stream finished: {response:?}"),
+                        Ok(_) => {}
+                        Err(cut_off) => error = Some(cut_off),
+                    }
+                }
+
+                let error = error.expect("the stream should end with an error");
+                assert!(error.is::<ai::ProviderError>(), "unexpected error: {error:?}");
+            }
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn gemini_tool_calls_with_unparsable_arguments_do_not_run() {
+    let call = concat!(
+        "data: {\"event_type\":\"step.start\",\"index\":0,\"step\":{\"type\":\"function_call\",\"id\":\"fc_1\",\"name\":\"refund_order\",\"arguments\":{}}}\n\n",
+        "data: {\"event_type\":\"step.delta\",\"index\":0,\"delta\":{\"type\":\"arguments_delta\",\"arguments\":\"{\\\"order_id\\\": 4\"}}\n\n",
+        "data: {\"event_type\":\"interaction.completed\",\"interaction\":{\"id\":\"int_1\",\"status\":\"requires_action\"}}\n\n",
+    );
+    let answer = concat!(
+        "data: {\"event_type\":\"step.delta\",\"index\":0,\"delta\":{\"type\":\"text\",\"text\":\"Which order?\"}}\n\n",
+        "data: {\"event_type\":\"interaction.completed\",\"interaction\":{\"id\":\"int_2\",\"status\":\"completed\"}}\n\n",
+    );
+
+    test_app()
+        .scope(async || {
+            let http = client::fake()
+                .with(
+                    "https://gemini.args.test/*",
+                    client::sequence()
+                        .push(client::response().body(call))
+                        .push(client::response().body(answer)),
+                )
+                .prevent_stray_requests();
+
+            let response = ai::prompt("Refund my order")
+                .tool(refund_order::tool())
+                .provider(Gemini::with_api_key("key").base_url("https://gemini.args.test/v1beta"))
+                .stream()
+                .finish()
+                .await
+                .unwrap();
+
+            assert_eq!(response.output, "Which order?");
+            let result = &response.steps[0].tool_results[0];
+            assert!(result.failed, "the tool ran: {result:?}");
+            assert_eq!(result.arguments, json!("{\"order_id\": 4"));
+
+            let replayed: Value = serde_json::from_slice(http.recorded()[1].0.body()).unwrap();
+            assert_eq!(replayed["input"][1]["type"], "function_call");
+            assert_eq!(replayed["input"][1]["arguments"], json!({}));
+        })
+        .await;
+}
+
 #[tokio::test]
 async fn runtime_byok_providers_failover_custom_instances_and_fakes() {
     let app = test_app();

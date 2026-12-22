@@ -581,16 +581,7 @@ impl TextProvider for OpenAiProvider {
                         Some(Err(error)) => {
                             return Some((Err(error.into()), (sse, state, pending_events, true)));
                         }
-                        None => {
-                            if !state.finished {
-                                state.emit_finish(&mut pending_events);
-                                if !pending_events.is_empty() {
-                                    let next = pending_events.remove(0);
-                                    return Some((next, (sse, state, pending_events, true)));
-                                }
-                            }
-                            return None;
-                        }
+                        None => return None,
                     }
                 }
             },
@@ -630,7 +621,6 @@ struct OpenAiStreamState {
     text_started: bool,
     reasoning_started: bool,
     pending_calls: BTreeMap<String, (String, String, String)>,
-    finished: bool,
 }
 
 impl OpenAiStreamState {
@@ -650,7 +640,6 @@ impl OpenAiStreamState {
             text_started: false,
             reasoning_started: false,
             pending_calls: BTreeMap::new(),
-            finished: false,
         }
     }
 
@@ -838,10 +827,6 @@ impl OpenAiStreamState {
     }
 
     fn emit_finish(&mut self, out: &mut Vec<Result<StepEvent>>) {
-        if self.finished {
-            return;
-        }
-        self.finished = true;
         let continuation_token = self.response_id.clone();
         out.push(Ok(StepEvent::Finish(StepResponse {
             text: std::mem::take(&mut self.text),

@@ -821,8 +821,19 @@ impl<A: ?Sized> Tool<A> {
     pub(crate) async fn execute(&self, agent: &A, ctx: ToolContext, input: Value) -> Result<ToolOutput> {
         match &self.kind {
             ToolKind::Function {
-                handler: Some(handler), ..
-            } => handler(agent, ctx, input).await,
+                name,
+                handler: Some(handler),
+                ..
+            } => {
+                // Providers pass arguments that aren't valid JSON through as the raw string...
+                if input.as_str().is_some_and(|raw| !raw.trim().is_empty()) {
+                    return Err(__invalid_tool_validation(
+                        name,
+                        &["the arguments must be a JSON object".to_owned()],
+                    ));
+                }
+                handler(agent, ctx, input).await
+            }
             ToolKind::Function {
                 name, handler: None, ..
             } => Err(Error::msg(format!("tool `{name}` has no server execute handler"))),
