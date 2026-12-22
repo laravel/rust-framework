@@ -60,6 +60,7 @@ ipnet.workspace = true
 jiff.workspace = true
 # The version Axum's router uses, so route conflicts are detected exactly as Axum would.
 matchit.workspace = true
+md-5.workspace = true
 mime_guess.workspace = true
 multer.workspace = true
 minijinja = { workspace = true, optional = true }

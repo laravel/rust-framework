@@ -11,6 +11,8 @@ use std::future::Future;
 const PART: usize = 8 * 1024 * 1024;
 /// The most parts that a multipart upload may have.
 const MAX_PARTS: usize = 10_000;
+/// The most objects that one request may delete.
+const MAX_DELETES: usize = 1000;
 
 /// An object's metadata, from a `HEAD` request.
 pub(super) struct Head {
@@ -60,6 +62,10 @@ pub(super) trait Bucket: Clone + Send + Sync + 'static {
     fn put(&self, key: &str, body: Bytes) -> impl Future<Output = Result<()>> + Send;
 
     fn delete(&self, key: &str) -> impl Future<Output = Result<()>> + Send;
+
+    /// Deletes up to [`MAX_DELETES`] objects with one request, and returns the keys that the
+    /// bucket refused to delete.
+    fn delete_batch(&self, keys: &[String]) -> impl Future<Output = Result<Vec<(String, Error)>>> + Send;
 
     /// Lists up to `max_keys` keys under `prefix`, grouping them at `/` when `delimiter` is set.
     fn list_page(
@@ -166,6 +172,22 @@ pub(super) trait Bucket: Clone + Send + Sync + 'static {
         }
     }
 
+    /// Deletes objects in batches, and returns the keys that couldn't be deleted. A failed request
+    /// fails its own batch, and the later batches are still sent.
+    fn delete_many(&self, keys: &[String]) -> impl Future<Output = Vec<(String, Error)>> + Send {
+        async move {
+            let mut failures = Vec::new();
+            for batch in keys.chunks(MAX_DELETES) {
+                match self.delete_batch(batch).await {
+                    Ok(refused) => failures.extend(refused),
+                    Err(error) => failures.extend(batch.iter().map(|key| (key.clone(), error.clone()))),
+                }
+            }
+
+            failures
+        }
+    }
+
     /// Writes an empty object named after the directory with a trailing `/`, since a bucket has
     /// no directories, only shared key prefixes.
     fn make_directory(&self, path: &str) -> impl Future<Output = Result<()>> + Send {
@@ -185,8 +207,9 @@ pub(super) trait Bucket: Clone + Send + Sync + 'static {
             let mut token = None;
             loop {
                 let page = self.list_page(&prefix, false, 1000, token.as_deref()).await?;
-                for key in &page.keys {
-                    self.delete(key).await?;
+                let failures = self.delete_many(&page.keys).await;
+                if !failures.is_empty() {
+                    return Err(error::delete_failed(failures));
                 }
                 token = page.token;
                 if token.is_none() {
@@ -276,6 +299,16 @@ pub(super) fn backend(error: impl std::error::Error + Send + Sync + 'static) -> 
 
 pub(super) fn invalid_response(reason: &str) -> Error {
     backend(std::io::Error::other(format!("the bucket {reason}")))
+}
+
+/// A key that the bucket refused to delete, from an error in its response to a batch. An error
+/// without a key fails the whole batch.
+pub(super) fn refused_delete(key: Option<String>, code: &str, message: &str) -> Result<(String, Error)> {
+    let error = invalid_response(&format!("refused to delete the object ({code}): {message}"));
+    match key {
+        Some(key) => Ok((key, error)),
+        None => Err(error),
+    }
 }
 
 #[cfg(test)]

@@ -250,9 +250,7 @@ async fn s3_and_laravel_cloud_buckets_stream_transfer_paginate_and_sign_without_
 
         for disk in [&source, &destination] {
             let files: Vec<String> = disk.all_files("").try_collect().await.unwrap();
-            for path in files {
-                disk.delete(&path).await.unwrap();
-            }
+            disk.delete_many(files).await.unwrap();
         }
         for bucket in &buckets {
             client.delete_bucket().bucket(bucket).send().await.unwrap();

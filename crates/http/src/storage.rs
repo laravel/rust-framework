@@ -14,7 +14,7 @@ pub mod web;
 
 use self::disk::{Backend, Store};
 pub use self::disk::{ByteStream, Contents, Disk, EntryStream, Metadata, ReadFile};
-pub use self::error::{InvalidPath, NotFound, TooLarge};
+pub use self::error::{DeleteFailed, InvalidPath, NotFound, TooLarge};
 use self::local::{Fake, Local};
 pub use self::testing::{FakeDisk, fake};
 pub use self::web::{FileResponse, SignedRequest};
@@ -314,6 +314,8 @@ default_disk_operation! {
     fn missing(path: &str) -> Result<bool>;
     /// Deletes a file from the default disk. See [`Disk::delete`].
     fn delete(path: &str) -> Result<()>;
+    /// Deletes several files from the default disk. See [`Disk::delete_many`].
+    fn delete_many(paths: impl IntoIterator<Item: AsRef<str>>) -> Result<()>;
     /// A file's size, MIME type, and modification time on the default disk. See [`Disk::metadata`].
     fn metadata(path: &str) -> Result<Metadata>;
     /// A file's size in bytes on the default disk. See [`Disk::size`].
