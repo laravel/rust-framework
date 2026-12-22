@@ -210,6 +210,13 @@ impl Reporter {
     pub fn report_for_console(&self, error: &Error) {
         self.report_with(error, self.status_of(error).0, true);
     }
+
+    /// Waits until the reported errors have left for Laravel Cloud.
+    pub async fn flushed(&self) {
+        if let Some(cloud) = &self.cloud {
+            cloud.flushed().await;
+        }
+    }
 }
 
 impl std::fmt::Debug for Reporter {

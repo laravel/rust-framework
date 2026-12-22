@@ -112,15 +112,15 @@ impl Application {
             .clone()
             .run_work(async {
                 let result = panic::catch(async {
-                    self.boot().await?;
                     default_to_serve(&mut arguments);
+                    let commands = self.shared.part::<crate::console::Commands>();
+                    if let Err(error) = self.boot().await {
+                        commands.record(program, arguments);
+                        return Err(error);
+                    }
                     let _ = context.local::<CommandApplication>().0.set(self.clone());
                     let _ = context.local::<crate::console::Invoker>().0.set(self.invoke());
-                    let code = self
-                        .shared
-                        .part::<crate::console::Commands>()
-                        .run(program, arguments, console)
-                        .await?;
+                    let code = commands.run(program, arguments, console).await?;
                     console.ensure_written()?;
                     Ok(code)
                 })
@@ -295,9 +295,17 @@ fn close_database(shared: &App) -> impl Future<Output = ()> + Send + use<> {
 }
 
 async fn finish(shared: &Arc<App>, interrupted: impl Future<Output = ()>) {
-    if shared.shutdown.is_stopping() {
-        return;
+    if !shared.shutdown.is_stopping() {
+        finish_work(shared, interrupted).await;
     }
+
+    // Finishing the work may report errors of its own, so their events leave last...
+    if tokio::time::timeout(FLUSHING, shared.reporter.flushed()).await.is_err() {
+        tracing::warn!(target: telemetry::COMMAND_TARGET, "Exiting with errors that Laravel Cloud hasn't received yet");
+    }
+}
+
+async fn finish_work(shared: &Arc<App>, interrupted: impl Future<Output = ()>) {
     shared.shutdown.begin();
 
     let grace = shared.config.server.shutdown_timeout;
@@ -350,6 +358,10 @@ fn default_to_serve(arguments: &mut Vec<OsString>) {
 }
 
 const CLOSING: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// How long the process waits for Laravel Cloud's socket to take the last errors, which is as long as
+/// one write to it may take.
+const FLUSHING: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// The application a command runs in, for a command that takes `&Application`.
 #[derive(Default)]
@@ -1895,6 +1907,74 @@ mod tests {
             ],
         );
         assert!(app.host().is_some_and(|host| host.is_worker()));
+    }
+
+    #[tokio::test]
+    async fn a_command_exits_once_laravel_cloud_has_the_errors_it_and_its_ticks_reported() {
+        use crate::time::ToSpan;
+        use std::io::BufRead as _;
+        use std::sync::atomic::AtomicBool;
+
+        #[derive(clap::Parser)]
+        #[command(name = "orders:watch")]
+        struct WatchOrders;
+
+        #[crate::console::command]
+        impl WatchOrders {
+            async fn handle(self) -> crate::Result<()> {
+                let host = crate::foundation::Host::Command("orders:watch".to_owned());
+                crate::task::ticks::start(&Context::expect("orders:watch"), host);
+
+                // More than the socket's buffers hold, so writing it waits for the slow reader below...
+                Err(crate::error::fail("x".repeat(12 * 1024 * 1024)))
+            }
+        }
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let socket = format!("tcp://{}", listener.local_addr().unwrap());
+        let read = Arc::new(AtomicBool::new(false));
+        let reading = Arc::clone(&read);
+        let (ticked, last_tick) = std::sync::mpsc::channel();
+        let cloud = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            // The command has nothing left to do but wait for this reader...
+            last_tick.recv().unwrap();
+            std::thread::sleep(Duration::from_millis(500));
+            reading.store(true, Ordering::SeqCst);
+            std::io::BufReader::new(stream)
+                .lines()
+                .take(2)
+                .map(|line| serde_json::from_str::<serde_json::Value>(&line.unwrap()).unwrap())
+                .collect::<Vec<_>>()
+        });
+        let app = Application::configure()
+            .replace_env(crate::config::Env::from_iter([
+                ("LARAVEL_CLOUD_LOG_SOCKET", socket.as_str()),
+                ("LARAVEL_CLOUD_ERROR_MONITORING", "{}"),
+            ]))
+            .with_commands(|commands, _| {
+                commands.add::<WatchOrders>();
+            })
+            .with_ticks(|ticks, _| {
+                ticks
+                    .every(1.hour(), move || {
+                        ticked.send(()).unwrap();
+                        async { Err::<(), _>(crate::error::fail("no metrics")) }
+                    })
+                    .run_on_shutdown();
+            })
+            .create();
+
+        let (code, _) = run_and_finish(&app, "orders:watch", std::future::pending()).await;
+
+        assert_eq!(code, 1);
+        assert!(read.load(Ordering::SeqCst), "the command waits for the socket");
+        let events = cloud.join().unwrap();
+        assert_eq!(events[1]["message"], "no metrics");
+        for event in events {
+            assert_eq!(event["execution_type"], "command");
+            assert_eq!(event["execution_context"]["command"], "app orders:watch");
+        }
     }
 
     #[tokio::test]

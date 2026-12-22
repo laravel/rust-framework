@@ -5,11 +5,12 @@ use anyhow::Context;
 
 use laravel::Application;
 use laravel::config::{Config, Env};
+use laravel::console::clap;
 use laravel::errors::Errors;
-use laravel::foundation::ServiceProvider;
+use laravel::foundation::{ApplicationBuilder, ServiceProvider};
 use laravel::http::{File, Request, StatusCode, header};
 use laravel::routing::{Params, Router};
-use laravel::testing::MakesHttpRequests;
+use laravel::testing::{MakesConsoleRequests, MakesHttpRequests};
 use laravel::validation::InvalidInput;
 use serde::Deserialize;
 use serde_json::json;
@@ -1623,7 +1624,7 @@ async fn recover() -> &'static str {
 }
 
 /// An application that Laravel Cloud monitors with `settings`, and the lines its socket receives.
-fn monitored_app(settings: &str) -> (Application, Arc<Mutex<Vec<String>>>) {
+fn monitored(settings: &str) -> (ApplicationBuilder, Arc<Mutex<Vec<String>>>) {
     use std::io::{BufRead, BufReader};
 
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1641,13 +1642,23 @@ fn monitored_app(settings: &str) -> (Application, Arc<Mutex<Vec<String>>>) {
         }
     });
 
-    let app = Application::configure()
-        .replace_env(Env::from_iter([
-            ("APP_DEBUG", "false"),
-            ("LARAVEL_CLOUD_LOG_SOCKET", socket.as_str()),
-            ("LARAVEL_CLOUD_ERROR_MONITORING", settings),
-            ("APP_KEY", "base64:a2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2s="),
-        ]))
+    let app = Application::configure().replace_env(Env::from_iter([
+        ("APP_DEBUG", "false"),
+        ("LARAVEL_CLOUD_LOG_SOCKET", socket.as_str()),
+        ("LARAVEL_CLOUD_ERROR_MONITORING", settings),
+        (
+            "LARAVEL_CLOUD_COMMAND_UUID",
+            "comm-0197d1b0-7e5c-7a1f-9c43-2b6f0e8d4a11",
+        ),
+        ("APP_KEY", "base64:a2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2s="),
+    ]));
+
+    (app, lines)
+}
+
+fn monitored_app(settings: &str) -> (Application, Arc<Mutex<Vec<String>>>) {
+    let (app, lines) = monitored(settings);
+    let app = app
         .with_routing(|routing, _| {
             routing
                 .routes(|route: &mut Router| {
@@ -1784,6 +1795,118 @@ async fn errors_laravel_reports_by_itself_reach_laravel_cloud_as_unhandled() {
         "{event:#}"
     );
     assert_eq!(event["handled"], false, "{event:#}");
+}
+
+#[derive(clap::Parser)]
+#[command(name = "orders:import")]
+struct ImportOrders {
+    file: String,
+    #[arg(long)]
+    api_token: Option<String>,
+    #[arg(long)]
+    dry_run: bool,
+    #[arg(long)]
+    interrupt: bool,
+}
+
+#[laravel::console::command]
+impl ImportOrders {
+    async fn handle(self) -> laravel::Result<()> {
+        laravel::report(std::io::Error::other("one order skipped"));
+        assert!(!self.interrupt, "the import was interrupted");
+
+        Err(std::io::Error::other("the file is empty").into())
+    }
+}
+
+#[tokio::test]
+async fn laravel_cloud_receives_command_errors_and_panics_with_their_redacted_command_line() {
+    let (app, lines) = monitored(r#"{"redact_command_input_fields":["api_token"]}"#);
+    let app = app
+        .with_commands(|commands, _| {
+            commands.add::<ImportOrders>();
+        })
+        .create();
+
+    app.command("orders:import 'may orders.csv' --api-token=s3cr3t --dry-run")
+        .await
+        .assert_failed();
+    app.command("orders:import june.csv --interrupt").await.assert_failed();
+
+    let events = received(&lines, 4);
+    assert_eq!(
+        events
+            .iter()
+            .map(|event| (
+                // A panic's message starts with where it panicked...
+                event["message"].as_str().unwrap().rsplit(": ").next().unwrap(),
+                event["handled"].as_bool().unwrap(),
+                event["execution_context"]["command"].as_str().unwrap(),
+            ))
+            .collect::<Vec<_>>(),
+        [
+            (
+                "one order skipped",
+                true,
+                "app orders:import 'may orders.csv' --api-token=[6 bytes redacted] --dry-run"
+            ),
+            (
+                "the file is empty",
+                false,
+                "app orders:import 'may orders.csv' --api-token=[6 bytes redacted] --dry-run"
+            ),
+            ("one order skipped", true, "app orders:import june.csv --interrupt"),
+            (
+                "the import was interrupted",
+                false,
+                "app orders:import june.csv --interrupt"
+            ),
+        ]
+    );
+    for event in &events {
+        assert_eq!(event["execution_type"], "command", "{event:#}");
+        assert_eq!(event["execution_context"]["name"], "orders:import");
+        assert_eq!(event["trace_id"], "0197d1b0-7e5c-7a1f-9c43-2b6f0e8d4a11");
+        // The command started before it failed, and both times have the same format...
+        let started = event["execution_context"]["timestamp"].as_str().unwrap();
+        let failed = event["timestamp"].as_str().unwrap();
+        assert!(started.len() == failed.len() && started <= failed, "{event:#}");
+    }
+}
+
+#[tokio::test]
+async fn a_command_whose_application_fails_to_boot_reaches_laravel_cloud_with_its_command_line() {
+    let (app, lines) = monitored("{}");
+    let app = app
+        .with_commands(|commands, _| {
+            commands.add::<ImportOrders>();
+        })
+        .booted(|_| async { Err::<(), _>(laravel::Error::from(std::io::Error::other("no license"))) })
+        .create();
+
+    app.command("orders:import may.csv").await.assert_failed();
+
+    let event = &received(&lines, 1)[0];
+    assert_eq!(event["execution_type"], "command", "{event:#}");
+    assert_eq!(event["execution_context"]["command"], "app orders:import may.csv");
+}
+
+#[tokio::test]
+async fn work_that_a_command_runs_in_a_context_of_its_own_doesnt_report_as_the_command() {
+    let (app, lines) = monitored("{}");
+    let app = app
+        .with_schedule(|schedule, _| {
+            schedule
+                .call(|| async { Err::<(), _>(laravel::Error::from(std::io::Error::other("no backup disk"))) })
+                .every_minute();
+        })
+        .create();
+
+    app.command("schedule:run").await.assert_failed();
+
+    let event = &received(&lines, 1)[0];
+    assert_eq!(event["message"], "no backup disk");
+    assert_eq!(event["execution_type"], json!(null), "{event:#}");
 }
 
 #[tokio::test]

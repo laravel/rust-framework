@@ -11,6 +11,7 @@ use tracing::Instrument;
 
 use crate::context::{Context, Internals};
 use crate::error::Result;
+use crate::errors::cloud::{self, Execution};
 use crate::errors::panic::catch_quietly;
 use crate::time::{Span, ToSpan};
 
@@ -264,6 +265,19 @@ pub fn command_span(context: &Context) -> tracing::Span {
         .get()
         .cloned()
         .unwrap_or_else(tracing::Span::none)
+}
+
+/// Records the command that `matches` run, which `root` parsed, for the errors that `context` reports
+/// to Laravel Cloud.
+fn record(context: &Context, root: &clap::Command, matches: &clap::ArgMatches) {
+    let config = context.config();
+    if let Some(monitoring) = &config.cloud.error_monitoring
+        && let Some(name) = matches.subcommand_name()
+    {
+        let line = arguments::command_line(root, matches, &monitoring.redact_command_input_fields);
+        let execution = Execution::command(config, name.to_owned(), line);
+        let _ = context.local::<cloud::Running>().0.set(Arc::new(execution));
+    }
 }
 
 /// What a command function or a command struct's `handle` method may return.
@@ -530,6 +544,10 @@ pub trait CommandsInternals {
     /// Returns an error describing the first conflict or invalid command definition.
     fn validate(&self) -> Result<(), String>;
 
+    /// Records the command that `arguments` run for error reports, when the application fails before
+    /// [`run`](Self::run) can record it.
+    fn record(&self, program: OsString, arguments: Vec<OsString>);
+
     /// Parse `arguments` and execute the matched command.
     ///
     /// # Errors
@@ -600,6 +618,13 @@ impl CommandsInternals for Commands {
         catch_quietly(|| self.definition().debug_assert())
     }
 
+    fn record(&self, program: OsString, arguments: Vec<OsString>) {
+        let mut root = arguments::with_local_verbosity(self.definition());
+        if let Ok(matches) = root.try_get_matches_from_mut(std::iter::once(program).chain(arguments)) {
+            record(&Context::expect("console command execution"), &root, &matches);
+        }
+    }
+
     async fn run(&self, program: OsString, arguments: Vec<OsString>, console: &mut Console) -> Result<u8> {
         let definition = self.definition();
         let mut root = arguments::with_local_verbosity(definition.clone());
@@ -631,12 +656,14 @@ impl CommandsInternals for Commands {
             console.disable_interaction();
         }
 
+        let context = Context::expect("console command execution");
+        record(&context, &root, &matches);
+
         let (name, matches) = matches.remove_subcommand().expect("a subcommand is required");
         let registered = &self.registered[&name];
         let mut definition = definition.bin_name(bin_name);
         definition.build();
 
-        let context = Context::expect("console command execution");
         let running = context.local::<Running>();
         let _ = running.definition.set(definition);
 

@@ -2,11 +2,13 @@
 //! environment's Issues page.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, SyncSender};
+use std::sync::{Arc, OnceLock};
 
+use jiff::Timestamp;
 use serde_json::{Map, Value, json};
+use tokio::sync::watch;
 
 use crate::config::Config;
 use crate::config::cloud::ErrorMonitoring;
@@ -17,6 +19,43 @@ use crate::foundation::cloud::Socket;
 /// How many events can wait for the socket before new ones are dropped.
 const QUEUE: usize = 1024;
 
+/// What a context runs, when that isn't a request. Work that gets a context of its own, such as a
+/// job that a worker runs, starts without one.
+#[derive(Debug, Default)]
+pub struct Running(pub OnceLock<Arc<Execution>>);
+
+/// What was running when an error was reported.
+#[derive(Debug)]
+pub enum Execution {
+    Command {
+        trace_id: String,
+        started_at: Timestamp,
+        name: String,
+        /// The command line, already redacted.
+        line: String,
+    },
+}
+
+impl Execution {
+    /// The command `name`, starting now, with its redacted command line.
+    pub fn command(config: &Config, name: String, line: String) -> Self {
+        let id = config.cloud.command_uuid.as_deref();
+        let id = id.and_then(|id| id.strip_prefix("comm-").unwrap_or(id).parse().ok());
+
+        Self::Command {
+            trace_id: id.unwrap_or_else(crate::str::uuid7).to_string(),
+            started_at: crate::clock::system_timestamp(),
+            name,
+            line,
+        }
+    }
+
+    /// What the current context runs.
+    pub fn current() -> Option<Arc<Self>> {
+        Context::current()?.local::<Running>().0.get().cloned()
+    }
+}
+
 /// Sends reported errors to Laravel Cloud's socket as `error` events. A background thread writes
 /// them, so a slow socket never holds up the work that reported the error.
 #[derive(Debug)]
@@ -24,6 +63,8 @@ pub struct CloudReporter {
     lines: SyncSender<String>,
     /// Whether the background thread's last write reached the socket.
     reachable: Arc<AtomicBool>,
+    /// How many events the background thread hasn't written yet.
+    unwritten: Arc<watch::Sender<usize>>,
     settings: ErrorMonitoring,
     base_path: PathBuf,
 }
@@ -42,12 +83,15 @@ impl CloudReporter {
         let (lines, queued) = mpsc::sync_channel::<String>(QUEUE);
         let reachable = Arc::new(AtomicBool::new(true));
         let written = Arc::clone(&reachable);
+        let unwritten = Arc::new(watch::Sender::new(0));
+        let remaining = Arc::clone(&unwritten);
         // The thread ends once the reporter is dropped and the queue is empty.
         std::thread::Builder::new()
             .name("laravel-cloud-errors".to_owned())
             .spawn(move || {
                 for line in queued {
                     written.store(socket.send(line.as_bytes()).is_ok(), Ordering::Relaxed);
+                    remaining.send_modify(|count| *count -= 1);
                 }
             })
             .expect("failed to start the thread that sends errors to Laravel Cloud");
@@ -55,6 +99,7 @@ impl CloudReporter {
         Some(Self {
             lines,
             reachable,
+            unwritten,
             settings,
             base_path,
         })
@@ -70,7 +115,19 @@ impl CloudReporter {
         let mut line = self.event(error).to_string();
         line.push('\n');
 
-        self.lines.try_send(line).is_ok() && self.reachable.load(Ordering::Relaxed)
+        // Counted before it's queued, since the thread may write it at once...
+        self.unwritten.send_modify(|count| *count += 1);
+        if self.lines.try_send(line).is_err() {
+            self.unwritten.send_modify(|count| *count -= 1);
+            return false;
+        }
+
+        self.reachable.load(Ordering::Relaxed)
+    }
+
+    /// Waits until the background thread has written, or dropped, every queued event.
+    pub async fn flushed(&self) {
+        let _ = self.unwritten.subscribe().wait_for(|count| *count == 0).await;
     }
 
     fn event(&self, error: &Error) -> Value {
@@ -81,13 +138,30 @@ impl CloudReporter {
         let mut event = json!({
             "_cloud_event": "error",
             "id": crate::str::uuid7().to_string(),
-            "timestamp": crate::clock::system_timestamp().strftime("%Y-%m-%d %H:%M:%S%.6f").to_string(),
+            "timestamp": timestamp(crate::clock::system_timestamp()),
             "laravel_context": context.as_ref().map(|context| context.values().logged.clone()).unwrap_or_default(),
         });
         if let Some(request) = request {
             event["trace_id"] = request.cloud_request_id().into();
             event["execution_type"] = "request".into();
             event["execution_context"] = self.request_context(request);
+        } else if let Some(execution) = Execution::current() {
+            match &*execution {
+                Execution::Command {
+                    trace_id,
+                    started_at,
+                    name,
+                    line,
+                } => {
+                    event["trace_id"] = trace_id.as_str().into();
+                    event["execution_type"] = "command".into();
+                    event["execution_context"] = json!({
+                        "timestamp": timestamp(*started_at),
+                        "name": name,
+                        "command": line,
+                    });
+                }
+            }
         }
         event["user_id"] = Value::Null;
         event["handled"] = error.is_handled().into();
@@ -182,7 +256,11 @@ impl CloudReporter {
     }
 }
 
-fn redact(value: &str) -> String {
+fn timestamp(at: Timestamp) -> String {
+    at.strftime("%Y-%m-%d %H:%M:%S%.6f").to_string()
+}
+
+pub fn redact(value: &str) -> String {
     match value.len() {
         1 => "[1 byte redacted]".to_owned(),
         length => format!("[{length} bytes redacted]"),
