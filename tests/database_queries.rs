@@ -6,7 +6,7 @@ use futures_util::TryStreamExt;
 use laravel::Application;
 use laravel::config::Env;
 use laravel::config::database::{ConnectionConfig, Database};
-use laravel::db::{self, AssertSqlSafe, Connection, DatabaseError, DatabaseManager, Driver, QueryError};
+use laravel::db::{self, AssertSqlSafe, Connection, DatabaseError, DatabaseManager, Driver, QueryError, col};
 
 fn connection() -> laravel::Result<Connection> {
     let mut config = ConnectionConfig::new("sqlite::memory:").initialize("PRAGMA foreign_keys = ON");
@@ -1205,6 +1205,59 @@ async fn postgres_statement_cache_handles_plan_cache_mode_mixed_types_and_schema
         .query("DROP TABLE laravel_pg_cache_alter")
         .statement()
         .await?;
+    connection.close().await;
+    Ok(())
+}
+
+#[cfg(feature = "database-postgres")]
+#[tokio::test]
+#[ignore = "requires LARAVEL_TEST_POSTGRES_URL pointing to a disposable database"]
+async fn postgres_expands_wildcards_without_named_statements_when_the_cache_is_off() -> laravel::Result<()> {
+    let url = std::env::var("LARAVEL_TEST_POSTGRES_URL")?;
+    let separator = if url.contains('?') { '&' } else { '?' };
+    let mut config = ConnectionConfig::new(format!("{url}{separator}statement_cache_capacity=0"));
+    config.max_connections = 1;
+    let connection = DatabaseManager::new(&Database::default(), "/tmp").connect(config)?;
+    // Take the names the driver would use, as another client of the pooler might have.
+    connection
+        .query(
+            "DO $$ BEGIN
+                 FOR i IN 0..20000 LOOP EXECUTE format('PREPARE s%s AS SELECT 1', i); END LOOP;
+             END $$;
+             CREATE TEMPORARY TABLE wildcard_authors (id BIGINT, name TEXT);
+             CREATE TEMPORARY TABLE wildcard_books (id BIGINT, author_id BIGINT, title TEXT);
+             INSERT INTO wildcard_authors VALUES (1, 'Ann'), (2, 'Bea'), (3, 'Cat');
+             INSERT INTO wildcard_books VALUES (1, 1, 'Go'), (2, 2, 'Rust'), (3, 3, 'Rust'), (4, 3, 'Rust')",
+        )
+        .unprepared()
+        .await?;
+
+    let title = "Rust";
+    let authors = || {
+        connection.table("wildcard_authors as a").join(
+            "wildcard_books as b",
+            col("b.author_id").eq(col("a.id")) & col("b.title").eq(title),
+        )
+    };
+    let wildcard = || authors().select(["a.*"]).distinct();
+    let pages: Vec<Vec<(i64, String)>> = wildcard().chunk_by_id(1, "a.id").try_collect().await?;
+    assert_eq!(pages, [[(2, "Bea".to_owned())], [(3, "Cat".to_owned())]]);
+    assert_eq!(wildcard().count().await?, 2);
+    assert_eq!(db::union_all([wildcard(), wildcard()]).count().await?, 4);
+
+    let prefix = "by ";
+    let named = authors().select((db::raw!("{prefix} || a.name, b.title"), "b.id"));
+    let pages: Vec<Vec<(String, String, i64)>> = named.chunk_by_id(2, "b.id").try_collect().await?;
+    assert_eq!(
+        pages,
+        [
+            vec![
+                ("by Bea".to_owned(), title.to_owned(), 2),
+                ("by Cat".to_owned(), title.to_owned(), 3)
+            ],
+            vec![("by Cat".to_owned(), title.to_owned(), 4)],
+        ]
+    );
     connection.close().await;
     Ok(())
 }
