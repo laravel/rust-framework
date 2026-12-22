@@ -309,3 +309,44 @@ pub struct TranscriptionFailed {
     /// Failure description.
     pub error: String,
 }
+
+/// Dispatched before reranking documents.
+#[derive(Debug, Clone)]
+pub struct Reranking {
+    /// Unique identifier for the reranking request.
+    pub invocation_id: String,
+    /// Primary provider name resolved for the request.
+    pub provider: String,
+    /// Model ID resolved for the request.
+    pub model: String,
+    /// Number of documents in the request.
+    pub document_count: usize,
+}
+
+/// Dispatched after documents are reranked.
+#[derive(Debug, Clone)]
+pub struct Reranked {
+    /// Unique identifier for the reranking request.
+    pub invocation_id: String,
+    /// Provider name that fulfilled the request.
+    pub provider: String,
+    /// Model ID that ranked the documents.
+    pub model: String,
+    /// Number of results returned.
+    pub result_count: usize,
+    /// Token usage reported by the provider.
+    pub usage: Usage,
+}
+
+/// Dispatched when a reranking request fails.
+#[derive(Debug, Clone)]
+pub struct RerankingFailed {
+    /// Unique identifier for the reranking request.
+    pub invocation_id: String,
+    /// Provider name that failed.
+    pub provider: String,
+    /// Model ID that failed.
+    pub model: String,
+    /// Failure description.
+    pub error: String,
+}

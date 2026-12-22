@@ -13,8 +13,8 @@ use super::audio_fake::AudioRecording;
 use super::classification::{ClassificationProviderResponse, ClassificationRequest};
 use super::classification_fake::ClassificationRecording;
 use super::config::{
-    Ai as Settings, Anthropic, CustomProvider, ElevenLabs, EmbeddingsCache, Failover, Gemini, LaravelCloud, Model,
-    OpenAi, OpenAiCompatible, ProviderConfig, TypeSafe, Xai,
+    Ai as Settings, Anthropic, Cohere, CustomProvider, ElevenLabs, EmbeddingsCache, Failover, Gemini, Jina,
+    LaravelCloud, Model, OpenAi, OpenAiCompatible, ProviderConfig, TypeSafe, VoyageAi, Xai,
 };
 use super::embedding_fake::EmbeddingRecording;
 use super::embeddings::{EmbeddingProviderResponse, EmbeddingRequest};
@@ -23,8 +23,10 @@ use super::image::{ImageProviderResponse, ImageRequest};
 use super::image_fake::ImageRecording;
 use super::providers::{
     AnthropicProvider, ElevenLabsProvider, GeminiProvider, LaravelCloudProvider, OpenAiCompatibleProvider,
-    OpenAiProvider, TypeSafeProvider, XaiProvider,
+    OpenAiProvider, RerankEndpointProvider, TypeSafeProvider, XaiProvider,
 };
+use super::reranking::{RerankingProviderResponse, RerankingRequest};
+use super::reranking_fake::RerankingRecording;
 use super::step::{StepEvent, StepRequest, StepResponse, StepStream};
 use super::transcription::{TranscriptionProviderResponse, TranscriptionRequest};
 use super::transcription_fake::TranscriptionRecording;
@@ -160,6 +162,10 @@ pub(crate) trait TranscriptionProvider: Send + Sync {
     ) -> BoxFuture<'a, Result<TranscriptionProviderResponse>>;
 }
 
+pub(crate) trait RerankingProvider: Send + Sync {
+    fn rerank<'a>(&'a self, request: &'a RerankingRequest<'a>) -> BoxFuture<'a, Result<RerankingProviderResponse>>;
+}
+
 impl<P: TextProvider> ErasedTextProvider for P {
     fn stream_step<'a>(&'a self, request: &'a StepRequest) -> BoxFuture<'a, Result<StepStream>> {
         Box::pin(TextProvider::stream_step(self, request))
@@ -244,12 +250,14 @@ struct RegistryInner {
     image_instances: Mutex<HashMap<String, Arc<dyn ImageProvider>>>,
     audio_instances: Mutex<HashMap<String, Arc<dyn AudioProvider>>>,
     transcription_instances: Mutex<HashMap<String, Arc<dyn TranscriptionProvider>>>,
+    reranking_instances: Mutex<HashMap<String, Arc<dyn RerankingProvider>>>,
     fakes: crate::testing::fake_stack::FakeStack<super::fake::Recording>,
     embedding_fakes: crate::testing::fake_stack::FakeStack<EmbeddingRecording>,
     classification_fakes: crate::testing::fake_stack::FakeStack<ClassificationRecording>,
     image_fakes: crate::testing::fake_stack::FakeStack<ImageRecording>,
     audio_fakes: crate::testing::fake_stack::FakeStack<AudioRecording>,
     transcription_fakes: crate::testing::fake_stack::FakeStack<TranscriptionRecording>,
+    reranking_fakes: crate::testing::fake_stack::FakeStack<RerankingRecording>,
 }
 
 impl fmt::Debug for Registry {
@@ -305,6 +313,12 @@ pub fn registry(drivers: Drivers, settings: &Settings) -> Result<Registry> {
             settings.default_transcription
         )));
     }
+    if !settings.providers.contains_key(&settings.default_reranking) {
+        return Err(Error::msg(format!(
+            "default AI reranking provider `{}` isn't defined in `config::ai::Ai`",
+            settings.default_reranking
+        )));
+    }
 
     for (name, config) in &settings.providers {
         match config {
@@ -343,6 +357,9 @@ pub fn registry(drivers: Drivers, settings: &Settings) -> Result<Registry> {
             | ProviderConfig::TypeSafe(_)
             | ProviderConfig::ElevenLabs(_)
             | ProviderConfig::Xai(_)
+            | ProviderConfig::Cohere(_)
+            | ProviderConfig::VoyageAi(_)
+            | ProviderConfig::Jina(_)
             | ProviderConfig::OpenAiCompatible(_) => {}
         }
     }
@@ -357,12 +374,14 @@ pub fn registry(drivers: Drivers, settings: &Settings) -> Result<Registry> {
             image_instances: Mutex::new(HashMap::new()),
             audio_instances: Mutex::new(HashMap::new()),
             transcription_instances: Mutex::new(HashMap::new()),
+            reranking_instances: Mutex::new(HashMap::new()),
             fakes: crate::testing::fake_stack::FakeStack::default(),
             embedding_fakes: crate::testing::fake_stack::FakeStack::default(),
             classification_fakes: crate::testing::fake_stack::FakeStack::default(),
             image_fakes: crate::testing::fake_stack::FakeStack::default(),
             audio_fakes: crate::testing::fake_stack::FakeStack::default(),
             transcription_fakes: crate::testing::fake_stack::FakeStack::default(),
+            reranking_fakes: crate::testing::fake_stack::FakeStack::default(),
         }),
     })
 }
@@ -572,6 +591,24 @@ impl From<Xai> for ProviderTarget {
     }
 }
 
+impl From<Cohere> for ProviderTarget {
+    fn from(config: Cohere) -> Self {
+        Self::from(ProviderConfig::Cohere(config))
+    }
+}
+
+impl From<VoyageAi> for ProviderTarget {
+    fn from(config: VoyageAi) -> Self {
+        Self::from(ProviderConfig::VoyageAi(config))
+    }
+}
+
+impl From<Jina> for ProviderTarget {
+    fn from(config: Jina) -> Self {
+        Self::from(ProviderConfig::Jina(config))
+    }
+}
+
 impl From<OpenAiCompatible> for ProviderTarget {
     fn from(config: OpenAiCompatible) -> Self {
         Self::from(ProviderConfig::OpenAiCompatible(config))
@@ -631,6 +668,7 @@ pub(crate) type ResolvedClassificationTarget = ResolvedCapabilityTarget<dyn Clas
 pub(crate) type ResolvedImageTarget = ResolvedCapabilityTarget<dyn ImageProvider>;
 pub(crate) type ResolvedAudioTarget = ResolvedCapabilityTarget<dyn AudioProvider>;
 pub(crate) type ResolvedTranscriptionTarget = ResolvedCapabilityTarget<dyn TranscriptionProvider>;
+pub(crate) type ResolvedRerankingTarget = ResolvedCapabilityTarget<dyn RerankingProvider>;
 
 struct CapabilitySpec<'a, P: ?Sized> {
     kind: &'static str,
@@ -673,6 +711,10 @@ impl Registry {
 
     pub(crate) fn transcription_fakes(&self) -> &crate::testing::fake_stack::FakeStack<TranscriptionRecording> {
         &self.inner.transcription_fakes
+    }
+
+    pub(crate) fn reranking_fakes(&self) -> &crate::testing::fake_stack::FakeStack<RerankingRecording> {
+        &self.inner.reranking_fakes
     }
 
     pub(crate) fn embeddings_cache(&self) -> &EmbeddingsCache {
@@ -829,6 +871,25 @@ impl Registry {
                 cache: &self.inner.transcription_instances,
                 default_model: ProviderConfig::transcription_model,
                 build: build_transcription_provider,
+            },
+            target,
+            model,
+        )
+    }
+
+    pub(crate) fn resolve_reranking_targets(
+        &self,
+        target: Option<&ProviderTarget>,
+        model: Option<&str>,
+    ) -> Result<Vec<ResolvedRerankingTarget>> {
+        self.resolve_capability_targets(
+            &CapabilitySpec {
+                kind: "reranking",
+                default_provider: &self.inner.settings.default_reranking,
+                model_setter: ".reranking_model(..)",
+                cache: &self.inner.reranking_instances,
+                default_model: ProviderConfig::reranking_model,
+                build: build_reranking_provider,
             },
             target,
             model,
@@ -1091,6 +1152,14 @@ impl Registry {
                 format!("AI provider `{name}` is an audio/transcription provider and doesn't support text generation"),
                 false,
             ))),
+            ProviderConfig::Cohere(_) | ProviderConfig::VoyageAi(_) | ProviderConfig::Jina(_) => {
+                Err(Error::from(ProviderError::new(
+                    name,
+                    None,
+                    format!("AI provider `{name}` is a reranking provider and doesn't support text generation"),
+                    false,
+                )))
+            }
             ProviderConfig::Custom(custom) => self.build_custom(name, custom).await,
             ProviderConfig::Failover(_) => Err(Error::msg(format!(
                 "`{name}` is a failover list, not a concrete provider"
@@ -1135,7 +1204,10 @@ fn build_embedding_provider(name: &str, config: &ProviderConfig) -> Result<Arc<d
         ProviderConfig::Anthropic(_)
         | ProviderConfig::TypeSafe(_)
         | ProviderConfig::ElevenLabs(_)
-        | ProviderConfig::Xai(_) => Err(Error::from(ProviderError::new(
+        | ProviderConfig::Xai(_)
+        | ProviderConfig::Cohere(_)
+        | ProviderConfig::VoyageAi(_)
+        | ProviderConfig::Jina(_) => Err(Error::from(ProviderError::new(
             name,
             None,
             format!(
@@ -1207,6 +1279,9 @@ fn build_classification_provider(name: &str, config: &ProviderConfig) -> Result<
         | ProviderConfig::ElevenLabs(_)
         | ProviderConfig::Xai(_)
         | ProviderConfig::OpenAiCompatible(_)
+        | ProviderConfig::Cohere(_)
+        | ProviderConfig::VoyageAi(_)
+        | ProviderConfig::Jina(_)
         | ProviderConfig::Custom(_) => Err(Error::from(ProviderError::new(
             name,
             None,
@@ -1233,6 +1308,9 @@ fn build_image_provider(name: &str, config: &ProviderConfig) -> Result<Arc<dyn I
         | ProviderConfig::LaravelCloud(_)
         | ProviderConfig::TypeSafe(_)
         | ProviderConfig::ElevenLabs(_)
+        | ProviderConfig::Cohere(_)
+        | ProviderConfig::VoyageAi(_)
+        | ProviderConfig::Jina(_)
         | ProviderConfig::Custom(_) => Err(Error::from(ProviderError::new(
             name,
             None,
@@ -1259,6 +1337,9 @@ fn build_audio_provider(name: &str, config: &ProviderConfig) -> Result<Arc<dyn A
         | ProviderConfig::LaravelCloud(_)
         | ProviderConfig::TypeSafe(_)
         | ProviderConfig::Xai(_)
+        | ProviderConfig::Cohere(_)
+        | ProviderConfig::VoyageAi(_)
+        | ProviderConfig::Jina(_)
         | ProviderConfig::Custom(_) => Err(Error::from(ProviderError::new(
             name,
             None,
@@ -1285,11 +1366,41 @@ fn build_transcription_provider(name: &str, config: &ProviderConfig) -> Result<A
         | ProviderConfig::LaravelCloud(_)
         | ProviderConfig::TypeSafe(_)
         | ProviderConfig::Xai(_)
+        | ProviderConfig::Cohere(_)
+        | ProviderConfig::VoyageAi(_)
+        | ProviderConfig::Jina(_)
         | ProviderConfig::Custom(_) => Err(Error::from(ProviderError::new(
             name,
             None,
             format!(
                 "AI provider `{name}` doesn't support transcription; configure `AI_TRANSCRIPTION_PROVIDER` or select `openai`, `gemini`, or `eleven`"
+            ),
+            false,
+        ))),
+        ProviderConfig::Failover(_) => Err(Error::msg(format!(
+            "`{name}` is a failover list, not a concrete provider"
+        ))),
+    }
+}
+
+fn build_reranking_provider(name: &str, config: &ProviderConfig) -> Result<Arc<dyn RerankingProvider>> {
+    match config {
+        ProviderConfig::Cohere(settings) => Ok(Arc::new(RerankEndpointProvider::cohere(name, settings.clone()))),
+        ProviderConfig::VoyageAi(settings) => Ok(Arc::new(RerankEndpointProvider::voyage_ai(name, settings.clone()))),
+        ProviderConfig::Jina(settings) => Ok(Arc::new(RerankEndpointProvider::jina(name, settings.clone()))),
+        ProviderConfig::Anthropic(_)
+        | ProviderConfig::OpenAi(_)
+        | ProviderConfig::Gemini(_)
+        | ProviderConfig::LaravelCloud(_)
+        | ProviderConfig::TypeSafe(_)
+        | ProviderConfig::ElevenLabs(_)
+        | ProviderConfig::Xai(_)
+        | ProviderConfig::OpenAiCompatible(_)
+        | ProviderConfig::Custom(_) => Err(Error::from(ProviderError::new(
+            name,
+            None,
+            format!(
+                "AI provider `{name}` doesn't support reranking; configure `AI_RERANKING_PROVIDER` or select `cohere`, `voyageai`, or `jina`"
             ),
             false,
         ))),

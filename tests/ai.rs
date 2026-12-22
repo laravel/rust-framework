@@ -5659,6 +5659,166 @@ async fn transcription_openai_gemini_eleven_and_failover() {
 }
 
 #[tokio::test]
+async fn reranking_cohere_voyage_jina_and_failover() {
+    use laravel::config::ai::{Cohere, Jina, VoyageAi};
+
+    let app = Application::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_config(|cfg, _| {
+            let mut ai_config = Ai::default();
+            ai_config.add_provider("cohere", Cohere::with_api_key("test-cohere-key"));
+            ai_config.add_provider("voyageai", VoyageAi::with_api_key("test-voyage-key"));
+            ai_config.add_provider("jina", Jina::with_api_key("test-jina-key"));
+            cfg.set(ai_config);
+        })
+        .create();
+
+    app.scope(async || {
+        let http = client::fake()
+            .with("https://api.cohere.com/v2/rerank", |req: &client::Request| {
+                assert_eq!(req.header("authorization"), Some("Bearer test-cohere-key"));
+                let body: Value = serde_json::from_slice(req.body()).unwrap();
+                assert_eq!(
+                    body,
+                    json!({
+                        "model": "rerank-v5.0-pro",
+                        "query": "How do I reset my password?",
+                        "documents": ["Billing", "Shipping", "Passwords"],
+                        "top_n": 2,
+                        "max_tokens_per_doc": 512
+                    })
+                );
+                client::response().json(json!({
+                    "results": [
+                        { "index": 2, "relevance_score": 0.91 },
+                        { "index": 0, "relevance_score": 0.12 }
+                    ],
+                    "meta": { "billed_units": { "input_tokens": 192.0 } }
+                }))
+            })
+            .with("https://api.voyageai.com/v1/rerank", |req: &client::Request| {
+                assert_eq!(req.header("authorization"), Some("Bearer test-voyage-key"));
+                let body: Value = serde_json::from_slice(req.body()).unwrap();
+                assert_eq!(body["model"], "rerank-3");
+                if body["query"] == "overloaded" {
+                    return client::response()
+                        .status(503)
+                        .json(json!({ "detail": "Try again later." }));
+                }
+                assert_eq!(body["top_k"], 1);
+                client::response().json(json!({
+                    "data": [{ "index": 1, "relevance_score": 0.45 }],
+                    "model": "rerank-3",
+                    "usage": { "total_tokens": 8 }
+                }))
+            })
+            .with("https://api.jina.ai/v1/rerank", |req: &client::Request| {
+                assert_eq!(req.header("authorization"), Some("Bearer test-jina-key"));
+                let body: Value = serde_json::from_slice(req.body()).unwrap();
+                assert_eq!(body["model"], "jina-reranker-v3.5");
+                assert!(body.get("top_n").is_none());
+                let index = if body["query"] == "out of range" { 3 } else { 1 };
+                client::response().json(json!({
+                    "results": [{ "index": index, "relevance_score": -0.2 }],
+                    "model": "jina-reranker-v3.5",
+                    "usage": { "total_tokens": 15 }
+                }))
+            });
+        let events_fake = laravel::event::fake();
+        let documents = ["Billing", "Shipping", "Passwords"];
+
+        let cohere = ai::rerank(documents, "How do I reset my password?")
+            .limit(2)
+            .provider_option("cohere", "max_tokens_per_doc", json!(512))
+            .await
+            .unwrap();
+        assert_eq!(
+            cohere.results,
+            [
+                ai::RankedDocument {
+                    index: 2,
+                    document: "Passwords".to_owned(),
+                    score: 0.91
+                },
+                ai::RankedDocument {
+                    index: 0,
+                    document: "Billing".to_owned(),
+                    score: 0.12
+                },
+            ]
+        );
+        assert_eq!(cohere.usage.input_tokens, 192);
+        assert_eq!(cohere.provider, "cohere");
+        assert_eq!(cohere.model, "rerank-v5.0-pro");
+
+        let voyage = ai::rerank(documents, "Where is my order?")
+            .limit(1)
+            .provider("voyageai")
+            .await
+            .unwrap();
+        assert_eq!(voyage.results[0].document, "Shipping");
+        assert_eq!(voyage.usage.input_tokens, 8);
+
+        let failed_over = ai::rerank(documents, "overloaded")
+            .provider(ai::failover(["voyageai", "jina"]))
+            .await
+            .unwrap();
+        assert_eq!(failed_over.provider, "jina");
+        assert_eq!(failed_over.results[0].index, 1);
+        assert_eq!(failed_over.results[0].score, -0.2);
+
+        let error = ai::rerank(documents, "out of range")
+            .provider("jina")
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "AI provider `jina` returned an error: reranking response ranked document 3 of 3"
+        );
+
+        let error = ai::rerank(documents, "query").provider("openai").await.unwrap_err();
+        assert!(error.to_string().contains("doesn't support reranking"), "{error}");
+
+        let nothing = ai::rerank(Vec::<String>::new(), "query").await.unwrap();
+        assert!(nothing.results.is_empty());
+
+        http.assert_sent_count(5);
+        events_fake.assert_dispatched_times::<ai::events::Reranked>(3);
+        events_fake.assert_dispatched_times::<ai::events::RerankingFailed>(1);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn fake_reranking_scripts_replies_and_records_calls() {
+    let app = Application::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .create();
+
+    app.scope(async || {
+        let fake = ai::fake_reranking().reply([(2, 0.9), (0, 0.4)]);
+        let documents = vec!["Billing".to_owned(), "Shipping".to_owned(), "Passwords".to_owned()];
+
+        let scripted = ai::rerank(&documents, "reset password").await.unwrap();
+        assert_eq!(scripted.results[0].document, "Passwords");
+        assert_eq!(scripted.results[1].index, 0);
+
+        let default = ai::rerank(&documents, "anything").limit(2).await.unwrap();
+        let ranked: Vec<_> = default.results.iter().map(|result| result.index).collect();
+        assert_eq!(ranked, [0, 1]);
+        assert!(default.results[0].score > default.results[1].score);
+
+        fake.assert_reranked(|req| req.query == "anything" && req.limit == Some(2) && req.documents.len() == 3);
+        fake.assert_reranked_times(2);
+
+        let strict = ai::fake_reranking().prevent_stray_reranking();
+        assert!(ai::rerank(&documents, "stray").await.is_err());
+        strict.assert_not_reranked(|req| req.query == "anything");
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn media_fakes_and_direct_uploaded_file_attachments_work_across_ai_sdk() {
     use laravel::http::{Json, UploadedFile};
     use laravel::routing::Router;

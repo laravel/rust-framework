@@ -22,6 +22,8 @@ mod message;
 mod provider;
 mod providers;
 mod prune;
+mod reranking;
+mod reranking_fake;
 mod schema;
 mod step;
 mod stream;
@@ -77,6 +79,8 @@ pub use provider::{
     registry,
 };
 pub use prune::{Keep, Prune, prune_messages};
+pub use reranking::{PendingReranking, RankedDocument, RerankingResponse, rerank};
+pub use reranking_fake::{RecordedReranking, RerankingFake, fake_reranking};
 #[doc(hidden)]
 pub use schema::__validate_constraints;
 pub use schema::Schema;

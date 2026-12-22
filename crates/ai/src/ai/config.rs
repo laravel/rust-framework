@@ -126,6 +126,7 @@ impl EmbeddingsCache {
 /// | `default` | `AI_PROVIDER` | `"laravel-cloud"` |
 /// | `default_embeddings` | `AI_EMBEDDINGS_PROVIDER` | `"laravel-cloud"` |
 /// | `default_classification` | `AI_CLASSIFICATION_PROVIDER` | `"laravel-cloud"` |
+/// | `default_reranking` | `AI_RERANKING_PROVIDER` | `"cohere"` |
 /// | `embeddings_cache` | `AI_EMBEDDINGS_CACHE`, `AI_EMBEDDINGS_CACHE_STORE`, `AI_EMBEDDINGS_CACHE_INDIVIDUALLY` | disabled, 30 days, individual |
 /// | `providers` | `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `LARAVEL_CLOUD_MODEL_GATEWAY_API_KEY`, `TYPESAFE_API_KEY`, `OLLAMA_URL` | `anthropic`, `openai`, `gemini`, `laravel-cloud`, `typesafe`, `ollama` |
 ///
@@ -161,6 +162,8 @@ pub struct Ai {
     pub default_audio: String,
     /// The name of the default transcription provider, read from `AI_TRANSCRIPTION_PROVIDER`.
     pub default_transcription: String,
+    /// The name of the default reranking provider, read from `AI_RERANKING_PROVIDER`.
+    pub default_reranking: String,
     /// Global caching settings for embeddings.
     pub embeddings_cache: EmbeddingsCache,
     /// Named providers, keyed by the name passed to `.provider(..)`.
@@ -180,6 +183,9 @@ impl Default for Ai {
         providers.insert("typesafe".to_owned(), ProviderConfig::TypeSafe(TypeSafe::default()));
         providers.insert("eleven".to_owned(), ProviderConfig::ElevenLabs(ElevenLabs::default()));
         providers.insert("xai".to_owned(), ProviderConfig::Xai(Xai::default()));
+        providers.insert("cohere".to_owned(), ProviderConfig::Cohere(Cohere::default()));
+        providers.insert("voyageai".to_owned(), ProviderConfig::VoyageAi(VoyageAi::default()));
+        providers.insert("jina".to_owned(), ProviderConfig::Jina(Jina::default()));
         providers.insert(
             "ollama".to_owned(),
             ProviderConfig::OpenAiCompatible(OpenAiCompatible::ollama()),
@@ -192,6 +198,7 @@ impl Default for Ai {
             default_images: "gemini".to_owned(),
             default_audio: "openai".to_owned(),
             default_transcription: "openai".to_owned(),
+            default_reranking: "cohere".to_owned(),
             embeddings_cache: EmbeddingsCache::default(),
             providers,
         }
@@ -227,6 +234,10 @@ impl Ai {
             .get::<String>("AI_TRANSCRIPTION_PROVIDER")
             .filter(|name| !name.is_empty())
             .unwrap_or_else(|| "openai".to_owned());
+        let default_reranking = env
+            .get::<String>("AI_RERANKING_PROVIDER")
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| "cohere".to_owned());
         let embeddings_cache = EmbeddingsCache::from_env(env);
 
         let mut providers = BTreeMap::new();
@@ -246,6 +257,9 @@ impl Ai {
             ProviderConfig::ElevenLabs(ElevenLabs::from_env(env)),
         );
         providers.insert("xai".to_owned(), ProviderConfig::Xai(Xai::from_env(env)));
+        providers.insert("cohere".to_owned(), ProviderConfig::Cohere(Cohere::from_env(env)));
+        providers.insert("voyageai".to_owned(), ProviderConfig::VoyageAi(VoyageAi::from_env(env)));
+        providers.insert("jina".to_owned(), ProviderConfig::Jina(Jina::from_env(env)));
         providers.insert(
             "ollama".to_owned(),
             ProviderConfig::OpenAiCompatible(OpenAiCompatible::ollama_from_env(env)),
@@ -258,6 +272,7 @@ impl Ai {
             default_images,
             default_audio,
             default_transcription,
+            default_reranking,
             embeddings_cache,
             providers,
         }
@@ -300,6 +315,12 @@ pub enum ProviderConfig {
     ElevenLabs(ElevenLabs),
     /// xAI Grok text and image generation API.
     Xai(Xai),
+    /// Cohere's reranking API.
+    Cohere(Cohere),
+    /// Voyage AI's reranking API.
+    VoyageAi(VoyageAi),
+    /// Jina's reranking API.
+    Jina(Jina),
     /// Any OpenAI Chat Completions compatible endpoint (Ollama, Groq, DeepSeek, Mistral, OpenRouter, vLLM).
     OpenAiCompatible(OpenAiCompatible),
     /// Tries the named providers in order when a call fails over (rate limit, overload, exhausted credits, connection error).
@@ -374,6 +395,9 @@ impl ProviderConfig {
             Self::TypeSafe(_) => "typesafe",
             Self::ElevenLabs(_) => "eleven",
             Self::Xai(_) => "xai",
+            Self::Cohere(_) => "cohere",
+            Self::VoyageAi(_) => "voyageai",
+            Self::Jina(_) => "jina",
             Self::OpenAiCompatible(_) => "openai_compatible",
             Self::Failover(_) => "failover",
             Self::Custom(custom) => &custom.driver,
@@ -402,7 +426,12 @@ impl ProviderConfig {
             Self::Xai(c) => Some(&c.default_model),
             Self::OpenAiCompatible(c) => Some(&c.default_model),
             Self::Custom(c) => c.default_model.as_deref(),
-            Self::TypeSafe(_) | Self::ElevenLabs(_) | Self::Failover(_) => None,
+            Self::TypeSafe(_)
+            | Self::ElevenLabs(_)
+            | Self::Cohere(_)
+            | Self::VoyageAi(_)
+            | Self::Jina(_)
+            | Self::Failover(_) => None,
         }
     }
 
@@ -423,7 +452,12 @@ impl ProviderConfig {
             Self::Xai(c) => Some(&c.cheapest_model),
             Self::OpenAiCompatible(c) => Some(c.cheapest_model.as_deref().unwrap_or(&c.default_model)),
             Self::Custom(c) => c.cheapest_model.as_deref().or(c.default_model.as_deref()),
-            Self::TypeSafe(_) | Self::ElevenLabs(_) | Self::Failover(_) => None,
+            Self::TypeSafe(_)
+            | Self::ElevenLabs(_)
+            | Self::Cohere(_)
+            | Self::VoyageAi(_)
+            | Self::Jina(_)
+            | Self::Failover(_) => None,
         }
     }
 
@@ -438,7 +472,12 @@ impl ProviderConfig {
             Self::Xai(c) => Some(&c.smartest_model),
             Self::OpenAiCompatible(c) => Some(c.smartest_model.as_deref().unwrap_or(&c.default_model)),
             Self::Custom(c) => c.smartest_model.as_deref().or(c.default_model.as_deref()),
-            Self::TypeSafe(_) | Self::ElevenLabs(_) | Self::Failover(_) => None,
+            Self::TypeSafe(_)
+            | Self::ElevenLabs(_)
+            | Self::Cohere(_)
+            | Self::VoyageAi(_)
+            | Self::Jina(_)
+            | Self::Failover(_) => None,
         }
     }
 
@@ -454,6 +493,9 @@ impl ProviderConfig {
             | Self::TypeSafe(_)
             | Self::ElevenLabs(_)
             | Self::Xai(_)
+            | Self::Cohere(_)
+            | Self::VoyageAi(_)
+            | Self::Jina(_)
             | Self::Failover(_)
             | Self::Custom(_) => None,
         }
@@ -471,6 +513,9 @@ impl ProviderConfig {
             | Self::TypeSafe(_)
             | Self::ElevenLabs(_)
             | Self::Xai(_)
+            | Self::Cohere(_)
+            | Self::VoyageAi(_)
+            | Self::Jina(_)
             | Self::Failover(_)
             | Self::Custom(_) => None,
         }
@@ -488,6 +533,9 @@ impl ProviderConfig {
             | Self::ElevenLabs(_)
             | Self::Xai(_)
             | Self::OpenAiCompatible(_)
+            | Self::Cohere(_)
+            | Self::VoyageAi(_)
+            | Self::Jina(_)
             | Self::Failover(_)
             | Self::Custom(_) => None,
         }
@@ -505,6 +553,9 @@ impl ProviderConfig {
             | Self::LaravelCloud(_)
             | Self::TypeSafe(_)
             | Self::ElevenLabs(_)
+            | Self::Cohere(_)
+            | Self::VoyageAi(_)
+            | Self::Jina(_)
             | Self::Failover(_)
             | Self::Custom(_) => None,
         }
@@ -522,6 +573,29 @@ impl ProviderConfig {
             | Self::LaravelCloud(_)
             | Self::TypeSafe(_)
             | Self::Xai(_)
+            | Self::Cohere(_)
+            | Self::VoyageAi(_)
+            | Self::Jina(_)
+            | Self::Failover(_)
+            | Self::Custom(_) => None,
+        }
+    }
+
+    /// The provider's default reranking model, if it supports reranking.
+    #[must_use]
+    pub fn reranking_model(&self) -> Option<&str> {
+        match self {
+            Self::Cohere(c) => Some(&c.reranking_model),
+            Self::VoyageAi(c) => Some(&c.reranking_model),
+            Self::Jina(c) => Some(&c.reranking_model),
+            Self::Anthropic(_)
+            | Self::OpenAi(_)
+            | Self::Gemini(_)
+            | Self::LaravelCloud(_)
+            | Self::TypeSafe(_)
+            | Self::ElevenLabs(_)
+            | Self::Xai(_)
+            | Self::OpenAiCompatible(_)
             | Self::Failover(_)
             | Self::Custom(_) => None,
         }
@@ -539,6 +613,9 @@ impl ProviderConfig {
             | Self::LaravelCloud(_)
             | Self::TypeSafe(_)
             | Self::Xai(_)
+            | Self::Cohere(_)
+            | Self::VoyageAi(_)
+            | Self::Jina(_)
             | Self::Failover(_)
             | Self::Custom(_) => None,
         }
@@ -1658,6 +1735,300 @@ impl fmt::Debug for Xai {
 impl From<Xai> for ProviderConfig {
     fn from(config: Xai) -> Self {
         Self::Xai(config)
+    }
+}
+
+/// Settings for Cohere's reranking API (`cohere`).
+///
+/// Reads `COHERE_API_KEY`, `COHERE_URL`, and `COHERE_RERANKING_MODEL`.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Cohere {
+    /// API key sent as a bearer token.
+    pub api_key: Option<String>,
+    /// API base URL. Defaults to `https://api.cohere.com/v2`.
+    pub base_url: String,
+    /// Extra HTTP headers sent on every request.
+    pub headers: BTreeMap<String, String>,
+    /// Default model used for reranking (`COHERE_RERANKING_MODEL`).
+    pub reranking_model: String,
+}
+
+impl Default for Cohere {
+    fn default() -> Self {
+        Self {
+            api_key: None,
+            base_url: "https://api.cohere.com/v2".to_owned(),
+            headers: BTreeMap::new(),
+            reranking_model: "rerank-v5.0-pro".to_owned(),
+        }
+    }
+}
+
+impl Cohere {
+    /// Build Cohere settings with `api_key` (useful for runtime / BYOK overrides).
+    #[must_use]
+    pub fn with_api_key(api_key: impl Into<String>) -> Self {
+        Self::default().api_key(api_key)
+    }
+
+    /// Read Cohere settings from `env`.
+    #[must_use]
+    pub fn from_env(env: &Env) -> Self {
+        let defaults = Self::default();
+        Self {
+            api_key: env.get::<String>("COHERE_API_KEY").filter(|k| !k.is_empty()),
+            base_url: env
+                .get::<String>("COHERE_URL")
+                .filter(|u| !u.is_empty())
+                .unwrap_or(defaults.base_url),
+            headers: BTreeMap::new(),
+            reranking_model: env
+                .get::<String>("COHERE_RERANKING_MODEL")
+                .filter(|m| !m.is_empty())
+                .unwrap_or(defaults.reranking_model),
+        }
+    }
+
+    /// Set the API key sent as a bearer token.
+    #[must_use]
+    pub fn api_key(mut self, api_key: impl Into<String>) -> Self {
+        self.api_key = Some(api_key.into());
+        self
+    }
+
+    /// Set the API base URL.
+    #[must_use]
+    pub fn base_url(mut self, base_url: impl Into<String>) -> Self {
+        self.base_url = base_url.into();
+        self
+    }
+
+    /// Set the default reranking model ID.
+    #[must_use]
+    pub fn reranking_model(mut self, model: impl Into<String>) -> Self {
+        self.reranking_model = model.into();
+        self
+    }
+
+    /// Add an extra HTTP header sent with every request.
+    #[must_use]
+    pub fn header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
+        self.headers.insert(name.into(), value.into());
+        self
+    }
+}
+
+impl fmt::Debug for Cohere {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Cohere")
+            .field("api_key", &self.api_key.as_ref().map(|_| "[redacted]"))
+            .field("base_url", &self.base_url)
+            .field("headers", &self.headers.keys().collect::<Vec<_>>())
+            .field("reranking_model", &self.reranking_model)
+            .finish()
+    }
+}
+
+impl From<Cohere> for ProviderConfig {
+    fn from(config: Cohere) -> Self {
+        Self::Cohere(config)
+    }
+}
+
+/// Settings for Voyage AI's reranking API (`voyageai`).
+///
+/// Reads `VOYAGEAI_API_KEY`, `VOYAGEAI_URL`, and `VOYAGEAI_RERANKING_MODEL`.
+#[derive(Clone, PartialEq, Eq)]
+pub struct VoyageAi {
+    /// API key sent as a bearer token.
+    pub api_key: Option<String>,
+    /// API base URL. Defaults to `https://api.voyageai.com/v1`.
+    pub base_url: String,
+    /// Extra HTTP headers sent on every request.
+    pub headers: BTreeMap<String, String>,
+    /// Default model used for reranking (`VOYAGEAI_RERANKING_MODEL`).
+    pub reranking_model: String,
+}
+
+impl Default for VoyageAi {
+    fn default() -> Self {
+        Self {
+            api_key: None,
+            base_url: "https://api.voyageai.com/v1".to_owned(),
+            headers: BTreeMap::new(),
+            reranking_model: "rerank-3".to_owned(),
+        }
+    }
+}
+
+impl VoyageAi {
+    /// Build Voyage AI settings with `api_key` (useful for runtime / BYOK overrides).
+    #[must_use]
+    pub fn with_api_key(api_key: impl Into<String>) -> Self {
+        Self::default().api_key(api_key)
+    }
+
+    /// Read Voyage AI settings from `env`.
+    #[must_use]
+    pub fn from_env(env: &Env) -> Self {
+        let defaults = Self::default();
+        Self {
+            api_key: env.get::<String>("VOYAGEAI_API_KEY").filter(|k| !k.is_empty()),
+            base_url: env
+                .get::<String>("VOYAGEAI_URL")
+                .filter(|u| !u.is_empty())
+                .unwrap_or(defaults.base_url),
+            headers: BTreeMap::new(),
+            reranking_model: env
+                .get::<String>("VOYAGEAI_RERANKING_MODEL")
+                .filter(|m| !m.is_empty())
+                .unwrap_or(defaults.reranking_model),
+        }
+    }
+
+    /// Set the API key sent as a bearer token.
+    #[must_use]
+    pub fn api_key(mut self, api_key: impl Into<String>) -> Self {
+        self.api_key = Some(api_key.into());
+        self
+    }
+
+    /// Set the API base URL.
+    #[must_use]
+    pub fn base_url(mut self, base_url: impl Into<String>) -> Self {
+        self.base_url = base_url.into();
+        self
+    }
+
+    /// Set the default reranking model ID.
+    #[must_use]
+    pub fn reranking_model(mut self, model: impl Into<String>) -> Self {
+        self.reranking_model = model.into();
+        self
+    }
+
+    /// Add an extra HTTP header sent with every request.
+    #[must_use]
+    pub fn header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
+        self.headers.insert(name.into(), value.into());
+        self
+    }
+}
+
+impl fmt::Debug for VoyageAi {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("VoyageAi")
+            .field("api_key", &self.api_key.as_ref().map(|_| "[redacted]"))
+            .field("base_url", &self.base_url)
+            .field("headers", &self.headers.keys().collect::<Vec<_>>())
+            .field("reranking_model", &self.reranking_model)
+            .finish()
+    }
+}
+
+impl From<VoyageAi> for ProviderConfig {
+    fn from(config: VoyageAi) -> Self {
+        Self::VoyageAi(config)
+    }
+}
+
+/// Settings for Jina's reranking API (`jina`).
+///
+/// Reads `JINA_API_KEY`, `JINA_URL`, and `JINA_RERANKING_MODEL`.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Jina {
+    /// API key sent as a bearer token.
+    pub api_key: Option<String>,
+    /// API base URL. Defaults to `https://api.jina.ai/v1`.
+    pub base_url: String,
+    /// Extra HTTP headers sent on every request.
+    pub headers: BTreeMap<String, String>,
+    /// Default model used for reranking (`JINA_RERANKING_MODEL`).
+    pub reranking_model: String,
+}
+
+impl Default for Jina {
+    fn default() -> Self {
+        Self {
+            api_key: None,
+            base_url: "https://api.jina.ai/v1".to_owned(),
+            headers: BTreeMap::new(),
+            reranking_model: "jina-reranker-v3.5".to_owned(),
+        }
+    }
+}
+
+impl Jina {
+    /// Build Jina settings with `api_key` (useful for runtime / BYOK overrides).
+    #[must_use]
+    pub fn with_api_key(api_key: impl Into<String>) -> Self {
+        Self::default().api_key(api_key)
+    }
+
+    /// Read Jina settings from `env`.
+    #[must_use]
+    pub fn from_env(env: &Env) -> Self {
+        let defaults = Self::default();
+        Self {
+            api_key: env.get::<String>("JINA_API_KEY").filter(|k| !k.is_empty()),
+            base_url: env
+                .get::<String>("JINA_URL")
+                .filter(|u| !u.is_empty())
+                .unwrap_or(defaults.base_url),
+            headers: BTreeMap::new(),
+            reranking_model: env
+                .get::<String>("JINA_RERANKING_MODEL")
+                .filter(|m| !m.is_empty())
+                .unwrap_or(defaults.reranking_model),
+        }
+    }
+
+    /// Set the API key sent as a bearer token.
+    #[must_use]
+    pub fn api_key(mut self, api_key: impl Into<String>) -> Self {
+        self.api_key = Some(api_key.into());
+        self
+    }
+
+    /// Set the API base URL.
+    #[must_use]
+    pub fn base_url(mut self, base_url: impl Into<String>) -> Self {
+        self.base_url = base_url.into();
+        self
+    }
+
+    /// Set the default reranking model ID.
+    #[must_use]
+    pub fn reranking_model(mut self, model: impl Into<String>) -> Self {
+        self.reranking_model = model.into();
+        self
+    }
+
+    /// Add an extra HTTP header sent with every request.
+    #[must_use]
+    pub fn header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
+        self.headers.insert(name.into(), value.into());
+        self
+    }
+}
+
+impl fmt::Debug for Jina {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Jina")
+            .field("api_key", &self.api_key.as_ref().map(|_| "[redacted]"))
+            .field("base_url", &self.base_url)
+            .field("headers", &self.headers.keys().collect::<Vec<_>>())
+            .field("reranking_model", &self.reranking_model)
+            .finish()
+    }
+}
+
+impl From<Jina> for ProviderConfig {
+    fn from(config: Jina) -> Self {
+        Self::Jina(config)
     }
 }
 
