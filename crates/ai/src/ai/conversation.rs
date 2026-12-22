@@ -252,26 +252,26 @@ impl<A: Agent> ForUser<A> {
     /// Send a prompt in this conversation.
     pub fn prompt(self, prompt: impl Into<String>) -> PendingPrompt<A> {
         let mut pending = PendingPrompt::new(self.agent).prompt(prompt);
-        pending.conversation = Some(ConversationTarget {
+        pending.settings.conversation = Some(ConversationTarget {
             participant_type: self.participant_type,
             participant_id: self.participant_id,
             conversation_id: self.conversation_id,
         });
-        pending.max_conversation_messages = self.max_conversation_messages;
-        pending.conversation_meta = self.meta;
+        pending.settings.max_conversation_messages = self.max_conversation_messages;
+        pending.settings.conversation_meta = self.meta;
         pending
     }
 
     /// Resume a paused tool-approval turn in this conversation with human [`Decisions`].
     pub fn approvals(self, decisions: impl Into<Decisions>) -> PendingPrompt<A> {
         let mut pending = PendingPrompt::new(self.agent).approvals(decisions);
-        pending.conversation = Some(ConversationTarget {
+        pending.settings.conversation = Some(ConversationTarget {
             participant_type: self.participant_type,
             participant_id: self.participant_id,
             conversation_id: self.conversation_id,
         });
-        pending.max_conversation_messages = self.max_conversation_messages;
-        pending.conversation_meta = self.meta;
+        pending.settings.max_conversation_messages = self.max_conversation_messages;
+        pending.settings.conversation_meta = self.meta;
         pending
     }
 }

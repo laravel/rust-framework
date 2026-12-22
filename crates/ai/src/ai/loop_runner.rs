@@ -107,13 +107,13 @@ async fn execute_loop<A: Agent>(
     let agent_name = pending.agent.name().to_owned();
     let agent_options = pending.agent.options();
 
-    let primary_target = pending.provider.clone().or(agent_options.provider.clone());
-    let fallbacks = if pending.fallbacks.is_empty() {
+    let primary_target = pending.settings.provider.clone().or(agent_options.provider.clone());
+    let fallbacks = if pending.settings.fallbacks.is_empty() {
         agent_options.fallbacks.clone()
     } else {
-        pending.fallbacks.clone()
+        pending.settings.fallbacks.clone()
     };
-    let model_choice = pending.model.clone().or(agent_options.model.clone());
+    let model_choice = pending.settings.model.clone().or(agent_options.model.clone());
 
     let registry = Registry::current();
     let active_fake_rec = registry.as_ref().and_then(|reg| {
@@ -167,12 +167,13 @@ async fn execute_loop<A: Agent>(
     let mut conversation_is_new = false;
     let mut initial_messages = Vec::new();
     let mut denied_calls: Option<Message> = None;
-    let has_new_prompt = pending.prompt_text.is_some() || !pending.attachments.is_empty();
-    let replaces_paused_turn = has_new_prompt && pending.approval_decisions.is_none();
+    let has_new_prompt = pending.settings.prompt_text.is_some() || !pending.settings.attachments.is_empty();
+    let replaces_paused_turn = has_new_prompt && pending.settings.approval_decisions.is_none();
 
-    if let Some(target) = &pending.conversation {
+    if let Some(target) = &pending.settings.conversation {
         conversation_is_new = target.conversation_id.is_none();
         let max_messages = pending
+            .settings
             .max_conversation_messages
             .or(agent_options.max_conversation_messages)
             .unwrap_or(DEFAULT_MAX_CONVERSATION_MESSAGES);
@@ -189,19 +190,19 @@ async fn execute_loop<A: Agent>(
     let agent_messages = pending.agent.messages().await?;
     initial_messages.extend(agent_messages);
 
-    let mut ad_hoc_messages = std::mem::take(&mut pending.ad_hoc_messages);
+    let mut ad_hoc_messages = std::mem::take(&mut pending.settings.ad_hoc_messages);
     if replaces_paused_turn {
         ad_hoc_messages.extend(deny_unanswered_calls(&ad_hoc_messages));
     }
     initial_messages.extend(ad_hoc_messages);
 
-    let prompt_text_snapshot = pending.prompt_text.clone().unwrap_or_default();
-    let attachments_snapshot = pending.attachments.clone();
+    let prompt_text_snapshot = pending.settings.prompt_text.clone().unwrap_or_default();
+    let attachments_snapshot = pending.settings.attachments.clone();
 
     let mut user_prompt_index: Option<usize> = None;
     if has_new_prompt {
-        let text = pending.prompt_text.take().unwrap_or_default();
-        let attachments = std::mem::take(&mut pending.attachments);
+        let text = pending.settings.prompt_text.take().unwrap_or_default();
+        let attachments = std::mem::take(&mut pending.settings.attachments);
         user_prompt_index = Some(initial_messages.len());
         if attachments.is_empty() {
             initial_messages.push(Message::user(text));
@@ -221,20 +222,20 @@ async fn execute_loop<A: Agent>(
     }
 
     // Persist the conversation row and incoming user prompt immediately before step 0...
-    if let (Some(target), Some(conv_id)) = (&pending.conversation, conversation_id.as_ref()) {
+    if let (Some(target), Some(conv_id)) = (&pending.settings.conversation, conversation_id.as_ref()) {
         ensure_conversation(
             target,
             conv_id,
             conversation_is_new,
             &prompt_text_snapshot,
-            pending.conversation_meta.as_ref(),
+            pending.settings.conversation_meta.as_ref(),
         )
         .await?;
 
         if let Some(denied) = &denied_calls {
             let record = TurnRecord {
                 status: Some(MessageStatus::Completed),
-                custom_meta: pending.conversation_meta.as_ref(),
+                custom_meta: pending.settings.conversation_meta.as_ref(),
                 ..TurnRecord::default()
             };
             append_conversation_message(conv_id, &agent_name, denied, &record).await?;
@@ -246,7 +247,7 @@ async fn execute_loop<A: Agent>(
         {
             let record = TurnRecord {
                 status: Some(MessageStatus::Completed),
-                custom_meta: pending.conversation_meta.as_ref(),
+                custom_meta: pending.settings.conversation_meta.as_ref(),
                 ..TurnRecord::default()
             };
             append_conversation_message(conv_id, &agent_name, user_msg, &record).await?;
@@ -275,30 +276,43 @@ async fn execute_loop<A: Agent>(
     }
 
     let repair_unknown_tools = pending
+        .settings
         .repair_unknown_tools
         .unwrap_or(agent_options.repair_unknown_tools);
-    let concurrency = pending.tool_call_concurrency.or(agent_options.tool_call_concurrency);
-    let cache_instructions = pending.cache_instructions.unwrap_or(agent_options.cache_instructions);
+    let concurrency = pending
+        .settings
+        .tool_call_concurrency
+        .or(agent_options.tool_call_concurrency);
+    let cache_instructions = pending
+        .settings
+        .cache_instructions
+        .unwrap_or(agent_options.cache_instructions);
     let cache_tool_definitions = pending
+        .settings
         .cache_tool_definitions
         .unwrap_or(agent_options.cache_tool_definitions);
-    let reasoning = pending.reasoning.unwrap_or(agent_options.reasoning);
-    let base_tool_choice = pending.tool_choice.clone().or(agent_options.tool_choice.clone());
-    let max_tokens = pending.max_tokens.or(agent_options.max_tokens);
-    let temperature = pending.temperature.or(agent_options.temperature);
-    let top_p = pending.top_p.or(agent_options.top_p);
-    let stop_sequences = if pending.stop_sequences.is_empty() {
+    let reasoning = pending.settings.reasoning.unwrap_or(agent_options.reasoning);
+    let base_tool_choice = pending
+        .settings
+        .tool_choice
+        .clone()
+        .or(agent_options.tool_choice.clone());
+    let max_tokens = pending.settings.max_tokens.or(agent_options.max_tokens);
+    let temperature = pending.settings.temperature.or(agent_options.temperature);
+    let top_p = pending.settings.top_p.or(agent_options.top_p);
+    let stop_sequences = if pending.settings.stop_sequences.is_empty() {
         agent_options.stop_sequences.clone()
     } else {
-        pending.stop_sequences.clone()
+        pending.settings.stop_sequences.clone()
     };
-    let total_timeout = pending.timeout.or(agent_options.timeout);
+    let total_timeout = pending.settings.timeout.or(agent_options.timeout);
     let deadline = total_timeout.map(|d| Instant::now() + d);
 
     let mut stop_conditions = pending.agent.stop_when();
     stop_conditions.extend(pending.stop_conditions.clone());
 
     let max_steps = pending
+        .settings
         .max_steps
         .or(agent_options.max_steps)
         .unwrap_or_else(|| resolve_default_max_steps(&tools, repair_unknown_tools));
@@ -401,7 +415,7 @@ async fn run_steps<A: Agent>(
     let mut output_retried = false;
 
     // Handle resuming from paused tool approvals before running any new model step...
-    if let Some(decisions) = pending.approval_decisions.take() {
+    if let Some(decisions) = pending.settings.approval_decisions.take() {
         let (approval_results, should_continue) = resume_from_approvals(
             &pending.agent,
             tools,
@@ -442,7 +456,7 @@ async fn run_steps<A: Agent>(
             if let Some(conv_id) = conversation_id {
                 let record = TurnRecord {
                     status: Some(MessageStatus::Completed),
-                    custom_meta: pending.conversation_meta.as_ref(),
+                    custom_meta: pending.settings.conversation_meta.as_ref(),
                     ..TurnRecord::default()
                 };
                 append_conversation_message(conv_id, agent_name, &msg, &record).await?;
@@ -492,7 +506,7 @@ async fn run_steps<A: Agent>(
                 if let Some(conv_id) = conversation_id {
                     let record = TurnRecord {
                         status: Some(MessageStatus::Completed),
-                        custom_meta: pending.conversation_meta.as_ref(),
+                        custom_meta: pending.settings.conversation_meta.as_ref(),
                         ..TurnRecord::default()
                     };
                     append_conversation_message(conv_id, agent_name, &msg, &record).await?;
@@ -520,7 +534,7 @@ async fn run_steps<A: Agent>(
         };
 
         let mut step_provider_options = pending.agent.provider_options(&default_provider).unwrap_or_default();
-        step_provider_options.merge(pending.provider_options.clone());
+        step_provider_options.merge(pending.settings.provider_options.clone());
 
         let mut pending_step = PendingStep {
             number: step_number,
@@ -986,14 +1000,14 @@ async fn run_steps<A: Agent>(
                     model: Some(step_response.model.as_str()),
                     invocation_id: Some(invocation_id),
                     citations: step_response.citations.as_slice(),
-                    custom_meta: pending.conversation_meta.as_ref(),
+                    custom_meta: pending.settings.conversation_meta.as_ref(),
                 };
                 append_conversation_message(conv_id, agent_name, &assistant_msg, &record).await?;
 
                 if let Some(tool_msg) = &tool_msg {
                     let record = TurnRecord {
                         status: Some(MessageStatus::Completed),
-                        custom_meta: pending.conversation_meta.as_ref(),
+                        custom_meta: pending.settings.conversation_meta.as_ref(),
                         ..TurnRecord::default()
                     };
                     append_conversation_message(conv_id, agent_name, tool_msg, &record).await?;
@@ -1112,7 +1126,7 @@ async fn run_steps<A: Agent>(
                 if let Some(conv_id) = conversation_id {
                     let record = TurnRecord {
                         status: Some(MessageStatus::Completed),
-                        custom_meta: pending.conversation_meta.as_ref(),
+                        custom_meta: pending.settings.conversation_meta.as_ref(),
                         ..TurnRecord::default()
                     };
                     append_conversation_message(conv_id, agent_name, &queued_msg, &record).await?;

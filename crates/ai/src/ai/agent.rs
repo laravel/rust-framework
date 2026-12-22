@@ -323,10 +323,9 @@ pub(crate) struct LifecycleHooks {
     pub(crate) on_tool_finish: Vec<OnToolFinishFn>,
 }
 
-/// Builder for configuring and running a prompt or stream against an [`Agent`].
-#[must_use = "a pending prompt does nothing unless it's awaited or turned into a stream"]
-pub struct PendingPrompt<A: Agent> {
-    pub(crate) agent: A,
+/// The part of a [`PendingPrompt`] that is plain data.
+#[derive(Default)]
+pub(crate) struct PromptSettings {
     pub(crate) prompt_text: Option<String>,
     pub(crate) attachments: Vec<Attachment>,
     pub(crate) ad_hoc_messages: Vec<Message>,
@@ -349,6 +348,14 @@ pub struct PendingPrompt<A: Agent> {
     pub(crate) cache_instructions: Option<bool>,
     pub(crate) cache_tool_definitions: Option<bool>,
     pub(crate) provider_options: ProviderOptions,
+    pub(crate) conversation: Option<ConversationTarget>,
+}
+
+/// Builder for configuring and running a prompt or stream against an [`Agent`].
+#[must_use = "a pending prompt does nothing unless it's awaited or turned into a stream"]
+pub struct PendingPrompt<A: Agent> {
+    pub(crate) agent: A,
+    pub(crate) settings: PromptSettings,
     pub(crate) override_tools: Option<Tools<A>>,
     pub(crate) extra_tools: Vec<Tool<A>>,
     pub(crate) stop_conditions: Vec<Stop>,
@@ -357,7 +364,6 @@ pub struct PendingPrompt<A: Agent> {
     pub(crate) repair_tool_call: Option<RepairToolCallFn>,
     pub(crate) steering: Option<Steering>,
     pub(crate) hooks: LifecycleHooks,
-    pub(crate) conversation: Option<ConversationTarget>,
 }
 
 impl<A: Agent> fmt::Debug for PendingPrompt<A> {
@@ -365,9 +371,9 @@ impl<A: Agent> fmt::Debug for PendingPrompt<A> {
         formatter
             .debug_struct("PendingPrompt")
             .field("agent", &self.agent.name())
-            .field("provider", &self.provider)
-            .field("model", &self.model)
-            .field("max_steps", &self.max_steps)
+            .field("provider", &self.settings.provider)
+            .field("model", &self.settings.model)
+            .field("max_steps", &self.settings.max_steps)
             .finish_non_exhaustive()
     }
 }
@@ -376,28 +382,7 @@ impl<A: Agent> PendingPrompt<A> {
     pub(crate) fn new(agent: A) -> Self {
         Self {
             agent,
-            prompt_text: None,
-            attachments: Vec::new(),
-            ad_hoc_messages: Vec::new(),
-            approval_decisions: None,
-            provider: None,
-            fallbacks: Vec::new(),
-            model: None,
-            max_steps: None,
-            max_tokens: None,
-            temperature: None,
-            top_p: None,
-            stop_sequences: Vec::new(),
-            timeout: None,
-            reasoning: None,
-            tool_choice: None,
-            tool_call_concurrency: None,
-            max_conversation_messages: None,
-            conversation_meta: None,
-            repair_unknown_tools: None,
-            cache_instructions: None,
-            cache_tool_definitions: None,
-            provider_options: ProviderOptions::new(),
+            settings: PromptSettings::default(),
             override_tools: None,
             extra_tools: Vec::new(),
             stop_conditions: Vec::new(),
@@ -406,31 +391,30 @@ impl<A: Agent> PendingPrompt<A> {
             repair_tool_call: None,
             steering: None,
             hooks: LifecycleHooks::default(),
-            conversation: None,
         }
     }
 
     /// Set the user prompt text.
     pub fn prompt(mut self, text: impl Into<String>) -> Self {
-        self.prompt_text = Some(text.into());
+        self.settings.prompt_text = Some(text.into());
         self
     }
 
     /// Attach an image, PDF, or uploaded file to the user prompt.
     pub fn attach(mut self, attachment: impl Into<Attachment>) -> Self {
-        self.attachments.push(attachment.into());
+        self.settings.attachments.push(attachment.into());
         self
     }
 
     /// Supply prior message history ahead of the prompt.
     pub fn messages(mut self, messages: Vec<Message>) -> Self {
-        self.ad_hoc_messages = messages;
+        self.settings.ad_hoc_messages = messages;
         self
     }
 
     /// Supply human tool approval [`Decisions`] to resume a paused run.
     pub fn approvals(mut self, decisions: impl Into<Decisions>) -> Self {
-        self.approval_decisions = Some(decisions.into());
+        self.settings.approval_decisions = Some(decisions.into());
         self
     }
 
@@ -438,7 +422,7 @@ impl<A: Agent> PendingPrompt<A> {
     /// provider config (e.g. `Anthropic::with_api_key(..)`), a runtime [`failover`](super::failover)
     /// list, or a [`custom_provider`](super::custom_provider).
     pub fn provider(mut self, provider: impl IntoProvider) -> Self {
-        self.provider = Some(provider.into_provider());
+        self.settings.provider = Some(provider.into_provider());
         self
     }
 
@@ -460,37 +444,37 @@ impl<A: Agent> PendingPrompt<A> {
     /// # Ok(()) }
     /// ```
     pub fn fallback(mut self, provider: impl IntoProvider) -> Self {
-        self.fallbacks.push(provider.into_provider());
+        self.settings.fallbacks.push(provider.into_provider());
         self
     }
 
     /// Override the model ID or tier for this call.
     pub fn model(mut self, model: impl Into<Model>) -> Self {
-        self.model = Some(model.into());
+        self.settings.model = Some(model.into());
         self
     }
 
     /// Override the maximum step budget for this call.
     pub fn max_steps(mut self, steps: usize) -> Self {
-        self.max_steps = Some(steps.max(1));
+        self.settings.max_steps = Some(steps.max(1));
         self
     }
 
     /// Override `max_tokens` for this call.
     pub fn max_tokens(mut self, tokens: u32) -> Self {
-        self.max_tokens = Some(tokens);
+        self.settings.max_tokens = Some(tokens);
         self
     }
 
     /// Override `temperature` for this call.
     pub fn temperature(mut self, temperature: f32) -> Self {
-        self.temperature = Some(temperature);
+        self.settings.temperature = Some(temperature);
         self
     }
 
     /// Override `top_p` for this call.
     pub fn top_p(mut self, top_p: f32) -> Self {
-        self.top_p = Some(top_p);
+        self.settings.top_p = Some(top_p);
         self
     }
 
@@ -500,67 +484,67 @@ impl<A: Agent> PendingPrompt<A> {
         I: IntoIterator<Item = S>,
         S: Into<String>,
     {
-        self.stop_sequences = sequences.into_iter().map(Into::into).collect();
+        self.settings.stop_sequences = sequences.into_iter().map(Into::into).collect();
         self
     }
 
     /// Override the run timeout, such as `30.seconds()`.
     pub fn timeout(mut self, timeout: impl Into<ZonedDateTimeArithmetic>) -> Self {
-        self.timeout = Some(exact_duration(timeout));
+        self.settings.timeout = Some(exact_duration(timeout));
         self
     }
 
     /// Override [`ReasoningEffort`] for this call.
     pub fn reasoning(mut self, effort: ReasoningEffort) -> Self {
-        self.reasoning = Some(effort);
+        self.settings.reasoning = Some(effort);
         self
     }
 
     /// Override [`ToolChoice`] for this call.
     pub fn tool_choice(mut self, choice: ToolChoice) -> Self {
-        self.tool_choice = Some(choice);
+        self.settings.tool_choice = Some(choice);
         self
     }
 
     /// Limit concurrent tool calls per step (`1` for sequential).
     pub fn tool_call_concurrency(mut self, concurrency: usize) -> Self {
-        self.tool_call_concurrency = Some(concurrency.max(1));
+        self.settings.tool_call_concurrency = Some(concurrency.max(1));
         self
     }
 
     /// Limit how many prior messages are loaded when resuming a stored conversation.
     pub fn max_conversation_messages(mut self, limit: usize) -> Self {
-        self.max_conversation_messages = Some(limit.max(1));
+        self.settings.max_conversation_messages = Some(limit.max(1));
         self
     }
 
     /// Attach custom JSON metadata to persist on the conversation and its messages.
     pub fn meta(mut self, meta: serde_json::Value) -> Self {
-        self.conversation_meta = Some(meta);
+        self.settings.conversation_meta = Some(meta);
         self
     }
 
     /// Enable or disable unknown tool call repair.
     pub fn repair_unknown_tools(mut self, repair: bool) -> Self {
-        self.repair_unknown_tools = Some(repair);
+        self.settings.repair_unknown_tools = Some(repair);
         self
     }
 
     /// Enable or disable system instruction prompt caching.
     pub fn cache_instructions(mut self, cache: bool) -> Self {
-        self.cache_instructions = Some(cache);
+        self.settings.cache_instructions = Some(cache);
         self
     }
 
     /// Enable or disable tool definition prompt caching.
     pub fn cache_tool_definitions(mut self, cache: bool) -> Self {
-        self.cache_tool_definitions = Some(cache);
+        self.settings.cache_tool_definitions = Some(cache);
         self
     }
 
     /// Merge provider-specific options for this call.
     pub fn provider_options(mut self, options: ProviderOptions) -> Self {
-        self.provider_options.merge(options);
+        self.settings.provider_options.merge(options);
         self
     }
 
@@ -679,8 +663,8 @@ impl<A: Agent> PendingPrompt<A> {
     /// Scope this prompt to a stored conversation owned by `participant` (any `&Model` or `(type, id)` tuple).
     pub fn for_user(mut self, participant: impl Participant) -> Self {
         let (participant_type, participant_id) = participant.participant_identity();
-        let existing_id = self.conversation.and_then(|c| c.conversation_id);
-        self.conversation = Some(ConversationTarget {
+        let existing_id = self.settings.conversation.and_then(|c| c.conversation_id);
+        self.settings.conversation = Some(ConversationTarget {
             participant_type,
             participant_id,
             conversation_id: existing_id,
@@ -690,7 +674,7 @@ impl<A: Agent> PendingPrompt<A> {
 
     /// Continue an existing stored conversation ID (ownership-checked against [`for_user`](Self::for_user)).
     pub fn continue_conversation(mut self, conversation_id: impl Into<super::conversation::ConversationId>) -> Self {
-        if let Some(target) = self.conversation.as_mut() {
+        if let Some(target) = self.settings.conversation.as_mut() {
             target.conversation_id = Some(conversation_id.into());
         }
         self
@@ -704,7 +688,7 @@ impl<A: Agent> PendingPrompt<A> {
         participant: impl Participant,
     ) -> Self {
         let (participant_type, participant_id) = participant.participant_identity();
-        self.conversation = Some(ConversationTarget {
+        self.settings.conversation = Some(ConversationTarget {
             participant_type,
             participant_id,
             conversation_id: conversation_id.map(Into::into),
@@ -740,28 +724,7 @@ impl PendingPrompt<AnonymousAgent<String>> {
         let agent = AnonymousAgent::<T>::new(self.agent.instructions);
         PendingPrompt {
             agent,
-            prompt_text: self.prompt_text,
-            attachments: self.attachments,
-            ad_hoc_messages: self.ad_hoc_messages,
-            approval_decisions: self.approval_decisions,
-            provider: self.provider,
-            fallbacks: self.fallbacks,
-            model: self.model,
-            max_steps: self.max_steps,
-            max_tokens: self.max_tokens,
-            temperature: self.temperature,
-            top_p: self.top_p,
-            stop_sequences: self.stop_sequences,
-            timeout: self.timeout,
-            reasoning: self.reasoning,
-            tool_choice: self.tool_choice,
-            tool_call_concurrency: self.tool_call_concurrency,
-            max_conversation_messages: self.max_conversation_messages,
-            conversation_meta: self.conversation_meta,
-            repair_unknown_tools: self.repair_unknown_tools,
-            cache_instructions: self.cache_instructions,
-            cache_tool_definitions: self.cache_tool_definitions,
-            provider_options: self.provider_options,
+            settings: self.settings,
             override_tools: None,
             extra_tools: Vec::new(),
             stop_conditions: self.stop_conditions,
@@ -770,7 +733,6 @@ impl PendingPrompt<AnonymousAgent<String>> {
             repair_tool_call: self.repair_tool_call,
             steering: self.steering,
             hooks: self.hooks,
-            conversation: self.conversation,
         }
     }
 }
