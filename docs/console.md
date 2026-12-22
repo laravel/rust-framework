@@ -284,18 +284,18 @@ impl ImportUsers {
 
 Laravel automatically releases the lock as soon as your command finishes, even if it returns an error. If the process is killed or interrupted before it can release the lock, the lock expires automatically after one hour.
 
-For a command that runs every few minutes, an hour is a long time to stay blocked after a crash. To change that fallback expiration, add `isolation_expires` to the `#[command]` attribute. Choose a duration longer than the command's expected runtime, since another instance can start once the lock expires:
+For a command that runs every few minutes, an hour is a long time to stay blocked after a crash. To change that fallback expiration, add `isolated_for` to the `#[command]` attribute. Choose a duration longer than the command's expected runtime, since another instance can start once the lock expires:
 
 ```rust
 use laravel::console::command;
 
-#[command("feeds:sync", isolated, isolation_expires = 10.minutes())]
+#[command("feeds:sync", isolated, isolated_for = 10.minutes())]
 async fn sync_feeds() {
     // ...
 }
 ```
 
-If the expiration depends on the command's arguments, define an `isolation_lock_expires_at` method on a [command struct](#command-structs) instead. For example, you may give a full import more time than an incremental one:
+If the expiration depends on the command's arguments, define an `isolated_for` method on a [command struct](#command-structs) instead. For example, you may give a full import more time than an incremental one:
 
 ```rust
 use laravel::console::clap;
@@ -310,7 +310,7 @@ struct ImportUsers {
 
 #[laravel::console::command(isolated)]
 impl ImportUsers {
-    fn isolation_lock_expires_at(&self) -> Span {
+    fn isolated_for(&self) -> Span {
         if self.full { 2.hours() } else { 15.minutes() }
     }
 

@@ -15,7 +15,7 @@ pub(crate) fn expand(options: Options, item: FnOrImpl) -> syn::Result<TokenStrea
         }
         FnOrImpl::Impl(implementation) => Err(syn::Error::new_spanned(
             implementation.impl_token,
-            "`command` on an impl takes only `long_running`, `with_ticks`, `isolatable`, `isolated`, `isolated_exit_code`, and `isolation_expires`: name the command with clap's `#[command(name = ..)]` on its struct",
+            "`command` on an impl takes only `long_running`, `with_ticks`, `isolatable`, `isolated`, `isolated_exit_code`, and `isolated_for`: name the command with clap's `#[command(name = ..)]` on its struct",
         )),
     }
 }
@@ -33,14 +33,14 @@ fn expand_impl(implementation: ItemImpl, options: Options) -> syn::Result<TokenS
             }
         }
     });
-    let expiry = match (has_hook("isolation_lock_expires_at"), &options.isolation_expires) {
+    let expiry = match (has_hook("isolated_for"), &options.isolated_for) {
         (true, Some(expires)) => {
             return Err(syn::Error::new_spanned(
                 expires,
-                "choose either `isolation_expires` or an `isolation_lock_expires_at` method",
+                "choose either the `isolated_for` option or an `isolated_for` method",
             ));
         }
-        (true, None) => Some(lock_expiry(quote!(self.isolation_lock_expires_at()))),
+        (true, None) => Some(lock_expiry(quote!(self.isolated_for()))),
         (false, expires) => expires.as_ref().map(|expires| lock_expiry(quote!(#expires))),
     };
 
@@ -101,7 +101,7 @@ fn expand_impl(implementation: ItemImpl, options: Options) -> syn::Result<TokenS
 
 fn lock_expiry(expires: TokenStream) -> TokenStream {
     quote! {
-        fn isolation_lock_expires_at(&self) -> ::laravel::time::Span {
+        fn isolated_for(&self) -> ::laravel::time::Span {
             #[allow(unused_imports)]
             use ::laravel::time::ToSpan as _;
 
@@ -121,7 +121,7 @@ pub(crate) struct Options {
     long_running: bool,
     isolation: Option<Isolation>,
     isolated_exit_code: Option<syn::Expr>,
-    isolation_expires: Option<syn::Expr>,
+    isolated_for: Option<syn::Expr>,
     /// Whether the command runs the application's ticks, which makes it long-running too.
     ticks: bool,
     /// Clap's `#[command(..)]` options.
@@ -144,7 +144,7 @@ impl Parse for Options {
         let mut ticks = false;
         let mut isolation = None;
         let mut isolated_exit_code = None;
-        let mut isolation_expires = None;
+        let mut isolated_for = None;
         let mut rest = Vec::new();
         for option in Punctuated::<Meta, Token![,]>::parse_terminated(input)? {
             match option {
@@ -166,15 +166,15 @@ impl Parse for Options {
                 Meta::NameValue(value) if value.path.is_ident("isolated_exit_code") => {
                     set_once(&mut isolated_exit_code, value)?;
                 }
-                Meta::NameValue(value) if value.path.is_ident("isolation_expires") => {
-                    set_once(&mut isolation_expires, value)?;
+                Meta::NameValue(value) if value.path.is_ident("isolated_for") => {
+                    set_once(&mut isolated_for, value)?;
                 }
                 _ => rest.push(option),
             }
         }
         for (name, value) in [
             ("isolated_exit_code", &isolated_exit_code),
-            ("isolation_expires", &isolation_expires),
+            ("isolated_for", &isolated_for),
         ] {
             if let Some(value) = value
                 && isolation.is_none()
@@ -190,7 +190,7 @@ impl Parse for Options {
             name,
             isolation,
             isolated_exit_code,
-            isolation_expires,
+            isolated_for,
             long_running: long_running || ticks,
             ticks,
             rest,
@@ -334,7 +334,7 @@ fn expand_function(options: Options, mut function: ItemFn) -> syn::Result<TokenS
     let ticks = options.ticks;
     let isolation = options.isolation();
     let expiry = options
-        .isolation_expires
+        .isolated_for
         .as_ref()
         .map(|expires| lock_expiry(in_module(quote!(#expires))));
     let path = quote!(#module::#name);
@@ -508,8 +508,8 @@ mod tests {
                 "`isolated_exit_code` requires `isolatable` or `isolated`",
             ),
             (
-                "isolation_expires = 10.minutes()",
-                "`isolation_expires` requires `isolatable` or `isolated`",
+                "isolated_for = 10.minutes()",
+                "`isolated_for` requires `isolatable` or `isolated`",
             ),
             (
                 "isolated, isolated_exit_code = 1, isolated_exit_code = 2",

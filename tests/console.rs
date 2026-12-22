@@ -1217,7 +1217,7 @@ impl Import {
         self.team
     }
 
-    fn isolation_lock_expires_at(&self) -> Span {
+    fn isolated_for(&self) -> Span {
         15.minutes()
     }
 
@@ -1234,7 +1234,7 @@ impl Import {
     }
 }
 
-#[laravel::console::command("users:import-42", isolatable, isolation_expires = 10.minutes())]
+#[laravel::console::command("users:import-42", isolatable, isolated_for = 10.minutes())]
 async fn import_42(#[arg(long)] wait: bool, gate: Inject<ImportGate>) -> u8 {
     if wait {
         gate.started.notify_one();

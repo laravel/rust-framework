@@ -117,11 +117,10 @@ pub use clap;
 ///
 /// `isolatable` adds `--isolated[=<CODE>]` to skip a run when another instance holds the
 /// command's cache lock. Use `isolated` to take the lock even without the flag. A skipped run
-/// exits with `CODE`, or `isolated_exit_code` (default `0`). Set `isolation_expires = 10.minutes()`
+/// exits with `CODE`, or `isolated_exit_code` (default `0`). Set `isolated_for = 10.minutes()`
 /// to change how long the lock survives if the command stops without releasing it (default one
 /// hour). A command struct can define [`isolatable_id`](Command::isolatable_id) and
-/// [`isolation_lock_expires_at`](Command::isolation_lock_expires_at) alongside `handle` to choose
-/// the lock from its arguments.
+/// [`isolated_for`](Command::isolated_for) alongside `handle` to choose the lock from its arguments.
 ///
 /// ```
 /// use laravel::console::command;
@@ -205,7 +204,7 @@ pub trait Command: clap::Parser + Send + 'static {
     }
 
     /// How long the lock survives if the command stops without releasing it.
-    fn isolation_lock_expires_at(&self) -> Span {
+    fn isolated_for(&self) -> Span {
         1.hour()
     }
 
@@ -351,7 +350,7 @@ async fn run_command<C: Command>(name: &str, matches: clap::ArgMatches, console:
         key.push(':');
         key.push_str(&id);
     }
-    let lock = crate::cache::lock(&key, command.isolation_lock_expires_at())?;
+    let lock = crate::cache::lock(&key, command.isolated_for())?;
     if let Some(code) = lock.get(|| handle(name, command, console)).await? {
         return Ok(code);
     }
