@@ -347,24 +347,6 @@ let response = ai::prompt("Classify this ticket.")
 
 Each provider in the failover list resolves `Model::Cheapest`, `Model::Balanced` (the provider's default model), and `Model::Smartest` to its own configured tier model.
 
-If your application lets people choose a provider, such as on a settings page with one menu for text and another for images, offer only the providers that can do each task. The `supports` method on the `Ai` configuration accepts a provider's configured name and the kind of task:
-
-```rust
-use laravel::ai::Modality;
-use laravel::config::ai::Ai;
-
-let config = laravel::config();
-let ai = config.section::<Ai>();
-
-let image_providers: Vec<&String> = ai
-    .providers
-    .keys()
-    .filter(|name| ai.supports(name, Modality::Image))
-    .collect();
-```
-
-A failover provider supports a task when every provider in its list does. Embeddings are the exception, because they require a single provider. OpenAI-compatible providers such as Ollama support images, audio, and transcriptions, but Laravel doesn't set default models for them. Pass one with `.model(...)` when you make the call.
-
 <a name="runtime-providers-and-user-keys"></a>
 ### Runtime providers and user keys
 
