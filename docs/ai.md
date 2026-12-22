@@ -856,10 +856,24 @@ pub async fn ag_ui_chat(message: String) -> Stream<String> {
 
 When a browser disconnects mid-stream, Laravel drops the stream receiver and cancels the upstream provider request immediately so you stop paying for unused tokens.
 
+To record how a streamed response ends, attach `on_finish`, which receives the final `Response<T>`, and `on_error`, which receives the error when the stream fails, such as when the provider is overloaded partway through. If the browser disconnects first, Laravel runs `on_abort` instead:
+
+```rust
+use laravel::ai::{self, Stream};
+
+pub async fn chat(message: String) -> Stream {
+    ai::prompt(message)
+        .stream()
+        .on_finish(async |response| record_usage(response.usage).await)
+        .on_error(async |error| record_failure(&error).await)
+        .on_abort(|| tracing::info!("client disconnected mid-stream"))
+}
+```
+
 <a name="consuming-streams-in-rust"></a>
 ### Consuming streams in Rust
 
-`Stream<T>` implements `futures_util::Stream<Item = laravel::Result<Event<T>>>`, so you can iterate over events in Rust, attach `on_finish` or `on_abort` callbacks, or call `.finish().await` to collect the final `Response<T>`:
+`Stream<T>` implements `futures_util::Stream<Item = laravel::Result<Event<T>>>`, so you can iterate over events in Rust, attach `on_finish`, `on_error`, or `on_abort` callbacks, or call `.finish().await` to collect the final `Response<T>`:
 
 ```rust
 use futures_util::StreamExt;

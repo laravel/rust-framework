@@ -231,7 +231,42 @@ impl<T: Send + 'static> Stream<T> {
         self
     }
 
-    /// Run a callback if the stream is dropped before finishing.
+    /// Run an async callback with the error if the stream fails, such as when the provider is overloaded
+    /// partway through a response.
+    ///
+    /// The callback runs before the stream yields the error. Laravel reports an error the callback
+    /// returns, and the stream still fails with its own error.
+    #[must_use]
+    pub fn on_error<F, Fut>(mut self, callback: F) -> Self
+    where
+        F: FnOnce(Error) -> Fut + Send + 'static,
+        Fut: Future<Output = Result<()>> + Send + 'static,
+    {
+        let mut callback = Some(callback);
+        let inner = std::mem::replace(&mut self.inner, futures_util::stream::empty().boxed());
+
+        self.inner = inner
+            .then(move |event| {
+                let handling = match &event {
+                    Err(error) => callback.take().map(|callback| callback(error.clone())),
+                    Ok(_) => None,
+                };
+
+                async move {
+                    if let Some(handling) = handling
+                        && let Err(error) = handling.await
+                    {
+                        crate::error::report_from_framework(error);
+                    }
+
+                    event
+                }
+            })
+            .boxed();
+        self
+    }
+
+    /// Run a callback if the stream is dropped before it finishes or fails.
     #[must_use]
     pub fn on_abort<F>(mut self, callback: F) -> Self
     where
@@ -336,9 +371,9 @@ impl<T: Send + 'static> FuturesStream for Stream<T> {
                 self.finished = true;
                 Poll::Ready(Some(Ok(Event::Finished(resp))))
             }
-            Poll::Ready(None) => {
+            ended @ Poll::Ready(None | Some(Err(_))) => {
                 self.finished = true;
-                Poll::Ready(None)
+                ended
             }
             other => other,
         }

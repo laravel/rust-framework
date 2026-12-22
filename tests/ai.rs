@@ -1,7 +1,7 @@
 //! End-to-end integration tests for `laravel::ai`.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use futures_util::StreamExt;
 use laravel::ai::{
@@ -1088,6 +1088,67 @@ async fn anthropic_sse_error_events_preserve_typed_errors_status_and_code() {
         assert_eq!(api_err.status, Some(500));
         assert_eq!(api_err.code.as_deref(), Some("api_error"));
         assert!(api_err.failoverable);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn streams_that_fail_partway_run_on_error_instead_of_on_finish_or_on_abort() {
+    static OUTCOMES: Mutex<Vec<&str>> = Mutex::new(Vec::new());
+
+    fn failing_prompt() -> ai::Stream {
+        ai::prompt("Hi")
+            .provider(Anthropic::with_api_key("sk-ant-test").base_url("https://on-error.anthropic.test/v1"))
+            .stream()
+            .on_finish(async |_| {
+                OUTCOMES.lock().unwrap().push("finished");
+                Ok(())
+            })
+            .on_abort(|| OUTCOMES.lock().unwrap().push("aborted"))
+            .on_error(async |error| {
+                assert!(error.is::<ai::Overloaded>(), "unexpected error: {error:?}");
+                OUTCOMES.lock().unwrap().push("failed");
+                Err(Error::msg("the failure couldn't be recorded"))
+            })
+    }
+
+    let app = Application::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_config(|config, _| {
+            config.set(Ai::default());
+        })
+        .with_routing(|routing, _| {
+            routing.web(|route| {
+                route.get("/sse", async || failing_prompt());
+                route.get("/vercel", async || failing_prompt().vercel());
+                route.get("/agui", async || failing_prompt().ag_ui());
+            });
+        })
+        .create();
+    let partial_reply = concat!(
+        "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+        "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Partial\"}}\n\n",
+        "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}\n\n",
+    );
+
+    app.scope(async || {
+        let _http = client::fake()
+            .with(
+                "https://on-error.anthropic.test/*",
+                client::response().body(partial_reply),
+            )
+            .prevent_stray_requests();
+
+        for path in ["/sse", "/vercel", "/agui"] {
+            let body = app.get(path).await.text();
+            assert!(body.contains("Partial"), "{path}: {body}");
+            assert!(body.contains("An error occurred."), "{path}: {body}");
+            assert_eq!(std::mem::take(&mut *OUTCOMES.lock().unwrap()), ["failed"], "{path}");
+        }
+
+        let error = failing_prompt().finish().await.unwrap_err();
+        assert!(error.is::<ai::Overloaded>(), "unexpected error: {error:?}");
+        assert_eq!(*OUTCOMES.lock().unwrap(), ["failed"]);
     })
     .await;
 }
