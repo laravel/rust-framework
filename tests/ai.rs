@@ -1417,6 +1417,150 @@ async fn openai_responses_wire_adapter_and_provider_failover() {
 }
 
 #[tokio::test]
+async fn failover_after_a_tool_step_continues_the_run_on_the_next_provider() {
+    use laravel::config::database::ConnectionConfig;
+
+    static REFUNDS: AtomicUsize = AtomicUsize::new(0);
+
+    /// Refund the order.
+    #[ai::tool]
+    async fn issue_refund() -> Result<String> {
+        REFUNDS.fetch_add(1, Ordering::SeqCst);
+        Ok("refunded".into())
+    }
+
+    let app = Application::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_config(|config, _| {
+            let mut ai_cfg = Ai {
+                default: "resilient".into(),
+                ..Default::default()
+            };
+            ai_cfg.add_provider(
+                "primary",
+                OpenAiCompatible::new("https://primary.llm.test/v1").default_model("m1"),
+            );
+            ai_cfg.add_provider(
+                "backup",
+                OpenAiCompatible::new("https://backup.llm.test/v1").default_model("m2"),
+            );
+            ai_cfg.add_provider("resilient", ProviderConfig::failover(["primary", "backup"]));
+            config.set(ai_cfg);
+            config.database.default = "primary".into();
+            let mut conn = ConnectionConfig::new("sqlite::memory:");
+            conn.max_connections = 1;
+            config.database.connections.insert("primary".into(), conn);
+        })
+        .create();
+
+    app.scope(async || {
+        mod ai_tables_migration {
+            laravel::ai::tables!();
+        }
+        laravel::db::transaction(async |tx| ai_tables_migration::migrate(tx).await)
+            .await
+            .unwrap();
+
+        let tool_call_json = json!({
+            "id": "chatcmpl-1",
+            "model": "m1",
+            "choices": [{
+                "index": 0,
+                "message": {
+                    "role": "assistant",
+                    "content": null,
+                    "tool_calls": [{
+                        "id": "call_a",
+                        "type": "function",
+                        "function": { "name": "issue_refund", "arguments": "{}" }
+                    }]
+                },
+                "finish_reason": "tool_calls"
+            }]
+        });
+        let tool_call_sse = concat!(
+            "data: {\"id\":\"chatcmpl-1\",\"model\":\"m1\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_a\",\"type\":\"function\",\"function\":{\"name\":\"issue_refund\",\"arguments\":\"{}\"}}]},\"finish_reason\":null}]}\n\n",
+            "data: {\"id\":\"chatcmpl-1\",\"model\":\"m1\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n",
+            "data: [DONE]\n\n",
+        );
+        let text_json = json!({
+            "id": "chatcmpl-2",
+            "model": "m2",
+            "choices": [{
+                "index": 0,
+                "message": { "role": "assistant", "content": "Refunded." },
+                "finish_reason": "stop"
+            }]
+        });
+        let text_sse = concat!(
+            "data: {\"id\":\"chatcmpl-2\",\"model\":\"m2\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Refunded.\"},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: [DONE]\n\n",
+        );
+
+        let http = client::fake()
+            .with(
+                "https://primary.llm.test/v1/chat/completions",
+                client::sequence()
+                    .push(client::response().json(&tool_call_json))
+                    .push(client::response().status(503))
+                    .push(client::response().body(tool_call_sse))
+                    .push(client::response().status(503)),
+            )
+            .with(
+                "https://backup.llm.test/v1/chat/completions",
+                client::sequence()
+                    .push(client::response().json(&text_json))
+                    .push(client::response().body(text_sse)),
+            )
+            .prevent_stray_requests();
+
+        for streaming in [false, true] {
+            REFUNDS.store(0, Ordering::SeqCst);
+            let prompt = ai::agent("Handle refunds.")
+                .for_user(("user", 1))
+                .prompt("Refund order 42")
+                .tool(issue_refund::tool());
+            let response = if streaming {
+                prompt.stream().finish().await.unwrap()
+            } else {
+                prompt.await.unwrap()
+            };
+
+            assert_eq!(response.output, "Refunded.");
+            assert_eq!(response.provider, "backup");
+            assert_eq!(REFUNDS.load(Ordering::SeqCst), 1);
+
+            let recorded = http.recorded();
+            let backup_body: Value = serde_json::from_slice(recorded.last().unwrap().0.body()).unwrap();
+            let sent_roles: Vec<&str> = backup_body["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|message| message["role"].as_str().unwrap())
+                .collect();
+            assert_eq!(sent_roles, ["system", "user", "assistant", "tool"]);
+
+            #[derive(laravel::db::FromRow)]
+            struct StoredMessage {
+                role: String,
+            }
+            let stored_roles: Vec<String> = laravel::db::table("agent_conversation_messages")
+                .select(["role"])
+                .filter(laravel::db::col("conversation_id").eq(response.conversation_id.as_deref().unwrap()))
+                .order_by(laravel::db::col("id").asc())
+                .get::<StoredMessage>()
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|message| message.role)
+                .collect();
+            assert_eq!(stored_roles, ["user", "assistant", "tool", "assistant"]);
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn laravel_cloud_gateway_routes_anthropic_and_open_responses_and_enforces_rules() {
     use laravel::ai::{Attachment, ProviderOptions, ReplayBlock};
 
