@@ -1,7 +1,8 @@
 //! PostgreSQL driver built on `tokio-postgres` and `tokio-postgres-rustls`.
 
 use std::error::Error as StdError;
-use std::fmt;
+use std::fmt::{self, Write as _};
+use std::ops::Range;
 use std::pin::pin;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -226,7 +227,7 @@ impl PgConn {
                 let mut stream = pin!(stream);
                 let mut rows = Vec::new();
                 while let Some(row) = stream.try_next().await? {
-                    rows.push(PgRow(row));
+                    rows.push(PgRow::Columns(row));
                 }
                 Ok(rows)
             },
@@ -253,7 +254,7 @@ impl PgConn {
                 let mut first = None;
                 while let Some(row) = stream.try_next().await? {
                     if first.is_none() {
-                        first = Some(PgRow(row));
+                        first = Some(PgRow::Columns(row));
                     }
                 }
                 Ok(first)
@@ -322,7 +323,7 @@ impl PgConn {
                 while let Some(row) = stream.try_next().await? {
                     any = true;
                     if rows.len() < limit {
-                        rows.push(PgRow(row));
+                        rows.push(PgRow::Columns(row));
                     }
                 }
                 let modified = any || stream.rows_affected().is_some_and(|count| count > 0);
@@ -343,7 +344,7 @@ impl PgConn {
             let mut stream = pin!(stream);
             let mut rows = Vec::new();
             while let Some(row) = stream.try_next().await? {
-                rows.push(PgRow(row));
+                rows.push(PgRow::Columns(row));
             }
             let rows_affected = stream.rows_affected().unwrap_or(rows.len() as u64);
             Ok(vec![(
@@ -371,15 +372,17 @@ impl PgConn {
             match self.start_row_stream(sql, params, time_precision, cached).await? {
                 Ok(stream) => {
                     let conn_error = Arc::clone(&self.conn_error);
-                    return Ok(Box::pin(stream.map_ok(|row| DriverRow::Postgres(PgRow(row))).map_err(
-                        move |error| {
-                            let bg = conn_error
-                                .lock()
-                                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                                .take();
-                            map_pg_error(&error, bg)
-                        },
-                    )));
+                    return Ok(Box::pin(
+                        stream
+                            .map_ok(|row| DriverRow::Postgres(PgRow::Columns(row)))
+                            .map_err(move |error| {
+                                let bg = conn_error
+                                    .lock()
+                                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                    .take();
+                                map_pg_error(&error, bg)
+                            }),
+                    ));
                 }
                 Err(error) if self.should_retry_stale(&error, cached, sql, params, in_transaction, &mut retried) => {}
                 Err(error) => return Err(self.map_error(&error)),
@@ -497,7 +500,7 @@ impl PgConn {
 }
 
 /// Chooses the PostgreSQL parameter OID hint for `Parse`. Typed primitives (including their `None`
-/// values) and `Decimal` send concrete OIDs, while `Text`, `Ulid`, `Json`, and `Vector` send OID 0
+/// values) and `Decimal` send concrete OIDs, while `Text`, `Ulid`, `Json`, `Vector`, and `Array` send OID 0
 /// so PostgreSQL infers custom enums, domains, `citext`, `bpchar`, `inet`, `json`/`jsonb`, and
 /// `vector` directly from SQL context.
 fn param_oid_hint(value: &Value<'_>) -> Type {
@@ -515,7 +518,7 @@ fn param_oid_hint(value: &Value<'_>) -> Type {
         Value::Timestamp(_) => Type::TIMESTAMPTZ,
         Value::Decimal(_) => Type::NUMERIC,
         Value::Uuid(_) => Type::UUID,
-        Value::Text(_) | Value::Ulid(_) | Value::Json(_) | Value::Vector(_) => oid_unspecified(),
+        Value::Text(_) | Value::Ulid(_) | Value::Json(_) | Value::Vector(_) | Value::Array(_) => oid_unspecified(),
     }
 }
 
@@ -596,6 +599,12 @@ fn validate_pg_params(params: &[Value<'static>]) -> Result<(), DatabaseError> {
                 u16::try_from(components.len())
                     .map_err(|_| DatabaseError::Encode("vector has more than 65535 dimensions".into()))?;
             }
+            Value::Array(Some(elements)) => {
+                if elements.iter().any(|element| matches!(element, Value::Array(_))) {
+                    return Err(DatabaseError::Encode("an array can't hold other arrays".into()));
+                }
+                validate_pg_params(elements)?;
+            }
             _ => {}
         }
     }
@@ -643,7 +652,7 @@ impl ToSql for PgParam<'_> {
             }
             // Text format allows binding Rust strings cleanly to PostgreSQL native enums, domains,
             // inet, uuid, citext, xml, numeric, and text/varchar without knowing custom OIDs.
-            Value::Text(Some(_)) | Value::Ulid(Some(_)) => Format::Text,
+            Value::Text(Some(_)) | Value::Ulid(Some(_)) | Value::Array(Some(_)) => Format::Text,
             Value::Binary(Some(_)) => Format::Binary,
             Value::Date(Some(_)) => {
                 if *ty == Type::DATE {
@@ -808,6 +817,7 @@ impl ToSql for PgParam<'_> {
                 }
                 Ok(IsNull::No)
             }
+            Value::Array(Some(elements)) => encode_array(elements, self.time_precision, out),
             _ => unreachable!("null values handled above"),
         }
     }
@@ -828,6 +838,48 @@ fn encode_int(n: i64, ty: &Type, out: &mut BytesMut) -> Result<IsNull, Box<dyn S
     Ok(IsNull::No)
 }
 
+/// Encodes an array as a literal such as `{"1",NULL}`, because its binary format needs the element type's
+/// OID, which isn't known for an enum or an extension's type.
+fn encode_array(
+    elements: &[Value<'static>],
+    time_precision: u8,
+    out: &mut BytesMut,
+) -> Result<IsNull, Box<dyn StdError + Sync + Send>> {
+    let ty = oid_unspecified();
+    let mut text = BytesMut::new();
+    out.put_u8(b'{');
+    for (index, value) in elements.iter().enumerate() {
+        if index > 0 {
+            out.put_u8(b',');
+        }
+        if value.is_null() {
+            out.extend_from_slice(b"NULL");
+            continue;
+        }
+
+        text.clear();
+        if let Value::Binary(Some(bytes)) = value {
+            text.extend_from_slice(b"\\x");
+            for byte in bytes.iter() {
+                write!(text, "{byte:02x}")?;
+            }
+        } else {
+            PgParam { value, time_precision }.to_sql(&ty, &mut text)?;
+        }
+
+        out.put_u8(b'"');
+        for &byte in &text {
+            if matches!(byte, b'"' | b'\\') {
+                out.put_u8(b'\\');
+            }
+            out.put_u8(byte);
+        }
+        out.put_u8(b'"');
+    }
+    out.put_u8(b'}');
+    Ok(IsNull::No)
+}
+
 fn encode_float(as_f64: f64, exact_f32: Option<f32>, ty: &Type, out: &mut BytesMut) -> IsNull {
     match *ty {
         Type::FLOAT8 => out.put_f64(as_f64),
@@ -837,11 +889,22 @@ fn encode_float(as_f64: f64, exact_f32: Option<f32>, ty: &Type, out: &mut BytesM
     IsNull::No
 }
 
-pub(crate) struct PgRow(NativeRow);
+pub(crate) enum PgRow {
+    Columns(NativeRow),
+    /// An array's elements in place of columns, so an element reads as every type that a column does.
+    Elements {
+        ty: Type,
+        bytes: Vec<u8>,
+        ranges: Vec<Option<Range<usize>>>,
+    },
+}
 
 impl fmt::Debug for PgRow {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(f)
+        match self {
+            Self::Columns(row) => row.fmt(f),
+            Self::Elements { ty, ranges, .. } => write!(f, "{} elements of {ty}", ranges.len()),
+        }
     }
 }
 
@@ -864,15 +927,24 @@ impl<'a> FromSql<'a> for RawCell<'a> {
 
 impl PgRow {
     pub(crate) fn len(&self) -> usize {
-        self.0.len()
+        match self {
+            Self::Columns(row) => row.len(),
+            Self::Elements { ranges, .. } => ranges.len(),
+        }
     }
 
     pub(crate) fn column_names(&self) -> Vec<&str> {
-        self.0.columns().iter().map(|c| c.name()).collect()
+        match self {
+            Self::Columns(row) => row.columns().iter().map(|c| c.name()).collect(),
+            Self::Elements { ty, ranges, .. } => vec![ty.name(); ranges.len()],
+        }
     }
 
     pub(crate) fn column_index(&self, name: &str) -> Result<usize, DatabaseError> {
-        let columns = self.0.columns();
+        let Self::Columns(row) = self else {
+            return Err(DatabaseError::ColumnNotFound(name.to_owned()));
+        };
+        let columns = row.columns();
         if let Some(pos) = columns.iter().position(|c| c.name() == name) {
             return Ok(pos);
         }
@@ -883,7 +955,7 @@ impl PgRow {
     }
 
     pub(crate) fn check_position(&self, index: usize) -> Result<usize, DatabaseError> {
-        if index < self.0.len() {
+        if index < self.len() {
             Ok(index)
         } else {
             Err(DatabaseError::ColumnNotFound(index.to_string()))
@@ -891,12 +963,20 @@ impl PgRow {
     }
 
     pub(crate) fn column_type(&self, index: usize) -> &Type {
-        self.0.columns()[index].type_()
+        match self {
+            Self::Columns(row) => row.columns()[index].type_(),
+            Self::Elements { ty, .. } => ty,
+        }
     }
 
     pub(crate) fn raw(&self, index: usize) -> Result<Option<&[u8]>, DatabaseError> {
-        let cell: RawCell<'_> = self.0.try_get(index).map_err(|error| map_pg_error(&error, None))?;
-        Ok(cell.0)
+        match self {
+            Self::Columns(row) => {
+                let cell: RawCell<'_> = row.try_get(index).map_err(|error| map_pg_error(&error, None))?;
+                Ok(cell.0)
+            }
+            Self::Elements { bytes, ranges, .. } => Ok(ranges[index].clone().map(|range| &bytes[range])),
+        }
     }
 
     pub(crate) fn is_null(&self, index: usize) -> Result<bool, DatabaseError> {
@@ -912,6 +992,53 @@ impl PgRow {
         Ok(RawColumn {
             type_name: self.column_type(index).name(),
             bytes: self.bytes(index)?,
+        })
+    }
+
+    /// Splits an array column into its elements.
+    pub(crate) fn elements(&self, index: usize) -> crate::Result<Self> {
+        let ty = self.column_type(index);
+        let bytes = self.bytes(index)?;
+        let Kind::Array(element) = ty.kind() else {
+            return Err(type_mismatch("Array", ty));
+        };
+        // A column arrives as its domain's base type, but an array keeps the domain...
+        let mut element = element;
+        while let Kind::Domain(base) = element.kind() {
+            element = base;
+        }
+
+        let mut position = 0;
+        let mut take = |len: usize| {
+            let range = position..position + len;
+            position = range.end;
+            if position > bytes.len() {
+                return Err(crate::error::fail("PostgreSQL array value is truncated"));
+            }
+            Ok(range)
+        };
+        let dimensions = read_i32(&bytes[take(4)?])?;
+        take(8)?; // Whether it has nulls, and the element type's OID.
+        let len = match dimensions {
+            0 => 0,
+            1 => read_i32(&bytes[take(8)?.start..][..4])?,
+            _ => {
+                return Err(crate::error::fail(
+                    "an `Array` can't hold a multidimensional PostgreSQL array",
+                ));
+            }
+        };
+        let ranges = (0..len)
+            .map(|_| match read_i32(&bytes[take(4)?])? {
+                -1 => Ok(None),
+                len => take(usize::try_from(len)?).map(Some),
+            })
+            .collect::<crate::Result<_>>()?;
+
+        Ok(Self::Elements {
+            ty: element.clone(),
+            bytes: bytes.to_vec(),
+            ranges,
         })
     }
 

@@ -7,9 +7,10 @@ use laravel::Application;
 use laravel::config::Env;
 use laravel::config::database::{ConnectionConfig, Database};
 use laravel::db::{
-    self, AssertSqlSafe, Connection, DatabaseError, DatabaseManager, Decode, Driver, Nullable, QueryError, Row, Value,
-    col,
+    self, Array, AssertSqlSafe, Connection, DatabaseError, DatabaseManager, Decode, Driver, Nullable, QueryError, Row,
+    Value, col,
 };
+use laravel::time::Timestamp;
 use laravel::time::civil::Time;
 
 fn connection() -> laravel::Result<Connection> {
@@ -1507,6 +1508,135 @@ async fn postgres_reads_times_with_a_time_zone_in_utc() -> laravel::Result<()> {
     );
 
     connection.close().await;
+    Ok(())
+}
+
+#[cfg(feature = "database-postgres")]
+#[tokio::test]
+#[ignore = "requires LARAVEL_TEST_POSTGRES_URL pointing to a disposable database"]
+async fn postgres_arrays_round_trip_and_match() -> laravel::Result<()> {
+    let mut config = ConnectionConfig::new(std::env::var("LARAVEL_TEST_POSTGRES_URL")?);
+    config.max_connections = 1;
+    let connection = DatabaseManager::new(&Database::default(), "/tmp").connect(config)?;
+    for sql in [
+        "CREATE TYPE pg_temp.mood AS ENUM ('happy', 'sad')",
+        "CREATE DOMAIN pg_temp.score AS int4 CHECK (VALUE > 0)",
+        "CREATE TEMPORARY TABLE array_posts (id int4 NOT NULL, tags text[], ids int4[], seen timestamptz[], \
+         files bytea[], notes jsonb[], moods pg_temp.mood[], scores pg_temp.score[], uuids uuid[], ratios float4[])",
+    ] {
+        connection.query(sql).statement().await?;
+    }
+    let posts = || connection.table("array_posts");
+    let tags: Array<Option<String>> = Array(
+        ["", "NULL", "a,b", "{c}", " d ", "\"e\"", "\\f\\", "g\nh", "é"]
+            .map(|tag| Some(tag.to_owned()))
+            .into_iter()
+            .chain([None])
+            .collect(),
+    );
+    let seen: Array<Timestamp> = Array(vec!["2026-01-02T03:04:05.678901Z".parse()?]);
+    let files = Array(vec![b"\\x\0\xff\"".to_vec(), Vec::new()]);
+    let notes = Array(vec![serde_json::json!({ "a": ["b\"c"] }), serde_json::Value::Null]);
+    let moods = Array(vec!["sad".to_owned(), "happy".to_owned()]);
+    let uuids = Array(vec![laravel::str::uuid()]);
+    posts()
+        .insert(db::values! {
+            id: 1, tags: tags.clone(), ids: Array(vec![1_i64, -2]), seen: seen.clone(), files: files.clone(),
+            notes: notes.clone(), moods: moods.clone(), scores: Array(vec![5]), uuids: uuids.clone(),
+            ratios: Array(vec![0.1_f32, f32::NEG_INFINITY]),
+        })
+        .await?;
+    posts()
+        .insert(db::values! { id: 2, tags: Array(Vec::<String>::new()), ids: None::<Array<i32>> })
+        .await?;
+
+    let row = connection
+        .query("SELECT * FROM array_posts WHERE id = 1")
+        .select_one()
+        .await?
+        .unwrap();
+    assert_eq!(row.try_get::<Array<Option<String>>>("tags")?, tags);
+    assert_eq!(row.try_get::<Array<i16>>("ids")?, Array(vec![1, -2]));
+    assert_eq!(row.try_get::<Array<Timestamp>>("seen")?, seen);
+    assert_eq!(row.try_get::<Array<Vec<u8>>>("files")?, files);
+    assert_eq!(row.try_get::<Array<serde_json::Value>>("notes")?, notes);
+    assert_eq!(row.try_get::<Array<String>>("moods")?, moods);
+    assert_eq!(row.try_get::<Array<i32>>("scores")?, Array(vec![5]));
+    assert_eq!(row.try_get::<Array<laravel::str::Uuid>>("uuids")?, uuids);
+    assert_eq!(
+        row.try_get::<Array<f32>>("ratios")?,
+        Array(vec![0.1, f32::NEG_INFINITY])
+    );
+    let error = row.try_get::<Array<String>>("tags").unwrap_err();
+    assert!(format!("{error:#}").contains("unexpected null"), "{error:#}");
+    let error = row.try_get::<Array<i32>>("id").unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("`Array` is not compatible with PostgreSQL type `int4`"),
+        "{error}"
+    );
+
+    let empty = posts().filter(col("id").eq(2));
+    assert_eq!(empty.value::<Array<String>>("tags").await?, Some(Array(Vec::new())));
+    assert_eq!(empty.pluck::<Option<Array<i32>>>("ids").await?, [None]);
+
+    let ids = Array(vec![7, 1]);
+    let none = Array(Vec::<i32>::new());
+    let overlap = Array(vec!["x", "a,b"]);
+    let matches: Vec<(i64, i64, i64)> = db::query!(
+        connection,
+        "SELECT count(*) FILTER (WHERE id = ANY({ids})), count(*) FILTER (WHERE id = ANY({none})), \
+         count(*) FILTER (WHERE tags && {overlap}) FROM array_posts"
+    )
+    .select_as()
+    .await?;
+    assert_eq!(matches, [(1, 0, 1)]);
+
+    let error = connection
+        .query("SELECT ARRAY[[1, 2], [3, 4]]")
+        .scalar::<Array<i32>>()
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("multidimensional"), "{error}");
+    let error = connection
+        .query("SELECT $1::int4[]")
+        .bind(Array(vec![Array(vec![1])]))
+        .scalar::<Array<i32>>()
+        .await
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("an array can't hold other arrays"),
+        "{error}"
+    );
+
+    connection.close().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn sqlite_rejects_arrays() -> laravel::Result<()> {
+    let connection = connection()?;
+
+    let error = connection
+        .query("SELECT ?")
+        .bind(Array(vec![1]))
+        .scalar::<i64>()
+        .await
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("only PostgreSQL supports array bindings"),
+        "{error}"
+    );
+    let error = connection
+        .query("SELECT '{1}'")
+        .scalar::<Array<i64>>()
+        .await
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("only PostgreSQL has array columns"),
+        "{error}"
+    );
     Ok(())
 }
 

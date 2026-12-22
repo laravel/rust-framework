@@ -13,7 +13,7 @@ use crate::Result;
 use crate::numeric::Decimal;
 
 use super::driver::{DatabaseError, DriverRow};
-use super::{Json, Value};
+use super::{Array, Json, Value};
 
 /// A type that a database row maps into, for `select_as`, `cursor_as`, and the query builder's `get`.
 ///
@@ -256,7 +256,7 @@ impl Row {
 /// A type that [`Row::try_get`] can read a column as.
 ///
 /// Primitives, strings, bytes, dates and times, decimals, JSON, UUIDs, ULIDs, IP addresses, and
-/// `Option` of each implement it. To read another database type, implement it with [`Row::raw`].
+/// `Option` and [`Array`] of each implement it. To read another database type, implement it with [`Row::raw`].
 #[diagnostic::on_unimplemented(note = "mark a `FromRow` field `#[db(json)]` to decode it from a JSON column")]
 pub trait Decode: Sized {
     /// Whether SQL NULL decodes into this type, as it does into `Option<T>`.
@@ -371,6 +371,24 @@ impl Decode for crate::db::Vector {
             DriverRow::MySql(row) => Ok(row.decode_vector(index)?.into()),
             #[cfg(feature = "database-sqlite")]
             DriverRow::Sqlite(_) => Err(crate::error::fail("SQLite has no vector columns")),
+        }
+    }
+}
+
+impl<T: Decode> Decode for Array<T> {
+    fn decode(row: &Row, index: usize) -> Result<Self> {
+        let _ = index;
+        match &row.0 {
+            #[cfg(feature = "database-postgres")]
+            DriverRow::Postgres(row) => {
+                let elements = Row(DriverRow::Postgres(row.elements(index)?));
+                (0..elements.len())
+                    .map(|element| elements.try_get(element))
+                    .collect::<Result<_>>()
+                    .map(Self)
+            }
+            #[cfg(any(feature = "database-mysql", feature = "database-sqlite"))]
+            _ => Err(crate::error::fail("only PostgreSQL has array columns")),
         }
     }
 }

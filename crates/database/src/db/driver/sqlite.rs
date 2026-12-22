@@ -812,6 +812,9 @@ fn encode_params(params: &[Value<'static>], time_precision: u8) -> Result<Vec<Sq
             Value::Vector(Some(_)) => {
                 return Err(DatabaseError::Encode("SQLite doesn't support vector bindings".into()));
             }
+            Value::Array(Some(_)) => {
+                return Err(DatabaseError::Encode("only PostgreSQL supports array bindings".into()));
+            }
             _ => unreachable!("null values handled above"),
         };
         out.push(param);

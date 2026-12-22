@@ -60,6 +60,8 @@ pub enum Value<'a> {
     Ulid(Option<Ulid>),
     /// A vector embedding or SQL NULL, on PostgreSQL with pgvector and on MariaDB 11.7 or later.
     Vector(Option<Cow<'a, [f32]>>),
+    /// A PostgreSQL array or SQL NULL, from [`Array`](super::Array).
+    Array(Option<Vec<Self>>),
 }
 
 impl Value<'_> {
@@ -105,6 +107,7 @@ impl Value<'_> {
             Self::Uuid(value) => Value::Uuid(value),
             Self::Ulid(value) => Value::Ulid(value),
             Self::Vector(value) => Value::Vector(value.map(|value| Cow::Owned(value.into_owned()))),
+            Self::Array(value) => Value::Array(value.map(|value| value.into_iter().map(Self::into_owned).collect())),
         }
     }
 
@@ -128,6 +131,7 @@ impl Value<'_> {
             Self::Uuid(value) => value.is_none(),
             Self::Ulid(value) => value.is_none(),
             Self::Vector(value) => value.is_none(),
+            Self::Array(value) => value.is_none(),
         }
     }
 
@@ -174,6 +178,14 @@ impl Value<'_> {
             Self::Uuid(value) => serde_json::to_value(value),
             Self::Ulid(value) => serde_json::to_value(value),
             Self::Vector(value) => serde_json::to_value(value),
+            Self::Array(None) => Ok(serde_json::Value::Null),
+            Self::Array(Some(elements)) => {
+                let elements = elements
+                    .iter()
+                    .map(Self::to_encoded_json)
+                    .collect::<crate::Result<Vec<_>>>()?;
+                return Ok(JsonPayload::Raw(serde_json::value::to_raw_value(&elements)?));
+            }
         };
 
         Ok(JsonPayload::Value(value?))

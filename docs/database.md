@@ -15,6 +15,7 @@
     - [Mapping rows to structs](#mapping-rows-to-structs)
     - [Returning inserted IDs and rows](#typed-and-bulk-returning-writes)
     - [JSON columns](#json-collections-and-identifiers)
+    - [PostgreSQL arrays](#postgresql-arrays)
     - [Enums, UUIDs, and IP addresses](#enums-and-ip-addresses)
     - [Dates and timestamps](#dates-and-timestamps)
     - [Decimals](#decimals)
@@ -351,7 +352,7 @@ let users = db::query!("SELECT * FROM users WHERE role IN ({...roles})")
 An empty list returns an error without running the query, so check for one first when the list comes from input. Place captures outside SQL quotes and comments, and write a literal brace as `{{` or `}}`.
 
 > [!NOTE]
-> On PostgreSQL, string, `Ulid`, JSON, and `Vector` bindings leave their SQL type for PostgreSQL to infer so native enums, `citext`, and `char(n)` indexes work without casts. When a raw SQL expression gives PostgreSQL no column or operator to infer the type from, such as `concat('%', {search}, '%')` or `({status} IS NULL OR status = {status})`, cast the placeholder in SQL:
+> On PostgreSQL, string, `Ulid`, JSON, `Vector`, and `Array` bindings leave their SQL type for PostgreSQL to infer so native enums, `citext`, and `char(n)` indexes work without casts. When a raw SQL expression gives PostgreSQL no column or operator to infer the type from, such as `concat('%', {search}, '%')` or `({status} IS NULL OR status = {status})`, cast the placeholder in SQL:
 >
 > ```rust
 > let search = "taylor";
@@ -554,6 +555,34 @@ let preferences: Preferences = row.try_get("preferences")?;
 ```
 
 A `Vec` or other collection captured as `{roles}` binds as a single JSON value, while `{...roles}` spreads it into one parameter per item. PostgreSQL and MySQL store JSON in native JSON columns, and SQLite stores it as text.
+
+<a name="postgresql-arrays"></a>
+### PostgreSQL arrays
+
+PostgreSQL can store a list in a single column, such as a post's tags in a `text[]` column. Create the column in a migration with `table.raw_column("tags", "text[]")`. Since a plain `Vec` binds as JSON, wrap the list in `db::Array` to save it as an array:
+
+```rust
+use laravel::db::{self, Array};
+
+let id = 42;
+let tags = Array(vec!["rust", "web"]);
+
+db::query!("UPDATE posts SET tags = {tags} WHERE id = {id}")
+    .update()
+    .await?;
+```
+
+You may read the column as an `Array`, too. For example, a model may have a `tags: Array<String>` field. If the array itself can contain NULL, use `Array<Option<String>>`.
+
+An `Array` also works with PostgreSQL's array operators. For example, you may find the posts that have at least one of the given tags:
+
+```rust
+let tags = Array(vec!["rust", "web"]);
+
+let posts = db::query!("SELECT * FROM posts WHERE tags && {tags}")
+    .select()
+    .await?;
+```
 
 <a name="enums-and-ip-addresses"></a>
 ### Enums, UUIDs, and IP addresses

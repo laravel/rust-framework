@@ -511,6 +511,9 @@ fn encode_params(params: &[Value<'static>], time_precision: u8) -> Result<Vec<My
                 }
                 MyValue::Bytes(hex)
             }
+            Value::Array(Some(_)) => {
+                return Err(DatabaseError::Encode("only PostgreSQL supports array bindings".into()));
+            }
             _ => unreachable!("null values handled above"),
         };
         out.push(encoded);

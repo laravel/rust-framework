@@ -447,6 +447,7 @@ fn is_null(value: &db::Value<'_>) -> bool {
             | db::Value::Uuid(None)
             | db::Value::Ulid(None)
             | db::Value::Vector(None)
+            | db::Value::Array(None)
     )
 }
 

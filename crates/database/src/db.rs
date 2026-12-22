@@ -1,5 +1,6 @@
 //! Database connections and the query builder. The `laravel-rust` package documents them as `laravel::db`.
 
+mod array;
 mod builder;
 #[doc(hidden)]
 pub use laravel_core::db::callbacks;
@@ -44,6 +45,7 @@ use self::routing::RoutingState;
 
 pub use laravel_core::db::{AssertSqlSafe, SqlSafeStr, SqlStr};
 
+pub use self::array::Array;
 pub(crate) use self::builder::borrowed_exprs;
 pub use self::builder::{
     Builder, Condition, Direction, Expr, InOrderOfColumn, IntoColumn, IntoCondition, IntoExpr, IntoList, IntoRows,

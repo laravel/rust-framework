@@ -77,6 +77,7 @@ pub(crate) enum ParamKind {
     Json,
     Uuid,
     Vector,
+    Array,
 }
 
 #[cfg(any(feature = "database-postgres", feature = "database-mysql"))]
@@ -100,6 +101,7 @@ impl ParamKind {
             Value::Json(_) => Self::Json,
             Value::Uuid(_) => Self::Uuid,
             Value::Vector(_) => Self::Vector,
+            Value::Array(_) => Self::Array,
         }
     }
 }

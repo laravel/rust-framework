@@ -45,7 +45,7 @@ pub use laravel_database::db::{
 };
 #[doc(inline)]
 pub use laravel_database::db::{
-    AfterCommitError, AssertSqlSafe, Binding, Builder, ColumnIndex, Condition, Connection, DatabaseError,
+    AfterCommitError, Array, AssertSqlSafe, Binding, Builder, ColumnIndex, Condition, Connection, DatabaseError,
     DatabaseManager, Decode, Direction, Driver, Embed, EncodedJson, ErrorKind, Expr, FromRow, InOrderOfColumn,
     IntoColumn, IntoCondition, IntoExpr, IntoList, IntoRows, IntoSelections, IntoUpdates, IntoVector, Json,
     JsonElement, Literal, Migrations, MultipleRecordsFound, Nullable, Order, OrderColumn, Query, QueryError, QueryInfo,
