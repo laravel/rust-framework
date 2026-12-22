@@ -60,17 +60,13 @@ impl CloudReporter {
         })
     }
 
-    pub const fn stops(&self) -> bool {
-        self.settings.stop
-    }
-
-    /// Queues the error for Laravel Cloud, and returns whether Laravel Cloud should receive it: the
-    /// queue had room and the last write reached the socket.
+    /// Queues the error for Laravel Cloud, and returns whether to stop reporting it: the settings
+    /// say so, the queue had room, and the last write reached the socket.
     pub fn report(&self, error: &Error) -> bool {
         let mut line = self.event(error).to_string();
         line.push('\n');
 
-        self.lines.try_send(line).is_ok() && self.reachable.load(Ordering::Relaxed)
+        self.lines.try_send(line).is_ok() && self.reachable.load(Ordering::Relaxed) && self.settings.stop
     }
 
     fn event(&self, error: &Error) -> Value {
@@ -100,29 +96,21 @@ impl CloudReporter {
     }
 
     fn request_context(&self, request: &RequestState) -> Value {
-        let query = request.query();
-        let url = if query.is_empty() {
-            format!("{}{}", request.origin(), request.path())
-        } else {
-            format!("{}{}?{query}", request.origin(), request.path())
-        };
-
         let mut context = json!({
             "method": request.method().as_str(),
-            "url": url,
+            "url": request.full_url(),
             "ip": request.client_ip().map(|ip| ip.to_string()),
         });
         if let Some(parts) = request.boundary_snapshot() {
             context["headers"] = Value::Object(self.headers(&parts.headers));
         }
-        if let Some(path) = request.route() {
-            // Routes have no names, so the handler identifies the route...
-            context["route"] = json!({ "path": path });
-            if let Some(details) = request.route_details() {
-                context["route"]["methods"] = details.methods.clone().into();
-                context["route"]["domain"] = details.domain.clone().into();
-                context["route"]["action"] = details.handler.clone().into();
-            }
+        if let Some(route) = request.route() {
+            context["route"] = json!({
+                "path": route.uri,
+                "methods": route.methods,
+                "domain": route.domain,
+                "action": route.handler,
+            });
         }
 
         context

@@ -458,7 +458,7 @@ impl ErrorHandler {
 
             if self.debug && is_failure {
                 body["error"] = Value::from(error.type_name());
-                if let Some((file, line)) = origin(error) {
+                if let Some((file, line, _)) = error.origin() {
                     body["file"] = Value::from(file);
                     body["line"] = Value::from(line);
                 }
@@ -499,16 +499,6 @@ fn record_status(status: StatusCode) {
     if let Some(context) = crate::context::Context::current() {
         crate::head::change(&context, |request| request.status = Some(status));
     }
-}
-
-fn origin(error: &Error) -> Option<(&str, u32)> {
-    if let Some(location) = error.location() {
-        return Some((location.file(), location.line()));
-    }
-
-    let location = error.downcast_ref::<panic::Panic>()?.location()?;
-
-    Some((&location.file, location.line))
 }
 
 fn error_view(status: StatusCode, message: &str) -> Option<crate::view::Html> {

@@ -193,8 +193,8 @@ impl Reporter {
         // Laravel Cloud's reporter runs last, so `stop` can only skip the log line...
         if let Some(cloud) = &self.cloud {
             match panic::catch_unwind_sync(|| cloud.report(error)) {
-                Ok(true) if cloud.stops() => return true,
-                Ok(_) => {}
+                Ok(true) => return true,
+                Ok(false) => {}
                 Err(panicked) => log(&panic::into_error(&*panicked), false),
             }
         }
