@@ -412,7 +412,7 @@ errors
 
 Laravel captures backtraces only for `5xx` failures and caught panics, skips `4xx` client errors, and keeps stack traces out of HTTP responses while `APP_DEBUG=false`. To include source file names and line numbers in release builds, add `debug = "line-tables-only"` under `[profile.release]` in your `Cargo.toml`.
 
-On Laravel Cloud, turning on error monitoring for an environment sets the `LARAVEL_CLOUD_ERROR_MONITORING` variable, which turns `capture_backtraces` on without any change to your application. It also sends every reported failure to the environment's Issues page, with its stack trace and, for a request, its method, URL, route, and headers. Laravel sends it after your own reporters run, so they still receive every failure. Laravel Cloud's settings for the environment decide which headers are redacted and whether a failure Laravel Cloud receives is also logged.
+On Laravel Cloud, turning on error monitoring for an environment sets the `LARAVEL_CLOUD_ERROR_MONITORING` variable, which turns `capture_backtraces` on without any change to your application. It also sends every reported failure to the environment's Issues page, with its stack trace and, for a request, its method, URL, route, and headers.
 
 <a name="ignoring-errors-by-type"></a>
 ### Ignoring errors by type
