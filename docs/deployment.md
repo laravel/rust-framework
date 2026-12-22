@@ -39,6 +39,7 @@ The binary holds your Rust code, but your application still reads a few director
 
 - `public/`, which holds the assets that `npm run build` writes to `public/build/`
 - `resources/views/`, which holds your [views](views.md) and the root view every page renders in
+- `lang/`, which holds your [translations](localization.md), if your application is translated
 - `storage/`, which your application writes to, such as for uploads and log files
 - `bootstrap/ssr/`, if you use server-side rendering
 
