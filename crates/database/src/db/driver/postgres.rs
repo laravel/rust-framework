@@ -608,6 +608,11 @@ impl ToSql for PgParam<'_> {
     }
 
     fn encode_format(&self, ty: &Type) -> Format {
+        // PostgreSQL looks up the format's input function even for NULL, and only text has one for every type...
+        if self.value.is_null() {
+            return Format::Text;
+        }
+
         match self.value {
             Value::Boolean(Some(_)) => {
                 if *ty == Type::BOOL {

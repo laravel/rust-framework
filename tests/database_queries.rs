@@ -1624,6 +1624,24 @@ async fn mysql_raw_columns_name_their_type() -> laravel::Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "database-postgres")]
+#[tokio::test]
+#[ignore = "requires LARAVEL_TEST_POSTGRES_URL pointing to a disposable database"]
+async fn postgres_binds_null_to_a_type_without_a_binary_format() -> laravel::Result<()> {
+    let connection = DatabaseManager::new(&Database::default(), "/tmp")
+        .connect(ConnectionConfig::new(std::env::var("LARAVEL_TEST_POSTGRES_URL")?))?;
+
+    for null in [Value::Text(None), Value::Json(None)] {
+        let is_null = db::query!(connection, "SELECT {null}::aclitem IS NULL")
+            .scalar::<bool>()
+            .await?;
+        assert_eq!(is_null, Some(true), "{null:?}");
+    }
+
+    connection.close().await;
+    Ok(())
+}
+
 #[tokio::test]
 async fn sqlite_raw_columns_are_text_or_a_blob() -> laravel::Result<()> {
     let row = connection()?
