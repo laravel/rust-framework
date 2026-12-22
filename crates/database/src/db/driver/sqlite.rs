@@ -1,11 +1,12 @@
 //! SQLite driver built on `rusqlite` with one dedicated worker thread per connection and
-//! `InterruptHandle` cancellation on future drop.
+//! `InterruptHandle` cancellation on future drop. Reads that have proven quick skip the thread.
 
+use std::collections::HashSet;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Mutex, Weak, mpsc};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures_util::stream::BoxStream;
 use jiff::Timestamp;
@@ -23,6 +24,12 @@ use super::error::{DatabaseError, ErrorKind, ServerError, classify_sqlite};
 use super::{DriverResult, DriverRow, LastInsertId};
 
 const STREAM_BATCH_SIZE: usize = 64;
+
+/// How long a read may hold up the caller's thread.
+const INLINE_BUDGET: Duration = Duration::from_micros(250);
+
+/// How many SQLite instructions an inline read runs between checks of its budget.
+const INLINE_CHECK_INTERVAL: i32 = 1000;
 
 type SqliteResultSet = (Vec<SqliteRow>, DriverResult);
 
@@ -80,6 +87,10 @@ enum Command {
 
 pub(crate) struct SqliteConn {
     tx: Option<mpsc::Sender<Command>>,
+    /// The worker thread owns the session, so the connection always closes there.
+    session: Weak<Mutex<Session>>,
+    /// Whether the worker may still have a command whose caller stopped waiting.
+    awaiting_worker: bool,
     interrupt: Arc<InterruptHandle>,
     closed: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
@@ -133,17 +144,18 @@ impl SqliteConn {
                     }
                 };
                 let interrupt = conn.get_interrupt_handle();
-                if init_tx.send(Ok(interrupt)).is_err() {
+                let session = Arc::new(Mutex::new(Session::new(conn, options.statement_cache_capacity)));
+                if init_tx.send(Ok((interrupt, Arc::downgrade(&session)))).is_err() {
                     worker_closed.store(true, Ordering::Release);
                     return;
                 }
-                worker_loop(conn, &cmd_rx);
+                worker_loop(session, &cmd_rx);
                 worker_closed.store(true, Ordering::Release);
             })
             .map_err(DatabaseError::Io)?;
 
-        let interrupt = match tokio::time::timeout_at(deadline, init_rx).await {
-            Ok(Ok(Ok(interrupt))) => interrupt,
+        let (interrupt, session) = match tokio::time::timeout_at(deadline, init_rx).await {
+            Ok(Ok(Ok(connected))) => connected,
             Ok(Ok(Err(error))) => {
                 let _ = worker.join();
                 return Err(error);
@@ -162,6 +174,8 @@ impl SqliteConn {
 
         Ok(Self {
             tx: Some(cmd_tx),
+            session,
+            awaiting_worker: false,
             interrupt: Arc::new(interrupt),
             closed,
             worker: Some(worker),
@@ -217,6 +231,9 @@ impl SqliteConn {
         persistent: bool,
     ) -> Result<Vec<SqliteRow>, DatabaseError> {
         let encoded = encode_params(params, time_precision)?;
+        if let Some(read) = self.read_inline(sql, |stmt| read_rows(stmt, &encoded)).await {
+            return Ok(read);
+        }
         let sql = sql.to_owned();
         self.request(|reply| Command::QueryAll {
             sql,
@@ -235,6 +252,9 @@ impl SqliteConn {
         persistent: bool,
     ) -> Result<Option<SqliteRow>, DatabaseError> {
         let encoded = encode_params(params, time_precision)?;
+        if let Some(read) = self.read_inline(sql, |stmt| read_first_row(stmt, &encoded)).await {
+            return Ok(read);
+        }
         let sql = sql.to_owned();
         self.request(|reply| Command::QueryOne {
             sql,
@@ -314,6 +334,7 @@ impl SqliteConn {
             tx: batch_tx,
         })
         .map_err(|_| DatabaseError::Protocol("SQLite worker thread terminated unexpectedly".into()))?;
+        self.awaiting_worker = true;
 
         let interrupt = Arc::clone(&self.interrupt);
         struct StreamState {
@@ -362,6 +383,22 @@ impl SqliteConn {
         Ok(Box::pin(stream))
     }
 
+    /// Runs a read on the caller's thread when it's known to be quick, or returns `None` when the
+    /// worker thread should run it.
+    async fn read_inline<T>(
+        &mut self,
+        sql: &str,
+        read: impl FnOnce(&mut rusqlite::Statement<'_>) -> Result<T, DatabaseError>,
+    ) -> Option<T> {
+        if self.awaiting_worker {
+            return None;
+        }
+        // An inline read never waits, so a loop of them would otherwise starve the runtime's other tasks.
+        tokio::task::coop::consume_budget().await;
+        let session = self.session.upgrade()?;
+        session.lock().ok()?.read_inline(sql, read)
+    }
+
     async fn request<T>(
         &mut self,
         make_cmd: impl FnOnce(oneshot::Sender<Result<T, DatabaseError>>) -> Command,
@@ -373,9 +410,11 @@ impl SqliteConn {
         tx.send(make_cmd(reply_tx))
             .map_err(|_| DatabaseError::Protocol("SQLite worker thread terminated unexpectedly".into()))?;
 
+        self.awaiting_worker = true;
         let mut guard = CancelGuard::new(&self.interrupt);
         let reply = reply_rx.await;
         guard.disarm();
+        self.awaiting_worker = false;
 
         match reply {
             Ok(result) => result,
@@ -452,8 +491,91 @@ fn open_sqlite(options: &SqliteOptions) -> Result<Connection, DatabaseError> {
     Ok(conn)
 }
 
-fn worker_loop(conn: Connection, rx: &mpsc::Receiver<Command>) {
+struct Session {
+    conn: Connection,
+    /// Reads that finished within [`INLINE_BUDGET`] when they last ran.
+    quick_reads: HashSet<String>,
+    max_quick_reads: usize,
+    write_ahead_log: Option<bool>,
+}
+
+impl Session {
+    fn new(conn: Connection, max_quick_reads: usize) -> Self {
+        Self {
+            conn,
+            quick_reads: HashSet::new(),
+            max_quick_reads,
+            write_ahead_log: None,
+        }
+    }
+
+    fn read<T>(
+        &mut self,
+        sql: &str,
+        persistent: bool,
+        read: impl FnOnce(&mut rusqlite::Statement<'_>) -> Result<T, DatabaseError>,
+    ) -> Result<T, DatabaseError> {
+        let started = Instant::now();
+        let mut readonly = false;
+        let result = with_stmt(&self.conn, sql, persistent, |stmt| {
+            readonly = stmt.readonly();
+            read(stmt)
+        })?;
+        if persistent && readonly && started.elapsed() <= INLINE_BUDGET && self.uses_write_ahead_log() {
+            self.remember_quick_read(sql);
+        }
+        Ok(result)
+    }
+
+    /// Runs a quick read within [`INLINE_BUDGET`]. A read that fails or runs out of time returns
+    /// `None`, and is safe to run again because it changes nothing.
+    fn read_inline<T>(
+        &mut self,
+        sql: &str,
+        read: impl FnOnce(&mut rusqlite::Statement<'_>) -> Result<T, DatabaseError>,
+    ) -> Option<T> {
+        if !self.quick_reads.contains(sql) {
+            return None;
+        }
+        let started = Instant::now();
+        let out_of_time = move || started.elapsed() > INLINE_BUDGET;
+        self.conn
+            .progress_handler(INLINE_CHECK_INTERVAL, Some(out_of_time))
+            .ok()?;
+        let result = with_stmt(&self.conn, sql, true, read);
+        let _ = self.conn.progress_handler(0, None::<fn() -> bool>);
+        if out_of_time() {
+            self.quick_reads.remove(sql);
+        }
+        result.ok()
+    }
+
+    fn remember_quick_read(&mut self, sql: &str) {
+        if self.quick_reads.contains(sql) {
+            return;
+        }
+        if self.quick_reads.len() >= self.max_quick_reads {
+            self.quick_reads.clear();
+        }
+        self.quick_reads.insert(sql.to_owned());
+    }
+
+    /// In the other journal modes, a read may wait for a writer until the busy timeout.
+    fn uses_write_ahead_log(&mut self) -> bool {
+        *self.write_ahead_log.get_or_insert_with(|| {
+            self.conn
+                .pragma_query_value(None, "journal_mode", |row| row.get::<_, String>(0))
+                .is_ok_and(|mode| mode == "wal")
+        })
+    }
+}
+
+fn worker_loop(session: Arc<Mutex<Session>>, rx: &mpsc::Receiver<Command>) {
     while let Ok(command) = rx.recv() {
+        let Ok(mut session) = session.lock() else {
+            break;
+        };
+        let conn = &session.conn;
         match command {
             Command::Ping { reply } => {
                 let _ = reply.send(conn.execute_batch("").map_err(map_rusqlite_error));
@@ -486,7 +608,7 @@ fn worker_loop(conn: Connection, rx: &mpsc::Receiver<Command>) {
                 persistent,
                 reply,
             } => {
-                let res = run_query_all(&conn, &sql, &params, persistent);
+                let res = session.read(&sql, persistent, |stmt| read_rows(stmt, &params));
                 let _ = reply.send(res);
             }
             Command::QueryOne {
@@ -495,7 +617,7 @@ fn worker_loop(conn: Connection, rx: &mpsc::Receiver<Command>) {
                 persistent,
                 reply,
             } => {
-                let res = run_query_one(&conn, &sql, &params, persistent);
+                let res = session.read(&sql, persistent, |stmt| read_first_row(stmt, &params));
                 let _ = reply.send(res);
             }
             Command::Execute {
@@ -504,7 +626,7 @@ fn worker_loop(conn: Connection, rx: &mpsc::Receiver<Command>) {
                 persistent,
                 reply,
             } => {
-                let res = run_execute(&conn, &sql, &params, persistent);
+                let res = run_execute(conn, &sql, &params, persistent);
                 let _ = reply.send(res);
             }
             Command::Returning {
@@ -513,22 +635,22 @@ fn worker_loop(conn: Connection, rx: &mpsc::Receiver<Command>) {
                 limit,
                 reply,
             } => {
-                let res = run_returning(&conn, &sql, &params, limit);
+                let res = run_returning(conn, &sql, &params, limit);
                 let _ = reply.send(res);
             }
             Command::QueryResultSets { sql, params, reply } => {
-                let res = run_result_sets(&conn, &sql, &params);
+                let res = run_result_sets(conn, &sql, &params);
                 let _ = reply.send(res);
             }
             Command::Stream { sql, params, tx } => {
-                run_stream(&conn, &sql, &params, &tx);
+                run_stream(conn, &sql, &params, &tx);
             }
             Command::Close => break,
         }
     }
-    // `conn` drops here synchronously on the worker thread, running `sqlite3_close_v2` and
+    // The connection drops here synchronously on the worker thread, running `sqlite3_close_v2` and
     // checkpointing / removing `-wal` and `-shm` files before the thread exits.
-    drop(conn);
+    drop(session);
 }
 
 fn row_columns(row: &rusqlite::Row<'_>) -> Arc<[String]> {
@@ -550,10 +672,7 @@ fn with_stmt<T>(
     }
 }
 
-fn read_rows_from_stmt(
-    stmt: &mut rusqlite::Statement<'_>,
-    params: &[SqliteParam],
-) -> Result<Vec<SqliteRow>, DatabaseError> {
+fn read_rows(stmt: &mut rusqlite::Statement<'_>, params: &[SqliteParam]) -> Result<Vec<SqliteRow>, DatabaseError> {
     // Read column names after stepping so `ALTER TABLE ADD COLUMN` + `SELECT *` sees the new schema.
     let mut rows_iter = stmt
         .query(rusqlite::params_from_iter(params.iter()))
@@ -567,30 +686,17 @@ fn read_rows_from_stmt(
     Ok(out)
 }
 
-fn run_query_all(
-    conn: &Connection,
-    sql: &str,
+fn read_first_row(
+    stmt: &mut rusqlite::Statement<'_>,
     params: &[SqliteParam],
-    persistent: bool,
-) -> Result<Vec<SqliteRow>, DatabaseError> {
-    with_stmt(conn, sql, persistent, |stmt| read_rows_from_stmt(stmt, params))
-}
-
-fn run_query_one(
-    conn: &Connection,
-    sql: &str,
-    params: &[SqliteParam],
-    persistent: bool,
 ) -> Result<Option<SqliteRow>, DatabaseError> {
-    with_stmt(conn, sql, persistent, |stmt| {
-        let mut rows_iter = stmt
-            .query(rusqlite::params_from_iter(params.iter()))
-            .map_err(map_rusqlite_error)?;
-        match rows_iter.next().map_err(map_rusqlite_error)? {
-            Some(row) => Ok(Some(extract_row(row, row_columns(row))?)),
-            None => Ok(None),
-        }
-    })
+    let mut rows_iter = stmt
+        .query(rusqlite::params_from_iter(params.iter()))
+        .map_err(map_rusqlite_error)?;
+    match rows_iter.next().map_err(map_rusqlite_error)? {
+        Some(row) => Ok(Some(extract_row(row, row_columns(row))?)),
+        None => Ok(None),
+    }
 }
 
 fn run_execute(
@@ -635,7 +741,7 @@ fn run_result_sets(
         })?;
         offset += count;
         let before = conn.total_changes();
-        let rows = read_rows_from_stmt(&mut stmt, slice)?;
+        let rows = read_rows(&mut stmt, slice)?;
         let rows_affected = conn.total_changes().saturating_sub(before);
         let result = DriverResult {
             rows_affected,

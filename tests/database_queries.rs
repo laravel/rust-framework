@@ -2,7 +2,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use futures_util::TryStreamExt;
+use futures_util::{FutureExt, TryStreamExt};
 use laravel::Application;
 use laravel::config::Env;
 use laravel::config::database::{ConnectionConfig, Database};
@@ -507,6 +507,43 @@ async fn before_transaction_guards_observe_physical_depth_and_can_prevent_begin(
     connection.before_starting_transaction(|_, _| Err(laravel::abort_with(403, "begin forbidden")));
     assert!(connection.begin().await.is_err());
     assert_eq!(connection.query("SELECT 5").scalar::<i64>().await?, Some(5));
+    Ok(())
+}
+
+#[tokio::test]
+async fn quick_sqlite_reads_finish_without_waiting_for_another_thread_and_still_time_out() -> laravel::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let mut config = ConnectionConfig::new(format!(
+        "sqlite://{}?mode=rwc",
+        directory.path().join("reads.sqlite").display()
+    ));
+    config.max_connections = 1;
+    let connection = DatabaseManager::new(&Database::default(), "/tmp").connect(config)?;
+    let count_to = async |last: i64| {
+        connection
+            .query("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?) SELECT COUNT(*) FROM n")
+            .bind(last)
+            .scalar::<i64>()
+            .await
+    };
+
+    // A busy machine may slow down any single read, so give one several chances to be quick.
+    let mut finished = None;
+    for _ in 0..100 {
+        assert_eq!(count_to(5).await?, Some(5));
+        finished = count_to(7).now_or_never();
+        if finished.is_some() {
+            break;
+        }
+    }
+    assert_eq!(finished.expect("a quick read finishes on its first poll")?, Some(7));
+
+    let slow = tokio::time::timeout(Duration::from_millis(50), count_to(200_000_000)).await;
+    assert!(
+        slow.is_err(),
+        "the same read leaves the runtime free when it turns slow"
+    );
+    assert_eq!(count_to(5).await?, Some(5));
     Ok(())
 }
 
