@@ -488,14 +488,14 @@ pub fn dispatch_erased_event(
 fn dispatch_with<E: Send + Sync + 'static>(
     event: E,
     options: crate::broadcast::Options,
-) -> impl Future<Output = Result<()>> + Send {
-    dispatch_erased(
+) -> BoxFuture<'static, Result<()>> {
+    Box::pin(dispatch_erased(
         Kind::of::<E>(),
         Arc::new(event),
         options,
         Failure::Propagate,
         Location::caller(),
-    )
+    ))
 }
 
 // Resolves on first poll so `event::dispatch(...)` created outside a scope works when awaited in one...
