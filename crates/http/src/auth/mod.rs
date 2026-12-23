@@ -901,7 +901,7 @@ pub async fn user_id(request: &Request) -> Result<Option<(serde_json::Value, &'s
 pub async fn __authenticated(request: &Request) -> Result<bool> {
     match crate::http::identity::user_key(request).await? {
         Some(_) => Ok(true),
-        None => Err(middleware::unauthenticated()),
+        None => Err(middleware::reject_guest(request.parts())),
     }
 }
 

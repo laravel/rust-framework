@@ -268,8 +268,14 @@ async fn mobile_apps_exchange_credentials_for_a_token_and_revoke_it_to_log_out()
     );
 
     user(&app, &token).await.assert_ok().assert_see(&taylor.email);
-    app.get("/api/user").await.assert_unauthorized();
-    user(&app, "acme_wrong").await.assert_unauthorized();
+    app.get("/api/user")
+        .await
+        .assert_unauthorized()
+        .assert_header("www-authenticate", "Bearer");
+    user(&app, "acme_wrong")
+        .await
+        .assert_unauthorized()
+        .assert_header("www-authenticate", r#"Bearer error="invalid_token""#);
     let another = token_for(&app, &taylor, &["*"]).await?;
     user(&app, &format!("{}{}", &another[..16], &token[16..]))
         .await
@@ -283,6 +289,44 @@ async fn mobile_apps_exchange_credentials_for_a_token_and_revoke_it_to_log_out()
     user(&app, &token).await.assert_unauthorized();
 
     Ok(())
+}
+
+#[tokio::test]
+async fn only_the_token_guard_challenges_guests_on_api_routes() {
+    struct ApiKeys;
+
+    impl laravel::auth::RequestGuard for ApiKeys {
+        type User = User;
+
+        async fn user(&self, _: &mut Request) -> laravel::Result<Option<User>> {
+            Ok(None)
+        }
+    }
+
+    let app = configure()
+        .with_services(|services| {
+            services.instance(ApiKeys);
+        })
+        .with_routing(|routing, _| {
+            routing.api(|route| {
+                route.get("/me", me);
+                route
+                    .get("/keys", me)
+                    .middleware(Authenticate::via::<ApiKeys>().optional());
+            });
+        })
+        .create();
+
+    app.get("/api/me")
+        .header("authorization", "bEaReR invalid")
+        .await
+        .assert_unauthorized()
+        .assert_header("www-authenticate", r#"Bearer error="invalid_token""#);
+    app.get("/api/keys")
+        .token("invalid")
+        .await
+        .assert_unauthorized()
+        .assert_header_missing("www-authenticate");
 }
 
 #[tokio::test]
@@ -327,6 +371,7 @@ async fn abilities_limit_what_a_token_may_do() -> laravel::Result<()> {
         .token(&reader)
         .await
         .assert_forbidden()
+        .assert_header_missing("www-authenticate")
         .assert_see("Invalid ability provided.");
     app.get("/api/orders").token(&admin).await.assert_forbidden();
     app.post("/api/orders").token(&admin).await.assert_ok();
@@ -346,7 +391,11 @@ async fn a_token_authenticates_once_on_api_routes_only() -> laravel::Result<()> 
 
     app.scope(async || {
         let fake = laravel::event::fake();
-        app.get("/dashboard").token(&token).await.assert_unauthorized();
+        app.get("/dashboard")
+            .token(&token)
+            .await
+            .assert_unauthorized()
+            .assert_header_missing("www-authenticate");
         user(&app, &token).await.assert_ok().assert_header_missing("set-cookie");
         fake.assert_dispatched_times::<laravel::auth::events::UserAuthenticated<User>>(1);
     })
@@ -457,7 +506,10 @@ async fn expired_tokens_stop_working_and_the_prune_command_deletes_them_a_day_la
     app.travel_to("2026-11-15T10:00:00.749999Z".parse::<Timestamp>()?);
     user(&app, &hourly).await.assert_ok();
     app.travel_to("2026-11-15T10:00:00.750Z".parse::<Timestamp>()?);
-    user(&app, &hourly).await.assert_unauthorized();
+    user(&app, &hourly)
+        .await
+        .assert_unauthorized()
+        .assert_header("www-authenticate", r#"Bearer error="invalid_token""#);
     user(&app, &forever).await.assert_ok();
 
     app.travel_to("2026-11-16T09:59:00Z".parse::<Timestamp>().unwrap());
@@ -695,12 +747,14 @@ async fn the_stateful_api_authenticates_the_frontend_by_its_session_cookie() -> 
         .with_cookies_from(&session)
         .token(&token)
         .await
-        .assert_unauthorized();
+        .assert_unauthorized()
+        .assert_header("www-authenticate", r#"Bearer error="invalid_token""#);
     app.get("/api/user")
         .with_cookies_from(&session)
         .header("Authorization", "Basic invalid")
         .await
-        .assert_unauthorized();
+        .assert_unauthorized()
+        .assert_header("www-authenticate", "Bearer");
 
     Ok(())
 }
@@ -730,6 +784,7 @@ async fn stateful_api_works_without_tokens_and_keeps_the_previous_web_page() -> 
     app.get("/api/user")
         .await
         .assert_unauthorized()
+        .assert_header_missing("www-authenticate")
         .assert_header_missing("set-cookie");
     let dashboard = app.get("/dashboard").await;
     let ping = app.get("/api/ping").with_cookies_from(&dashboard).await;

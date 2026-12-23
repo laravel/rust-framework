@@ -427,7 +427,7 @@ impl<U: Authenticatable, S: Send + Sync> FromRequestParts<S> for Authenticated<U
             return Ok(Self(user));
         }
 
-        Err(super::unauthenticated())
+        Err(super::middleware::reject_guest(parts))
     }
 }
 

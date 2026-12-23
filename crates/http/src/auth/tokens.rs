@@ -87,7 +87,7 @@ impl Middleware for CheckAbilities {
                 .guard()?
                 .abilities(&request)
                 .await?
-                .ok_or_else(super::unauthenticated)?
+                .ok_or_else(|| super::middleware::reject_guest(request.parts()))?
         };
         let allowed = match &self.0 {
             Requirement::All(required) => required.iter().all(|ability| abilities.allows(ability)),
