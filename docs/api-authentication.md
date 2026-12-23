@@ -311,9 +311,7 @@ fn schedule(schedule: &mut Schedule) {
 <a name="mobile-apps"></a>
 ## Authenticating mobile apps
 
-Instead of asking users to copy a token to their phone, you may let them sign in with their email address and password.
-
-Register a login route in `src/routes/api.rs`, outside the routes protected by `Authenticate`. Laravel [limits password attempts](authentication.md#throttling-login-attempts) for you:
+Instead of asking users to copy a token to their phone, you may let them sign in with their email address and password. Register a login route in `src/routes/api.rs`, outside the routes protected by `Authenticate`; Laravel [limits password attempts](authentication.md#throttling-login-attempts) for you:
 
 ```rust
 route.post("/tokens", tokens::store);
@@ -350,7 +348,9 @@ pub async fn store(
     };
 
     if user.two_factor().is_some() {
-        invalid!(email => "Sign in on the web and create a token in your account settings.");
+        invalid!(
+            email => "Sign in on the web and create a token in your account settings.",
+        );
     }
 
     let token = PersonalAccessToken::create(&user, &form.device_name).await?;

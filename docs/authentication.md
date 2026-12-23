@@ -199,7 +199,7 @@ Laravel counts each attempt before checking the password and clears the count wh
 
 The limit ignores case, accents, and surrounding whitespace in the email address or username. If you run several servers, use a [shared cache](rate-limiting.md#cache-configuration) so they all enforce the same limit.
 
-If the user has enabled [two-factor authentication](two-factor-authentication.md), Laravel redirects them to your challenge page before signing them in. You can keep the same login handler. The code has its own limit, so starting a new login doesn't give the user more guesses.
+If the user has enabled [two-factor authentication](two-factor-authentication.md), Laravel redirects them to your challenge page before signing them in using the same login handler. Two-factor codes have their own rate limit, so starting a new login doesn't give an attacker additional guesses.
 
 <a name="remembering-users"></a>
 ### Remembering users
@@ -488,10 +488,14 @@ use laravel::http::middleware::Throttle;
 
 route.middleware(Authenticate).group(|route| {
     route.get("/confirm-password", password::show);
-    route.post("/confirm-password", password::confirm).middleware(Throttle::per_minute(5));
+    route
+        .post("/confirm-password", password::confirm)
+        .middleware(Throttle::per_minute(5));
 });
 
-route.get("/settings/security", security::show).middleware(RequirePassword::default());
+route
+    .get("/settings/security", security::show)
+    .middleware(RequirePassword::default());
 ```
 
 `RequirePassword` sends guests to the login page. If a signed-in user hasn't confirmed their password in the last three hours, Laravel redirects them to the handler marked `#[laravel::auth::page(confirm_password)]`. Requests expecting JSON receive a `423` response instead.
@@ -519,16 +523,19 @@ pub struct ConfirmPassword {
     password: Password,
 }
 
-pub async fn confirm(auth: Auth<User>, form: Valid<ConfirmPassword>) -> laravel::Result<Redirect> {
+pub async fn confirm(
+    auth: Auth<User>,
+    form: Valid<ConfirmPassword>,
+) -> laravel::Result<Redirect> {
     auth.confirm_password(&form.password).await?;
 
     Ok(Redirect::intended(dashboard::show, ()))
 }
 ```
 
-If the password is incorrect, Laravel returns a validation error on `password`. On success, Laravel remembers the confirmation in the session. To ask more often, use `RequirePassword::within(15.minutes())` with `laravel::time::ToSpan` in scope.
+If the password is incorrect, Laravel returns a validation error on `password`; otherwise, it remembers the confirmation in the session. To require confirmation more often than the default three hours, pass a duration such as `RequirePassword::within(15.minutes())`.
 
-If the confirmation expires while a user fills out a form, `Redirect::intended` sends them back to the form when the browser supplies a `Referer` from your site. Otherwise, it uses the fallback route you provide. Ask the user to submit the form again. Laravel doesn't repeat the action for them.
+If the confirmation expires while a user is filling out a form, `Redirect::intended` sends them back to the form when the browser includes a `Referer` from your site, or falls back to the route you provide. Laravel doesn't replay the original form submission, so the user will need to submit the form again.
 
 In a test, call `app.get("/settings/security").acting_as(&user).password_confirmed().await` to visit the page without submitting the form.
 

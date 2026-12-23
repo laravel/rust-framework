@@ -13,9 +13,9 @@
 <a name="introduction"></a>
 ## Introduction
 
-If someone learns a user's password, you can still keep them out of the account by asking for a code from the user's phone. With two-factor authentication, users enter a six-digit code from an authenticator app after entering their password. If they lose their phone, they can use a recovery code instead.
+Two-factor authentication adds a second layer of security to your users' accounts. Even if someone learns a user's password, they can't sign in without entering a six-digit code from an authenticator app on the user's phone. If a user loses access to their authenticator app, they may sign in using one of their recovery codes instead.
 
-Laravel generates the QR code users scan to set up their authenticator app and checks both kinds of codes. Your application provides a settings page and a challenge page where users enter a code to finish logging in.
+Laravel generates the QR code users scan to pair their authenticator app and verifies both time-based and recovery codes. Your application provides a settings page where users manage their authenticator and a challenge page where they enter a code to finish logging in.
 
 <a name="setting-up"></a>
 ## Setting up
@@ -30,7 +30,7 @@ tx.schema()
     .await
 ```
 
-Next, add the corresponding field to your `User` model in `src/models/user.rs`. The `Authenticatable` derive recognizes `two_factor` by name. The [encrypted column](encryption.md) holds the user's secret and unused recovery codes. It stays empty until the user confirms setup:
+Next, add the corresponding field to your `User` model in `src/models/user.rs`. The `Authenticatable` derive recognizes the `two_factor` field by name. This [encrypted column](encryption.md) stores the user's authenticator secret and unused recovery codes, and remains `None` until the user confirms setup:
 
 ```rust
 use laravel::auth::{Authenticatable, RememberToken, TwoFactorCredentials};
@@ -72,7 +72,7 @@ route.middleware(RedirectIfAuthenticated).group(|route| {
 });
 ```
 
-Mark the handler that displays the form with `#[laravel::auth::page(two_factor_challenge)]` so Laravel knows where to redirect the user. In `src/http/handlers/two_factor.rs`, take `TwoFactor<User>` as a handler argument and pass the submitted code to `challenge`:
+Mark the handler that displays the challenge form with `#[laravel::auth::page(two_factor_challenge)]` so Laravel redirects users there after they submit their password. In `src/http/handlers/two_factor.rs`, accept `TwoFactor<User>` as a handler argument and pass the submitted code to `challenge`:
 
 ```rust
 use laravel::auth::TwoFactor;
@@ -84,7 +84,9 @@ use crate::http::handlers::{auth, dashboard};
 use crate::models::User;
 
 #[laravel::auth::page(two_factor_challenge)]
-pub async fn show_challenge(two_factor: TwoFactor<User>) -> laravel::Result<Response> {
+pub async fn show_challenge(
+    two_factor: TwoFactor<User>,
+) -> laravel::Result<Response> {
     if two_factor.challenged_user().await?.is_none() {
         return Ok(redirect!(auth::show_login).into_response());
     }
@@ -99,18 +101,21 @@ pub struct Challenge {
     code: Password,
 }
 
-pub async fn challenge(two_factor: TwoFactor<User>, form: Valid<Challenge>) -> laravel::Result<Redirect> {
+pub async fn challenge(
+    two_factor: TwoFactor<User>,
+    form: Valid<Challenge>,
+) -> laravel::Result<Redirect> {
     two_factor.challenge(&form.code).await?;
 
     Ok(Redirect::intended(dashboard::show, ()))
 }
 ```
 
-Use a text field so users can enter a leading zero or paste a recovery code. Declaring `code` as a [`Password`](hashing.md#password-fields) keeps it out of logs and old input. Each code works once. On success, Laravel signs the user in and honors the "remember me" option from the login form.
+Use a text input on the challenge form so users can enter codes with a leading zero or paste a recovery code, and declare `code` as a [`Password`](hashing.md#password-fields) to keep it out of logs and old input. Each code may only be used once. When the code is valid, Laravel signs the user in and honors the "remember me" option from the login form.
 
-Display validation errors on the `code` field. Laravel allows five attempts per minute per account, even if the user starts a new login. After ten minutes, the challenge expires and `challenged_user` returns `None`. Display the session's `status` message on the login page so users know why they need to log in again.
+Display validation errors on the `code` field. Laravel limits each account to five code attempts per minute, even if the user starts a new login. After ten minutes, the pending challenge expires and `challenged_user` returns `None`, so make sure your login page displays the session's `status` message to explain why they need to sign in again.
 
-A login request that expects JSON receives `{"two_factor": true}` instead of a redirect. Submit the code using the same session. An incorrect code returns a `422` response. Too many attempts return a `429`. Your handler chooses the response on success. For a JSON client, return JSON instead of the redirect in the example above.
+When a login request expects JSON, Laravel responds with `{"two_factor": true}` instead of redirecting. The client should then submit the code to your challenge route using the same session. An invalid code returns a `422` response and too many attempts return a `429`, while your challenge handler chooses the success response (for example, returning JSON instead of the redirect shown above).
 
 <a name="managing-two-factor-authentication"></a>
 ## Managing two-factor authentication
@@ -148,20 +153,31 @@ pub async fn enable(two_factor: TwoFactor<User>) -> laravel::Result<Redirect> {
     Ok(Redirect::back())
 }
 
-pub async fn show(user: Authenticated<User>, two_factor: TwoFactor<User>) -> laravel::Result<Page> {
+pub async fn show(
+    user: Authenticated<User>,
+    two_factor: TwoFactor<User>,
+) -> laravel::Result<Page> {
     let setup = match two_factor.pending()? {
-        Some(setup) => Some(json!({ "qrCode": setup.qr_code_svg()?, "key": setup.secret() })),
+        Some(setup) => Some(json!({
+            "qrCode": setup.qr_code_svg()?,
+            "key": setup.secret(),
+        })),
         None => None,
     };
 
+    let recovery_codes = user
+        .two_factor
+        .as_ref()
+        .map(|credentials| credentials.recovery_codes());
+
     Ok(inertia::render("settings/Security", props! {
         setup => setup,
-        recoveryCodes => user.two_factor.as_ref().map(|credentials| credentials.recovery_codes()),
+        recoveryCodes => recovery_codes,
     }))
 }
 ```
 
-When `setup` is present, display the SVG and ask the user to scan it with their authenticator app. If they can't scan it, they can enter the setup key manually. A `null` value for `recoveryCodes` means the user hasn't enabled two-factor authentication. An empty list means they've used their last code.
+When `setup` is present, display the SVG and ask the user to scan it with their authenticator app, or enter the setup key manually if they can't scan it. A `null` value for `recoveryCodes` means the user hasn't enabled two-factor authentication yet, while an empty list means they've used all of their recovery codes.
 
 With Inertia, enable [history encryption](inertia.md#history-encryption) and clear the history on logout to keep these values out of reach of the browser's back button.
 
@@ -182,14 +198,17 @@ pub struct ConfirmTwoFactor {
     code: Password,
 }
 
-pub async fn confirm(two_factor: TwoFactor<User>, form: Valid<ConfirmTwoFactor>) -> laravel::Result<Redirect> {
+pub async fn confirm(
+    two_factor: TwoFactor<User>,
+    form: Valid<ConfirmTwoFactor>,
+) -> laravel::Result<Redirect> {
     two_factor.confirm(&form.code).await?;
 
     Ok(Redirect::back())
 }
 ```
 
-Once the code matches, Laravel enables two-factor authentication and generates eight recovery codes. Display the codes on the settings page and ask the user to save them somewhere they can access without their phone. If they sign out to try their new authenticator, they'll need to wait for the next code. The code they used to confirm setup won't work again.
+Once the code matches, Laravel enables two-factor authentication and generates eight recovery codes. Display the codes on the settings page and ask the user to save them somewhere they can access without their phone. If they sign out immediately to test their authenticator, they'll need to wait for the app to generate a new code, since the code used to confirm setup cannot be reused.
 
 <a name="replacing-recovery-codes"></a>
 ### Replacing recovery codes
@@ -210,7 +229,7 @@ pub async fn regenerate(two_factor: TwoFactor<User>) -> laravel::Result<Redirect
 <a name="disabling-two-factor-authentication"></a>
 ### Disabling two-factor authentication
 
-Call `disable` to cancel setup or remove the authenticator and all remaining recovery codes. Both enabling and disabling two-factor authentication sign the user out of their other browser sessions:
+To cancel a pending setup or turn off two-factor authentication completely, call `disable`. This removes the user's authenticator secret and all remaining recovery codes, and, like enabling two-factor authentication, signs the user out of their other browser sessions:
 
 ```rust
 use laravel::auth::TwoFactor;
@@ -238,7 +257,11 @@ use laravel::testing::prelude::*;
 #[laravel::test]
 async fn a_login_requires_both_factors(app: Application) -> laravel::Result<()> {
     let credentials = TwoFactorCredentials::generate()?;
-    let user = create!(User::factory() { password: "password", two_factor: &credentials }).await?;
+    let user = create!(User::factory() {
+        password: "password",
+        two_factor: &credentials,
+    })
+    .await?;
     let events = event::fake().only::<LoggedIn<User>>();
 
     let response = app.post("/login")
