@@ -205,17 +205,43 @@ fn app() -> Application {
         .create()
 }
 
-static TAYLOR_PASSWORD: LazyLock<String> = LazyLock::new(|| laravel::str::password(24));
+static TAYLOR: LazyLock<Account> = LazyLock::new(Account::new);
 
-async fn create_user(name: &str, password: &str, two_factor: Option<&TwoFactorCredentials>) -> laravel::Result<User> {
-    let email = format!("{}@laravel.com", name.to_lowercase());
-    create!(User {
-        name,
-        email,
-        password,
-        two_factor: two_factor.cloned()
-    })
-    .await
+struct Account {
+    name: String,
+    email: String,
+    password: String,
+}
+
+impl Account {
+    fn new() -> Self {
+        let name = laravel::str::random(12);
+        Self {
+            email: format!("{name}@example.com"),
+            name,
+            password: laravel::str::password(24),
+        }
+    }
+
+    async fn create(&self, two_factor: Option<&TwoFactorCredentials>) -> laravel::Result<User> {
+        create!(User {
+            name: &self.name,
+            email: &self.email,
+            password: &self.password,
+            two_factor: two_factor.cloned()
+        })
+        .await
+    }
+
+    fn credentials(&self) -> Value {
+        json!({ "email": self.email, "password": self.password })
+    }
+
+    fn with_code(&self, code: &str) -> Value {
+        let mut credentials = self.credentials();
+        credentials["code"] = json!(code);
+        credentials
+    }
 }
 
 async fn with_taylor(two_factor: Option<&TwoFactorCredentials>) -> laravel::Result<Application> {
@@ -234,7 +260,7 @@ async fn with_taylor(two_factor: Option<&TwoFactorCredentials>) -> laravel::Resu
             })
             .await?;
 
-        create_user("Taylor", &TAYLOR_PASSWORD, two_factor).await
+        TAYLOR.create(two_factor).await
     })
     .await?;
 
@@ -279,9 +305,9 @@ fn authenticator_app(secret: &str) -> String {
 }
 
 async fn log_in(app: &Application, remember: bool) -> TestResponse {
-    app.post("/login")
-        .form(json!({ "email": "taylor@laravel.com", "password": TAYLOR_PASSWORD.as_str(), "remember": remember }))
-        .await
+    let mut form = TAYLOR.credentials();
+    form["remember"] = json!(remember);
+    app.post("/login").form(form).await
 }
 
 async fn enter(app: &Application, session: &TestResponse, code: &str) -> TestResponse {
@@ -324,7 +350,7 @@ async fn users_with_two_factor_enter_a_code_after_their_password() -> laravel::R
             .with_cookies_from(&challenged)
             .await
             .assert_ok()
-            .assert_see("Enter a code, Taylor");
+            .assert_see(&format!("Enter a code, {}", TAYLOR.name));
         app.get("/two-factor-challenge").await.assert_redirect_to("/login");
 
         let logged_in = enter(&app, &challenged, &code(&app, &two_factor).await).await;
@@ -333,7 +359,7 @@ async fn users_with_two_factor_enter_a_code_after_their_password() -> laravel::R
             .with_cookies_from(&logged_in)
             .await
             .assert_ok()
-            .assert_see("Hello, Taylor");
+            .assert_see(&format!("Hello, {}", TAYLOR.name));
         events.assert_dispatched_where::<events::LoggedIn<User>>(|event| event.user.id == 1 && !event.remember);
         events.assert_dispatched_times::<events::LoggedIn<User>>(1);
 
@@ -361,7 +387,7 @@ async fn login_signs_in_an_enrolled_user_and_clears_any_pending_challenge() -> l
         .with_cookies_from(&logged_in)
         .await
         .assert_ok()
-        .assert_see("Hello, Taylor");
+        .assert_see(&format!("Hello, {}", TAYLOR.name));
     app.get("/two-factor-challenge")
         .with_cookies_from(&logged_in)
         .await
@@ -392,10 +418,7 @@ async fn json_clients_are_told_to_send_a_code() -> laravel::Result<()> {
     let two_factor = credentials(&app).await;
     let app = with_taylor(Some(&two_factor)).await?;
 
-    let challenged = app
-        .post("/login")
-        .json(json!({ "email": "taylor@laravel.com", "password": TAYLOR_PASSWORD.as_str() }))
-        .await;
+    let challenged = app.post("/login").json(TAYLOR.credentials()).await;
     challenged.assert_ok().assert_json(json!({ "two_factor": true }));
 
     // The response's session holds the challenge, so the client sends the code next...
@@ -408,7 +431,7 @@ async fn json_clients_are_told_to_send_a_code() -> laravel::Result<()> {
         .with_cookies_from(&logged_in)
         .await
         .assert_ok()
-        .assert_see("Hello, Taylor");
+        .assert_see(&format!("Hello, {}", TAYLOR.name));
 
     Ok(())
 }
@@ -418,10 +441,7 @@ async fn validate_returns_the_enrolled_user_without_starting_a_challenge() -> la
     let credentials = TwoFactorCredentials::generate()?;
     let app = with_taylor(Some(&credentials)).await?;
 
-    let response = app
-        .post("/validate")
-        .json(json!({ "email": "taylor@laravel.com", "password": TAYLOR_PASSWORD.as_str() }))
-        .await;
+    let response = app.post("/validate").json(TAYLOR.credentials()).await;
     response.assert_ok().assert_exact_json(json!(1)).assert_guest();
     app.get("/two-factor-challenge")
         .with_cookies_from(&response)
@@ -631,7 +651,10 @@ async fn users_turn_on_two_factor_with_a_code_from_the_secret_they_scanned() -> 
     assert_eq!(secret.len(), 32);
     assert_eq!(
         settings.json()["otpauth_url"],
-        format!("otpauth://totp/Acme:taylor%40laravel.com?secret={secret}&issuer=Acme")
+        format!(
+            "otpauth://totp/Acme:{}%40example.com?secret={secret}&issuer=Acme",
+            TAYLOR.name
+        )
     );
     assert_eq!(settings.json()["enabled"], false);
 
@@ -713,15 +736,15 @@ async fn users_turn_on_two_factor_with_a_code_from_the_secret_they_scanned() -> 
 #[tokio::test]
 async fn logging_in_as_someone_else_forgets_a_pending_setup() -> laravel::Result<()> {
     let app = with_taylor(None).await?;
-    let password = laravel::str::password(24);
-    let user = app.scope(async || create_user("Jess", &password, None).await).await?;
+    let other = Account::new();
+    app.scope(async || other.create(None).await).await?;
 
     let taylor = log_in(&app, false).await;
     let enabled = app.post("/settings/two-factor").with_cookies_from(&taylor).await;
     let jess = app
         .post("/login")
         .with_cookies_from(&enabled)
-        .form(json!({ "email": user.email, "password": password }))
+        .form(other.credentials())
         .await;
     jess.assert_redirect_to("/dashboard");
 
@@ -794,24 +817,14 @@ async fn stateless_api_routes_can_verify_two_factor_codes() -> laravel::Result<(
     let two_factor = credentials(&app).await;
     let app = with_taylor(Some(&two_factor)).await?;
 
-    let first = app
-        .post("/api/tokens")
-        .json(json!({ "email": "taylor@laravel.com", "password": *TAYLOR_PASSWORD }))
-        .await;
+    let first = app.post("/api/tokens").json(TAYLOR.credentials()).await;
     first.assert_ok();
     assert_eq!(first.json(), json!({ "two_factor": true }));
 
     let wrong = app
         .scope(async || {
             let events = event::fake().only::<events::TwoFactorFailed<User>>();
-            let response = app
-                .post("/api/tokens")
-                .json(json!({
-                    "email": "taylor@laravel.com",
-                    "password": *TAYLOR_PASSWORD,
-                    "code": "000000",
-                }))
-                .await;
+            let response = app.post("/api/tokens").json(TAYLOR.with_code("00000")).await;
             events.assert_dispatched_times::<events::TwoFactorFailed<User>>(1);
             response
         })
@@ -819,24 +832,13 @@ async fn stateless_api_routes_can_verify_two_factor_codes() -> laravel::Result<(
     wrong.assert_status(422).assert_invalid(&["code"]);
 
     let totp = code(&app, &two_factor).await;
-    let issued = app
-        .post("/api/tokens")
-        .json(json!({
-            "email": "taylor@laravel.com",
-            "password": *TAYLOR_PASSWORD,
-            "code": totp,
-        }))
-        .await;
+    let issued = app.post("/api/tokens").json(TAYLOR.with_code(&totp)).await;
     issued.assert_ok();
     assert_eq!(issued.json(), json!({ "user_id": 1 }));
 
     // The same authenticator code can't be replayed...
     app.post("/api/tokens")
-        .json(json!({
-            "email": "taylor@laravel.com",
-            "password": *TAYLOR_PASSWORD,
-            "code": totp,
-        }))
+        .json(TAYLOR.with_code(&totp))
         .await
         .assert_status(422)
         .assert_invalid(&["code"]);
@@ -846,14 +848,7 @@ async fn stateless_api_routes_can_verify_two_factor_codes() -> laravel::Result<(
     let recovered = app
         .scope(async || {
             let events = event::fake().only::<events::RecoveryCodeUsed<User>>();
-            let response = app
-                .post("/api/tokens")
-                .json(json!({
-                    "email": "taylor@laravel.com",
-                    "password": *TAYLOR_PASSWORD,
-                    "code": recovery,
-                }))
-                .await;
+            let response = app.post("/api/tokens").json(TAYLOR.with_code(&recovery)).await;
             events.assert_dispatched_times::<events::RecoveryCodeUsed<User>>(1);
             response
         })
@@ -865,22 +860,14 @@ async fn stateless_api_routes_can_verify_two_factor_codes() -> laravel::Result<(
     // Replaying the used recovery code fails, and repeated bad guesses hit the 429 limit...
     for _ in 0..5 {
         app.post("/api/tokens")
-            .json(json!({
-                "email": "taylor@laravel.com",
-                "password": *TAYLOR_PASSWORD,
-                "code": recovery,
-            }))
+            .json(TAYLOR.with_code(&recovery))
             .await
             .assert_status(422)
             .assert_invalid(&["code"]);
     }
 
     app.post("/api/tokens")
-        .json(json!({
-            "email": "taylor@laravel.com",
-            "password": *TAYLOR_PASSWORD,
-            "code": recovery,
-        }))
+        .json(TAYLOR.with_code(&recovery))
         .await
         .assert_status(429)
         .assert_invalid(&["code"]);
