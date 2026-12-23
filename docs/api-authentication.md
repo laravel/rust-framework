@@ -13,6 +13,7 @@
 - [Authenticating mobile apps](#mobile-apps)
     - [Logging out](#logging-out)
 - [Authenticating single-page apps](#single-page-apps)
+    - [Logging in and CSRF protection](#spa-logging-in)
     - [Sharing a session across subdomains](#sharing-the-session)
 - [Testing](#testing)
 
@@ -391,17 +392,10 @@ Application::configure()
 
 Sign users in through your usual [login route](authentication.md#attempting-a-login) and protect your API routes with `Authenticate`. If a user's session expires, protected API routes return a `401` response so your frontend can redirect them to your login page.
 
-<a name="sharing-the-session"></a>
-### Sharing a session across subdomains
+<a name="spa-logging-in"></a>
+### Logging in and CSRF protection
 
-If your frontend and API share an origin, you can leave the session cookie's domain unset. For a frontend at `app.example.com` calling `api.example.com`, you may share cookies by setting `SESSION_DOMAIN=.example.com` in `.env`.
-
-> [!WARNING]
-> Only share cookies across subdomains you control. Every matching subdomain receives the session cookie. On shared hosting, use a domain you own or serve both the app and the API from the same host.
-
-In `src/config/cors.rs`, allow the exact frontend origin, set `credentials` to `true`, and include the login, logout, and CSRF cookie routes in your [CORS paths](routing.md#cors) along with `api/*`.
-
-Before posting to the login route, make a `GET` request to a `web` route to receive the `XSRF-TOKEN` cookie. If your API doesn't serve a page, you may add this route in `src/routes/web.rs`:
+If your frontend is served separately from Laravel rather than rendered by a Laravel `web` route, the browser won't have a CSRF cookie yet when it posts to your login route. Add a `GET` route in `src/routes/web.rs` that your frontend can call first to receive the `XSRF-TOKEN` cookie:
 
 ```rust
 use laravel::http::NoContent;
@@ -409,7 +403,7 @@ use laravel::http::NoContent;
 route.get("/csrf-cookie", async || NoContent);
 ```
 
-Configure your HTTP client to include cookies and send the URL-decoded `XSRF-TOKEN` cookie value in the `X-XSRF-TOKEN` header. Using `fetch`, request the CSRF cookie before posting your login credentials:
+Configure your HTTP client to include cookies and send the URL-decoded `XSRF-TOKEN` cookie value in the `X-XSRF-TOKEN` header on state-changing requests. Using `fetch`, request the CSRF cookie before posting your login credentials, then include `credentials: 'include'` on your API requests:
 
 ```js
 await fetch('https://api.example.com/csrf-cookie', {
@@ -437,6 +431,16 @@ const orders = await fetch('https://api.example.com/api/orders', {
     credentials: 'include',
 }).then((response) => response.json());
 ```
+
+<a name="sharing-the-session"></a>
+### Sharing a session across subdomains
+
+If your frontend and API share an origin, you can leave the session cookie's domain unset. For a frontend on a separate subdomain, such as `app.example.com` calling `api.example.com`, share cookies across subdomains by setting `SESSION_DOMAIN=.example.com` in `.env`.
+
+In `src/config/cors.rs`, allow the exact frontend origin, set `credentials` to `true`, and include your login, logout, and `/csrf-cookie` routes in your [CORS paths](routing.md#cors) along with `api/*`.
+
+> [!WARNING]
+> Only share cookies across subdomains you control. Every matching subdomain receives the session cookie. On shared hosting, use a domain you own or serve both the app and the API from the same host.
 
 <a name="testing"></a>
 ## Testing
