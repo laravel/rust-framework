@@ -126,11 +126,14 @@ To let users enable, confirm, or disable two-factor authentication and view thei
 use laravel::auth::RequirePassword;
 
 route.middleware(RequirePassword::default()).group(|route| {
-    route.get("/settings/security", security::show);
-    route.post("/settings/two-factor", security::enable);
-    route.post("/settings/two-factor/confirm", security::confirm);
-    route.post("/settings/two-factor/recovery-codes", security::regenerate);
-    route.delete("/settings/two-factor", security::disable);
+    route.get("/settings/two-factor", two_factor::show);
+    route.post("/settings/two-factor", two_factor::enable);
+    route.post("/settings/two-factor/confirm", two_factor::confirm);
+    route.post(
+        "/settings/two-factor/recovery-codes",
+        two_factor::regenerate_recovery_codes,
+    );
+    route.delete("/settings/two-factor", two_factor::disable);
 });
 ```
 
@@ -139,7 +142,7 @@ The sections below walk through implementing each of these handlers.
 <a name="displaying-the-qr-code"></a>
 ### Displaying the QR code
 
-When the user chooses to enable two-factor authentication, call `enable` to start setup. Laravel keeps the pending setup in the session, so refreshing the page displays the same QR code. In `src/http/handlers/security.rs`, pass the QR code and manual setup key to your page:
+When the user chooses to enable two-factor authentication, call `enable` to start setup. Laravel keeps the pending setup in the session, so refreshing the page displays the same QR code. In `src/http/handlers/two_factor.rs`, pass the QR code and manual setup key to your page:
 
 ```rust
 use laravel::auth::TwoFactor;
@@ -172,7 +175,7 @@ pub async fn show(
         .as_ref()
         .map(|credentials| credentials.recovery_codes());
 
-    Ok(inertia::render("Settings/Security", props! {
+    Ok(inertia::render("Settings/TwoFactor", props! {
         setup => setup,
         recoveryCodes => recovery_codes,
     }))
@@ -210,7 +213,7 @@ pub async fn confirm(
 }
 ```
 
-Once the code matches, Laravel enables two-factor authentication and generates eight recovery codes. Display the codes on the settings page and ask the user to save them somewhere they can access without their phone. If they sign out immediately to test their authenticator, they'll need to wait for the app to generate a new code, since the code used to confirm setup cannot be reused.
+Once the code matches, Laravel enables two-factor authentication and generates eight recovery codes, which are now available from `user.two_factor`'s `recovery_codes()` method when `Redirect::back()` reloads your settings page. Display these codes to the user and ask them to save them somewhere they can access without their phone. If they sign out immediately to test their authenticator, they'll need to wait for the app to generate a new code, since the code used to confirm setup cannot be reused.
 
 <a name="regenerating-recovery-codes"></a>
 ### Regenerating recovery codes
@@ -221,7 +224,9 @@ If the user loses their codes or uses the last one, call `regenerate_recovery_co
 use laravel::auth::TwoFactor;
 use laravel::prelude::*;
 
-pub async fn regenerate(two_factor: TwoFactor<User>) -> laravel::Result<Redirect> {
+pub async fn regenerate_recovery_codes(
+    two_factor: TwoFactor<User>,
+) -> laravel::Result<Redirect> {
     two_factor.regenerate_recovery_codes().await?;
 
     Ok(Redirect::back())
