@@ -486,14 +486,4 @@ async fn the_export_cannot_create_orders(
 }
 ```
 
-Without `with_scopes`, the user has every scope. To test authentication, expiration, or revocation, create a real token for your test user and send it with `token` instead:
-
-```rust
-use laravel::auth::PersonalAccessToken;
-
-let token = PersonalAccessToken::create(&user, "Nightly export")
-    .scopes(["orders:read"])
-    .await?;
-
-app.get("/api/orders").token(token.plain_text()).await.assert_ok();
-```
+Without `with_scopes`, the user is granted every scope.
