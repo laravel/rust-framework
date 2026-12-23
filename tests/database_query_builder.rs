@@ -2335,6 +2335,45 @@ async fn query_builder_runs_on_mysql() -> laravel::Result<()> {
 
 #[cfg(feature = "database-mysql")]
 #[tokio::test]
+#[ignore = "requires LARAVEL_TEST_MARIADB_URL pointing to a disposable MariaDB 10.7 or later database"]
+async fn whole_json_columns_compare_as_json_on_mariadb() -> laravel::Result<()> {
+    let app = app(definition(std::env::var("LARAVEL_TEST_MARIADB_URL")?));
+
+    app.scope(async || {
+        db::default_connection()?
+            .query("CREATE TEMPORARY TABLE qb_settings (id BIGINT AUTO_INCREMENT PRIMARY KEY, options JSON)")
+            .statement()
+            .await?;
+        let settings = || db::table("qb_settings");
+        settings()
+            .insert(values! { options: json!({ "theme": "dark", "size": 3 }) })
+            .await?;
+        settings().update(values! { "options->theme": "light" }).await?;
+
+        let options = json!({ "size": 3, "theme": "light" });
+        let other = json!({ "size": 3, "theme": "Light" });
+        for (condition, matches) in [
+            (col("options").eq(&options), 1),
+            (col("options").eq(&other), 0),
+            (col("options").ne(&options), 0),
+            (col("options").is_distinct_from(&options), 0),
+            (col("options").is_in([&other, &options]), 1),
+            (col("options").is_not_in([&other, &options]), 0),
+        ] {
+            assert_eq!(
+                settings().filter(condition.clone()).count().await?,
+                matches,
+                "{condition:?}"
+            );
+        }
+
+        Ok(())
+    })
+    .await
+}
+
+#[cfg(feature = "database-mysql")]
+#[tokio::test]
 #[ignore = "requires LARAVEL_TEST_MYSQL_URL pointing to a disposable MySQL 8 or later database"]
 async fn json_null_checks_work_with_a_binary_mysql_connection_collation() -> laravel::Result<()> {
     let connection = DatabaseManager::new(&Database::default(), "/tmp")

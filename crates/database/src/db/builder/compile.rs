@@ -212,6 +212,8 @@ enum Operand {
     BooleanText,
     /// MySQL compares a JSON column with bound text as a JSON string, so a JSON value needs a cast.
     CastJson,
+    /// MariaDB stores JSON as text, so two equal documents match only once both are normalized.
+    NormalizedJson,
     /// SQLite binds a decimal as text, which only a column's own type converts to a number.
     Numeric,
 }
@@ -595,6 +597,22 @@ impl Compiler<'_> {
             List::Items(items) if items.is_empty() => {
                 self.sql.push_str(if negated { "1 = 1" } else { "0 = 1" });
             }
+            // MariaDB servers without the fix for MDEV-37640 crash on `json_normalize` in an `in` list...
+            List::Items(items) if self.driver == Driver::MariaDb && items.iter().all(is_json) => {
+                let (operator, connective) = if negated {
+                    (Operator::Ne, " and ")
+                } else {
+                    (Operator::Eq, " or ")
+                };
+                self.parenthesized(|compiler| {
+                    for (index, item) in items.iter().enumerate() {
+                        compiler.separator(index, connective);
+                        compiler.compare(expr, operator, item)?;
+                    }
+
+                    Ok(())
+                })?;
+            }
             List::Items(items) => {
                 let operand = self.compared(expr, &items.iter().collect::<Vec<_>>())?;
                 self.sql.push_str(if negated { " not in (" } else { " in (" });
@@ -684,13 +702,20 @@ impl Compiler<'_> {
     /// Write the left side of a comparison, and decide how the values compared with it bind.
     fn compared(&mut self, left: &Expr, values: &[&Expr]) -> Result<Operand> {
         let Expr(ExprKind::Json(path)) = left else {
-            self.expr(left)?;
             let computed = !matches!(left.0, ExprKind::Column(_));
-            return Ok(match self.driver {
+            let operand = match self.driver {
                 Driver::MySql => Operand::CastJson,
+                Driver::MariaDb if values.iter().all(|value| is_json(value)) => Operand::NormalizedJson,
                 Driver::Sqlite if computed => Operand::Numeric,
                 Driver::Postgres | Driver::MariaDb | Driver::Sqlite => Operand::Plain,
-            });
+            };
+            if operand == Operand::NormalizedJson {
+                self.normalized_json(left)?;
+            } else {
+                self.expr(left)?;
+            }
+
+            return Ok(operand);
         };
         let operand = match self.driver {
             Driver::Postgres if values.iter().all(|value| is_json_scalar(value)) => Operand::Jsonb,
@@ -713,6 +738,7 @@ impl Compiler<'_> {
                 self.bind(value.clone());
                 self.sql.push_str(" as json)");
             }
+            (_, Operand::NormalizedJson) => self.normalized_json(expr)?,
             (ExprKind::Value(value @ Value::Decimal(Some(_))), Operand::Numeric) => {
                 self.sql.push_str("cast(");
                 self.bind(value.clone());
@@ -720,6 +746,14 @@ impl Compiler<'_> {
             }
             _ => self.expr(expr)?,
         }
+
+        Ok(())
+    }
+
+    fn normalized_json(&mut self, expr: &Expr) -> Result<()> {
+        self.sql.push_str("json_normalize(");
+        self.expr(expr)?;
+        self.sql.push(')');
 
         Ok(())
     }
@@ -1910,6 +1944,10 @@ fn glob_pattern(pattern: &str, escape: Escape) -> String {
 /// A non-null value that isn't text, which PostgreSQL compares with a JSON path as `jsonb`.
 fn is_json_scalar(expr: &Expr) -> bool {
     matches!(&expr.0, ExprKind::Value(value) if !value.is_null() && !matches!(value, Value::Text(_)))
+}
+
+fn is_json(expr: &Expr) -> bool {
+    matches!(expr.0, ExprKind::Value(Value::Json(_)))
 }
 
 /// Keys become SQL string literals, so only characters that need no escaping on any driver pass.
