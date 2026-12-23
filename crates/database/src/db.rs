@@ -81,7 +81,7 @@ pub(crate) use self::row::read;
 pub use self::row::{ColumnIndex, Decode, FromRow, RawColumn, Row};
 #[doc(hidden)]
 pub use self::seeders::{__Seeder, __seed, Seeders};
-pub(crate) use self::temporal::truncate_timestamp;
+pub use self::temporal::truncate_timestamp;
 pub use self::transaction::Transaction;
 pub use self::value::{EncodedJson, Nullable, Value};
 pub use crate::__db_values as values;

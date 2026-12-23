@@ -281,7 +281,7 @@ const LAST_USED_RESOLUTION: SignedDuration = SignedDuration::from_mins(1);
 
 /// The database operations that the framework supplies to the HTTP layer.
 pub trait TokenStore: Send + Sync {
-    fn insert(&self, token: TokenInsert) -> BoxFuture<'_, Result<i64>>;
+    fn insert(&self, token: TokenInsert) -> BoxFuture<'_, Result<PersonalAccessToken>>;
     fn owned(&self, owner: Value) -> BoxFuture<'_, Result<Vec<PersonalAccessToken>>>;
     fn find(&self, owner: Value, id: i64) -> BoxFuture<'_, Result<Option<PersonalAccessToken>>>;
     fn revoke(&self, id: i64) -> BoxFuture<'_, Result<()>>;
@@ -424,43 +424,30 @@ impl<U: Authenticatable> PendingAccessToken<'_, U> {
     async fn store(self) -> Result<NewAccessToken> {
         let registry = crate::resolve::<Registry>().await?;
         let config = registry.tokens::<U>()?;
-        // Whole seconds, as the table's timestamp columns store them...
-        let now = crate::now()
-            .with()
-            .subsec_nanosecond(0)
-            .build()
-            .expect("truncating a time to seconds stays in range");
+        let now = crate::now();
         let expires_at = self
             .expires_in
             .map(|span| now.checked_add(span).map(|at| at.timestamp()))
             .transpose()
             .map_err(|error| crate::error::fail(format!("the token's expiry is out of range: {error}")))?;
-        let created_at = now.timestamp();
         let user_id = serde_json::to_value(self.user.auth_id())?;
 
         let entropy = try_random(ENTROPY)?;
-        let id = crate::resolve::<dyn TokenStore>()
+        let token = crate::resolve::<dyn TokenStore>()
             .await?
             .insert(TokenInsert {
                 user_id,
-                name: self.name.clone(),
+                name: self.name,
                 hash: hash(&config.prefix, &entropy),
-                abilities: self.abilities.clone(),
+                abilities: self.abilities,
                 expires_at,
-                created_at,
+                created_at: now.timestamp(),
             })
             .await?;
 
         Ok(NewAccessToken {
-            plain_text: plain_text(&config.prefix, id, &entropy),
-            token: PersonalAccessToken {
-                id,
-                name: self.name,
-                abilities: self.abilities,
-                last_used_at: None,
-                expires_at,
-                created_at,
-            },
+            plain_text: plain_text(&config.prefix, token.id, &entropy),
+            token,
         })
     }
 }

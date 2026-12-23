@@ -442,6 +442,7 @@ async fn tests_act_as_a_user_with_every_ability_or_only_some() -> laravel::Resul
 #[tokio::test]
 async fn expired_tokens_stop_working_and_the_prune_command_deletes_them_a_day_later() -> laravel::Result<()> {
     let (app, taylor, _) = with_users(configure()).await?;
+    app.travel_to("2026-11-15T09:00:00.750Z".parse::<Timestamp>()?);
     let (hourly, forever) = app
         .scope(async || {
             let hourly = PersonalAccessToken::create(&taylor, "hourly")
@@ -453,9 +454,9 @@ async fn expired_tokens_stop_working_and_the_prune_command_deletes_them_a_day_la
         })
         .await?;
 
-    app.travel_to("2026-11-15T09:59:59Z".parse::<Timestamp>().unwrap());
+    app.travel_to("2026-11-15T10:00:00.749999Z".parse::<Timestamp>()?);
     user(&app, &hourly).await.assert_ok();
-    app.travel_to("2026-11-15T10:00:00Z".parse::<Timestamp>().unwrap());
+    app.travel_to("2026-11-15T10:00:00.750Z".parse::<Timestamp>()?);
     user(&app, &hourly).await.assert_unauthorized();
     user(&app, &forever).await.assert_ok();
 
@@ -519,8 +520,9 @@ async fn tokens_are_found_and_revoked_only_through_their_owner() -> laravel::Res
 
 #[tokio::test]
 async fn created_tokens_hold_the_times_that_were_stored() -> laravel::Result<()> {
-    let (app, taylor, _) = with_users(configure()).await?;
-    app.travel_to("2026-11-15T09:00:00.750Z".parse::<Timestamp>().unwrap());
+    let connection = ConnectionConfig::new("sqlite::memory:").time_precision(3);
+    let (app, taylor, _) = with_users(configure_on(connection)).await?;
+    app.travel_to("2026-11-15T09:00:00.750999Z".parse::<Timestamp>()?);
 
     app.scope(async || {
         let created = PersonalAccessToken::create(&taylor, "iPhone")
@@ -528,7 +530,8 @@ async fn created_tokens_hold_the_times_that_were_stored() -> laravel::Result<()>
             .await?
             .into_token();
 
-        assert_eq!(created.created_at, "2026-11-15T09:00:00Z".parse::<Timestamp>().unwrap());
+        assert_eq!(created.created_at, "2026-11-15T09:00:00.750Z".parse::<Timestamp>()?);
+        assert_eq!(created.expires_at, Some("2026-12-15T09:00:00.750Z".parse()?));
         assert_eq!(PersonalAccessToken::find(&taylor, created.id).await?, Some(created));
 
         Ok::<_, laravel::Error>(())

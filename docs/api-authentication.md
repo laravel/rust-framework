@@ -90,11 +90,16 @@ pub async fn store(Authenticated(user): Authenticated<User>) -> laravel::Result<
         .abilities(["orders:read"])
         .await?;
 
-    Ok(Json(json!({ "token": token.plain_text() })))
+    Ok(Json(json!({
+        "id": token.token().id,
+        "token": token.plain_text(),
+    })))
 }
 ```
 
-Laravel stores a SHA-256 hash of the credential. Once you've returned `plain_text()` to the user, you can't retrieve it again. Ask the user to copy it somewhere safe before leaving the page.
+Awaiting `create` gives you a `NewAccessToken`. Its `token()` method returns the stored `PersonalAccessToken`. Here we return its ID so the settings page can [revoke the token](#revoking-tokens) even if the user gives two tokens the same name.
+
+Laravel stores a SHA-256 hash of the credential. Only `NewAccessToken` gives you the plain text. Ask the user to copy it somewhere safe before leaving the page.
 
 By default, a token has every ability. Since the export only needs to read orders, we gave it the `orders:read` ability. You choose the names of your abilities and [check them](#checking-abilities) on the routes that require them.
 
@@ -164,7 +169,7 @@ Abilities limit what a token can do on behalf of its owner. You should still use
 <a name="revoking-tokens"></a>
 ## Revoking tokens
 
-You may list a user's tokens on their settings page with `PersonalAccessToken::of(&user).await?`. Each token includes its name, abilities, and `created_at`, `last_used_at`, and `expires_at` timestamps. Laravel updates `last_used_at` to the minute, so a user can see which devices they still use.
+You may list a user's tokens on their settings page with `PersonalAccessToken::of(&user).await?`. You can pass these records to an Inertia page or JSON response without exposing the credentials or their hashes. Each record includes the token's ID, name, abilities, and `created_at`, `last_used_at`, and `expires_at` timestamps. Laravel updates `last_used_at` at most once a minute, so a user can see which devices they still use.
 
 To revoke a token, look it up through the logged-in user. For example, the handler for `DELETE /tokens/{id}` on your `web` routes might look like this:
 

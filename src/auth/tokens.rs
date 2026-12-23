@@ -22,21 +22,35 @@ fn owned(user_id: &Value) -> Builder {
 pub(crate) struct DatabaseTokens;
 
 impl TokenStore for DatabaseTokens {
-    fn insert(&self, token: TokenInsert) -> BoxFuture<'_, Result<i64>> {
+    fn insert(&self, token: TokenInsert) -> BoxFuture<'_, Result<PersonalAccessToken>> {
         Box::pin(async move {
-            tokens()
+            let connection = db::default_connection()?;
+            let precision = connection.configuration().time_precision;
+            let created_at = db::truncate_timestamp(token.created_at, precision);
+            let expires_at = token.expires_at.map(|at| db::truncate_timestamp(at, precision));
+            let id = connection
+                .table(TABLE)
                 .insert_get_id(
                     values! {
                         user_id: db::user_id_value(&token.user_id),
-                        name: token.name,
+                        name: &token.name,
                         token: token.hash,
                         abilities: serde_json::to_string(&token.abilities)?,
-                        expires_at: token.expires_at,
-                        created_at: token.created_at,
+                        expires_at: expires_at,
+                        created_at: created_at,
                     },
                     "id",
                 )
-                .await
+                .await?;
+
+            Ok(PersonalAccessToken {
+                id,
+                name: token.name,
+                abilities: token.abilities,
+                last_used_at: None,
+                expires_at,
+                created_at,
+            })
         })
     }
 
