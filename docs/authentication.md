@@ -482,7 +482,7 @@ If the password is incorrect, Laravel returns a validation error on `password`. 
 <a name="password-confirmation"></a>
 ## Password confirmation
 
-Before showing a user's recovery codes or letting them delete their account, you may want to ask for their password again. Attach `RequirePassword` to the routes you want to protect in `src/routes/web.rs`. Keep the confirmation form outside that group:
+While building your application, you may have sensitive actions that require the user to confirm their password before continuing, such as viewing recovery codes, updating billing settings, or deleting their account. To protect those routes, attach `RequirePassword` to them in `src/routes/web.rs`, keeping the confirmation form itself outside that group:
 
 ```rust
 use laravel::auth::{Authenticate, RequirePassword};
@@ -490,6 +490,7 @@ use laravel::http::middleware::Throttle;
 
 route.middleware(Authenticate).group(|route| {
     route.get("/confirm-password", password::show);
+
     route
         .post("/confirm-password", password::confirm)
         .middleware(Throttle::per_minute(5));
