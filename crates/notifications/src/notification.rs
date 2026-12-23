@@ -906,7 +906,10 @@ mod sealed {
             display_name: &'static str,
         ) -> Result<()> {
             match self {
-                Self::Mail(email) => email.queue(context, placement, Some(display_name)).await,
+                Self::Mail(email) => {
+                    let retries = crate::mail::queue_retries(context, None, None);
+                    email.queue(context, placement, retries, Some(display_name)).await
+                }
                 Self::Sms(sms) => sms.queue(context, placement, Some(display_name)).await,
                 Self::Channel(message) => {
                     let (connection, queue) = placement.resolve(context.services(), None, None)?;
@@ -975,7 +978,7 @@ mod sealed {
                     payload: crate::crypt::encrypt((&self.route, &self.message))?,
                     channel: PhantomData,
                 };
-                super::delivery::dispatch(job, Some(display_name), connection, queue, delay).await
+                super::delivery::dispatch(job, Some(display_name), connection, queue, delay, None).await
             })
         }
 
