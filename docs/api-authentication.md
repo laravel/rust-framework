@@ -28,7 +28,7 @@ Inspired by GitHub's personal access tokens, Laravel lets each user generate mul
 <a name="getting-started"></a>
 ## Getting started
 
-Personal access tokens use a [database connection](database.md#configuration) and the same user provider you registered for the [session guard](authentication.md#registering-a-guard). New applications already include both. To enable tokens, add a call to `tokens` in the `with_auth` closure in `src/app.rs`:
+To enable personal access tokens, call `auth.tokens()` inside the `with_auth` closure in `src/app.rs` alongside your [session guard](authentication.md#registering-a-guard). Tokens automatically reuse your existing [database connection](database.md#configuration) and user provider:
 
 ```rust
 use laravel::model;
