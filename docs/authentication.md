@@ -18,7 +18,7 @@
 - [Logging out](#logging-out)
     - [Logging out the current device](#logging-out-the-current-device)
     - [Logging out other devices](#logging-out-other-devices)
-- [Confirming the password](#confirming-the-password)
+- [Password confirmation](#password-confirmation)
 - [Changing a password](#changing-a-password)
 - [Stateless authentication](#request-guards)
     - [Fallback guards](#fallback-guards)
@@ -131,7 +131,7 @@ The attribute doesn't change the handler, so you route it and link to it as usua
 | `#[laravel::auth::page(verification_notice)]` | The page that asks the user to verify their email | [`RequireVerifiedEmail`](verification.md#requiring-a-verified-email), for users who haven't |
 | `#[laravel::auth::page(verify_email)]` | The handler that verifies the email | The link in [verification emails](verification.md#sending-verification-links) |
 | `#[laravel::auth::page(two_factor_challenge)]` | The form that asks for a code | `attempt` or `login(&user).with_two_factor()` when the user has enabled [two-factor authentication](two-factor-authentication.md) |
-| `#[laravel::auth::page(confirm_password)]` | The form that asks for the current password | [`RequirePassword`](#confirming-the-password) |
+| `#[laravel::auth::page(confirm_password)]` | The form that asks for the current password | [`RequirePassword`](#password-confirmation) |
 
 <a name="logging-users-in"></a>
 ## Logging users in
@@ -477,8 +477,8 @@ pub async fn logout_other_devices(
 
 If the password is incorrect, Laravel returns a validation error on `password`. Otherwise, Laravel invalidates the user's other sessions and "remember me" cookies. This doesn't revoke [personal access tokens](api-authentication.md).
 
-<a name="confirming-the-password"></a>
-## Confirming the password
+<a name="password-confirmation"></a>
+## Password confirmation
 
 Before showing a user's recovery codes or letting them delete their account, you may want to ask for their password again. Attach `RequirePassword` to the routes you want to protect in `src/routes/web.rs`. Keep the confirmation form outside that group:
 

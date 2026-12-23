@@ -120,7 +120,7 @@ When a login request expects JSON, Laravel responds with `{"two_factor": true}` 
 <a name="managing-two-factor-authentication"></a>
 ## Managing two-factor authentication
 
-Someone who finds an unlocked laptop shouldn't be able to pair their own phone or read the user's recovery codes. Protect the settings page and all its actions with [password confirmation](authentication.md#confirming-the-password):
+Someone who finds an unlocked laptop shouldn't be able to pair their own phone or read the user's recovery codes. Protect the settings page and all its actions with [password confirmation](authentication.md#password-confirmation):
 
 ```rust
 use laravel::auth::RequirePassword;
