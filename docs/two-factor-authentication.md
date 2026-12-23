@@ -59,7 +59,7 @@ pub struct User {
 
 Your [login handler](authentication.md#attempting-a-login) stays the same. When a user has enabled two-factor authentication, `attempt` redirects them to your challenge page. The user remains a guest until they enter a valid code.
 
-Calling `login` directly signs the user in immediately. If you handle sign-in yourself, such as in a [social login callback](social-login.md#logging-the-user-in), use `auth.login(&user).with_two_factor().await?` to ask for a code when the user has enabled two-factor authentication.
+Calling `login` directly signs the user in immediately. If you sign a user in manually, such as in a [password reset handler](passwords.md#logging-in-after-a-reset), use `auth.login(&user).with_two_factor().await?` to ask for a code when the user has enabled two-factor authentication.
 
 Add the challenge routes alongside your login routes in `src/routes/web.rs`:
 

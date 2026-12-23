@@ -206,7 +206,7 @@ pub async fn callback(
         );
     };
 
-    auth.login(&user).with_two_factor().remember(true).await?;
+    auth.login(&user).remember(true).await?;
 
     Ok(Redirect::intended(dashboard::show, ()))
 }
@@ -251,8 +251,6 @@ async fn find_or_create_user(profile: &social::User) -> laravel::Result<Option<U
 ```
 
 The handler finds a returning user by their ID at the provider, which stays the same when they change their email address there. Always look users up by `profile.provider` and `profile.id` first, and never by email alone.
-
-If the user has enabled [two-factor authentication](two-factor-authentication.md) in your application, `with_two_factor()` asks them for a code before signing them in. Otherwise, Laravel signs them in immediately.
 
 The provider confirmed the new user's email address, so the handler marks it verified, and the user doesn't get a [verification email](verification.md). When the provider sends no verified address, the handler sends the user back to the login page with a message instead.
 
