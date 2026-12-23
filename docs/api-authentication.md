@@ -134,6 +134,41 @@ let token = PersonalAccessToken::create(&user, &form.name)
 
 You choose the names of your abilities and [check them](#checking-abilities) on the routes or inside the handlers that require them.
 
+In an account settings UI, you'll typically display the available abilities as checkboxes and let the user choose which permissions to grant the new token. Validate the submitted list against your application's allowed abilities before passing it to `abilities`:
+
+```rust
+use laravel::auth::PersonalAccessToken;
+use laravel::prelude::*;
+use serde_json::{Value, json};
+
+#[laravel::input]
+#[validate(authenticated)]
+pub struct CreateToken {
+    #[validate(required, max_length(255))]
+    name: String,
+    #[validate(
+        min_items(1),
+        distinct,
+        each(one_of(["orders:read", "orders:create", "orders:delete"])),
+    )]
+    abilities: Vec<String>,
+}
+
+pub async fn store(
+    Authenticated(user): Authenticated<User>,
+    form: Valid<CreateToken>,
+) -> laravel::Result<Json<Value>> {
+    let token = PersonalAccessToken::create(&user, &form.name)
+        .abilities(&form.abilities)
+        .await?;
+
+    Ok(Json(json!({
+        "id": token.token().id,
+        "token": token.plain_text(),
+    })))
+}
+```
+
 <a name="token-expiration"></a>
 ### Token expiration
 
