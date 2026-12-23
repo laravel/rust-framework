@@ -129,10 +129,12 @@ route.middleware(RequirePassword::default()).group(|route| {
     route.get("/settings/two-factor", two_factor::show);
     route.post("/settings/two-factor", two_factor::enable);
     route.post("/settings/two-factor/confirm", two_factor::confirm);
+
     route.post(
         "/settings/two-factor/recovery-codes",
         two_factor::regenerate_recovery_codes,
     );
+
     route.delete("/settings/two-factor", two_factor::disable);
 });
 ```
@@ -213,7 +215,16 @@ pub async fn confirm(
 }
 ```
 
-Once the code matches, Laravel enables two-factor authentication and generates eight recovery codes, which are now available from `user.two_factor`'s `recovery_codes()` method when `Redirect::back()` reloads your settings page. Display these codes to the user and ask them to save them somewhere they can access without their phone. If they sign out immediately to test their authenticator, they'll need to wait for the app to generate a new code, since the code used to confirm setup cannot be reused.
+Once the code matches, Laravel enables two-factor authentication and generates eight recovery codes. Because `confirm` redirects back to your settings page, the codes are now available on `user.two_factor` via `recovery_codes()`:
+
+```rust
+if let Some(credentials) = &user.two_factor {
+    let codes = credentials.recovery_codes();
+    // ...
+}
+```
+
+In your UI, you should typically only reveal recovery codes right after the user confirms setup (or when they explicitly choose to view or regenerate them) and ask them to save the codes somewhere they can access without their phone. If they sign out immediately to test their authenticator, they'll need to wait for the app to generate a new code, since the code used to confirm setup cannot be reused.
 
 <a name="regenerating-recovery-codes"></a>
 ### Regenerating recovery codes
