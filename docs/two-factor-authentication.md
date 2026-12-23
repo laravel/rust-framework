@@ -91,7 +91,7 @@ pub async fn show_challenge(
         return Ok(redirect!(auth::show_login).into_response());
     }
 
-    Ok(inertia::render("auth/TwoFactorChallenge", props! {}).into_response())
+    Ok(inertia::render("Auth/TwoFactorChallenge", props! {}).into_response())
 }
 
 #[laravel::input]
@@ -170,7 +170,7 @@ pub async fn show(
         .as_ref()
         .map(|credentials| credentials.recovery_codes());
 
-    Ok(inertia::render("settings/Security", props! {
+    Ok(inertia::render("Settings/Security", props! {
         setup => setup,
         recoveryCodes => recovery_codes,
     }))

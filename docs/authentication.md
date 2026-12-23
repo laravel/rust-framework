@@ -119,7 +119,7 @@ use laravel::inertia::{self, Page, props};
 
 #[laravel::auth::page(login)]
 pub async fn show_login() -> Page {
-    inertia::render("auth/Login", props! {})
+    inertia::render("Auth/Login", props! {})
 }
 ```
 
@@ -516,7 +516,7 @@ use crate::models::User;
 
 #[laravel::auth::page(confirm_password)]
 pub async fn show() -> Page {
-    inertia::render("auth/ConfirmPassword", props! {})
+    inertia::render("Auth/ConfirmPassword", props! {})
 }
 
 #[laravel::input]

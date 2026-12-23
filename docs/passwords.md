@@ -73,7 +73,7 @@ pub struct ForgotPassword {
 }
 
 pub async fn show_forgot_password() -> Page {
-    inertia::render("auth/ForgotPassword", props! {})
+    inertia::render("Auth/ForgotPassword", props! {})
 }
 
 pub async fn send_reset_link(
@@ -128,7 +128,7 @@ pub async fn show_reset_password(
     Query(ResetLink { email }): Query<ResetLink>,
 ) -> Page {
     inertia::render(
-        "auth/ResetPassword",
+        "Auth/ResetPassword",
         props! { "token" => token, "email" => email },
     )
 }
@@ -186,11 +186,11 @@ pub async fn show_reset_password(
     Query(ResetLink { email }): Query<ResetLink>,
 ) -> laravel::Result<Page> {
     if passwords.validate(&email, &token).await?.is_none() {
-        return Ok(inertia::render("auth/ResetLinkExpired", props! {}));
+        return Ok(inertia::render("Auth/ResetLinkExpired", props! {}));
     }
 
     Ok(inertia::render(
-        "auth/ResetPassword",
+        "Auth/ResetPassword",
         props! { "token" => token, "email" => email },
     ))
 }
