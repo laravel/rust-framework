@@ -882,7 +882,7 @@ db::table("flights")
     .await?;
 ```
 
-On PostgreSQL and SQLite, the identifying columns must have a unique index. MySQL and MariaDB ignore the list of identifying columns and detect conflicts using every primary or unique index on the table.
+The identifying columns must have a unique index. When an incoming row conflicts with an existing row on another unique index, `upsert` fails with a unique violation.
 
 When you need to compute updated values from the existing row rather than replacing them outright, pass `values!` as the third argument and reference the incoming values with `db::excluded(column)`. Qualify existing columns with the table name so PostgreSQL can distinguish them from incoming values. For example, this upsert increments a page's view count when the path already exists:
 

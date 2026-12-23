@@ -1016,9 +1016,8 @@ impl Builder {
     /// # Ok(()) }
     /// ```
     ///
-    /// MySQL updates the rows that conflict on any unique index, whatever `unique_by` names, and
-    /// needs version 8.0.19 or later. PostgreSQL and SQLite need a unique index on exactly the
-    /// `unique_by` columns.
+    /// The `unique_by` columns need a unique index. A row that conflicts on another unique index
+    /// fails the upsert with a unique violation. MySQL needs version 8.0.19 or later.
     ///
     /// # Errors
     /// Fails when `unique_by` or `updates` is empty, when the rows have different columns, or when

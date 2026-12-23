@@ -7,10 +7,11 @@ use std::sync::Arc;
 use super::expr::{
     Aggregate, Arithmetic, Case, ColumnName, ColumnRef, Condition, ConditionKind, Escape, Expr, ExprKind, Function,
     JsonKey, JsonPath, List, Operator, Order, Raw, RawPart, Search, SearchMode, Selection, Source, SourceKind, Target,
-    Values, union_alias,
+    Values, excluded, union_alias,
 };
 use super::{Direction, JoinKind, Lock, Select, Strength, Wait};
 use crate::Result;
+use crate::db::driver::error::UPSERT_MISMATCH;
 use crate::db::identifier::push_quoted;
 use crate::db::{Driver, Value};
 
@@ -1483,6 +1484,10 @@ impl Compiler<'_> {
                     Driver::MySql => self.sql.push_str(" as `excluded` on duplicate key update "),
                     Driver::MariaDb => self.sql.push_str(" on duplicate key update "),
                 }
+                if matches!(self.driver, Driver::MySql | Driver::MariaDb) {
+                    self.require_unique_match(table, &names, unique_by, updates)?;
+                    self.sql.push_str(", ");
+                }
                 let prev = self.embed_as_query;
                 self.embed_as_query = false;
                 let outcome = self.assignments(updates);
@@ -1502,6 +1507,52 @@ impl Compiler<'_> {
             }
             Returning::Row(_) => return Err(crate::error::fail("MySQL can't return an inserted row")),
         }
+
+        Ok(())
+    }
+
+    /// Writes an assignment that sets the first updated column to itself when the existing row
+    /// matches the incoming one on `unique_by`, and fails the upsert when it doesn't. MySQL and
+    /// MariaDB run an upsert's update for a duplicate in any unique index, and can't name the one
+    /// it's for.
+    fn require_unique_match(
+        &mut self,
+        table: &Source,
+        inserted: &[&str],
+        unique_by: &[Expr],
+        updates: &Values,
+    ) -> Result<()> {
+        let updated = match &updates.0[0].0 {
+            Target::Column(column) => assigned_name(column)?,
+            Target::Json(path) => assigned_name(&path.column)?,
+        };
+        self.identifier(updated);
+        self.sql.push_str(" = case when ");
+        for (index, column) in unique_by.iter().enumerate() {
+            let ExprKind::Column(column) = &column.0 else {
+                return Err(crate::error::fail("`unique_by` columns must be column names"));
+            };
+            let name = assigned_name(column)?;
+            self.separator(index, " and ");
+            self.table("insert", table, false)?;
+            self.sql.push('.');
+            self.identifier(name);
+            self.sql.push_str(" = ");
+            if inserted.contains(&name) {
+                self.expr(&excluded(name))?;
+            } else {
+                // MySQL's alias has only the inserted columns, not one left to its default or generated...
+                self.sql.push_str("values(");
+                self.identifier(name);
+                self.sql.push(')');
+            }
+        }
+        self.sql.push_str(" then ");
+        self.table("insert", table, false)?;
+        self.sql.push('.');
+        self.identifier(updated);
+        // `exp` overflows, and the error repeats this text, which `classify_mysql` recognizes...
+        let _ = write!(self.sql, " when exp(1000 + length('{UPSERT_MISMATCH}')) then null end");
 
         Ok(())
     }

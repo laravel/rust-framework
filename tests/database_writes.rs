@@ -174,6 +174,49 @@ async fn upserts_read_the_tables_alias(app: Application) -> laravel::Result<()> 
     .await
 }
 
+async fn upserts_fail_when_a_row_matches_another_unique_index(app: Application) -> laravel::Result<()> {
+    app.scope(async || {
+        let connection = db::default_connection()?;
+        connection.schema().drop_if_exists("products").await?;
+        connection
+            .schema()
+            .create("products", |table| {
+                table.id();
+                table.string("sku").nullable().unique();
+                table.string("slug").unique();
+                table.integer("price");
+            })
+            .await?;
+        let products = || db::table("products");
+        products()
+            .insert([
+                values! { sku: "RED", slug: "tee", price: 20 },
+                values! { sku: None::<String>, slug: "mug", price: 10 },
+            ])
+            .await?;
+
+        let new_sku = [
+            values! { sku: "RED", slug: "tee", price: 25 },
+            values! { sku: "BLUE", slug: "tee", price: 30 },
+        ];
+        let null_sku = [values! { sku: None::<String>, slug: "mug", price: 30 }];
+        let default_sku = [values! { slug: "tee", price: 30 }];
+        for rows in [new_sku.to_vec(), null_sku.to_vec(), default_sku.to_vec()] {
+            let upserted = products().upsert(rows, ["sku"], ["price"]).await;
+            assert!(
+                upserted.as_ref().is_err_and(db::is_unique_violation),
+                "want a unique violation: {upserted:?}"
+            );
+        }
+
+        let prices: Vec<i64> = products().order_by("id").pluck("price").await?;
+        assert_eq!(prices, [20, 10]);
+
+        Ok(())
+    })
+    .await
+}
+
 /// PostgreSQL rejects a lock beside an aggregate, so a locked aggregate reads its rows from a
 /// locked derived table: the lock holds the rows it reads until the transaction ends, without
 /// letting a prior `select` change what the aggregate computes.
@@ -296,5 +339,6 @@ async fn a_locked_aggregate_locks_the_rows_it_reads(app: Application) -> laravel
 on_each_database! {
     a_locked_aggregate_keeps_the_lock_on_derived_queries => "laravel_writes_locked_aggregate",
     upserts_read_the_tables_alias => "laravel_writes_upsert_alias",
+    upserts_fail_when_a_row_matches_another_unique_index => "laravel_writes_upsert_unique",
     a_locked_aggregate_locks_the_rows_it_reads => "laravel_writes_locked_aggregate_rows",
 }
