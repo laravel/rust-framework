@@ -20,7 +20,7 @@
 
 Laravel provides built-in personal access tokens and cookie-based session authentication for authenticating routes in `src/routes/api.rs`, whether they are called by mobile applications, scripts, third-party integrations, or your own single-page app, all using your existing user provider and `Authenticate` middleware.
 
-With personal access tokens, each user can generate multiple API tokens for their account and grant each token specific abilities. For example, imagine you're building an order management application where users want to check on orders from their phones and export the day's orders to accounting software every night. Each device or integration gets its own token, so if a user loses their phone, they can revoke its token without interrupting the nightly export.
+Inspired by GitHub's personal access tokens, Laravel lets each user generate multiple API tokens for their account from an account settings screen without the complexity of OAuth. You may grant each token specific abilities that restrict what it can do, and revoke individual tokens at any time. Tokens are stored hashed in a single database table and authenticate incoming requests through the `Authorization: Bearer` header.
 
 > [!NOTE]
 > You are not required to use Laravel's built-in personal access tokens. If you prefer your own API token format, key header, or signed credential scheme, you may register a custom [request guard](authentication.md#request-guards) to authenticate incoming API requests however your application requires.
@@ -87,7 +87,7 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
 <a name="issuing-tokens"></a>
 ## Issuing tokens
 
-Let's give users a button on their account settings page to create a token for the nightly export. Register a `POST` route in `src/routes/web.rs` so that creating a token requires a browser session. In your handler, pass the logged-in user and a name for the token to `PersonalAccessToken::create`:
+To let users create API tokens from their account settings page, register a `POST` route in `src/routes/web.rs` so creating a token requires a browser session. In your handler, pass the logged-in user and a name for the token to `PersonalAccessToken::create`:
 
 ```rust
 use laravel::auth::PersonalAccessToken;
@@ -160,7 +160,7 @@ When Laravel returns a `401` response, your client can check the `WWW-Authentica
 <a name="checking-abilities"></a>
 ### Checking abilities
 
-The nightly export should be able to list orders, but it shouldn't be able to create them. Use `CheckAbilities::all` to require every ability in a list, or `CheckAbilities::any` to accept any one of them:
+For example, a read-only integration might be allowed to list orders without being able to create them. Use `CheckAbilities::all` to require every ability in a list, or `CheckAbilities::any` to accept any one of them:
 
 ```rust
 use laravel::auth::{Authenticate, CheckAbilities};
@@ -376,7 +376,7 @@ const orders = await fetch('https://api.example.com/api/orders', {
 <a name="testing"></a>
 ## Testing
 
-To test which routes the nightly export may call, use `acting_as` with `with_abilities` in a [feature test](testing.md). The test doesn't need to create a token:
+To test which routes a token with specific abilities may call, use `acting_as` with `with_abilities` in a [feature test](testing.md). The test doesn't need to create a token:
 
 ```rust
 use laravel::testing::prelude::*;
