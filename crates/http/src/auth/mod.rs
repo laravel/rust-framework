@@ -37,12 +37,10 @@ pub use self::pages::Pages;
 pub use self::pages::{__Page, __PageKind};
 pub use self::policy::{Ability, Access, Authorizable, Decision};
 #[cfg(feature = "database")]
-pub use self::tokens::{
-    Abilities, CheckAbilities, NewAccessToken, PendingAccessToken, PersonalAccessToken, TokenConfig,
-};
-#[cfg(feature = "database")]
 #[doc(hidden)]
-pub use self::tokens::{Credential, PresetAbilities, TokenInsert, TokenStore};
+pub use self::tokens::{Credential, PresetScopes, TokenInsert, TokenStore};
+#[cfg(feature = "database")]
+pub use self::tokens::{NewAccessToken, PendingAccessToken, PersonalAccessToken, RequireScopes, Scopes, TokenConfig};
 #[doc(hidden)]
 pub use self::verification::__VerifiedUser;
 #[doc(hidden)]
@@ -290,14 +288,14 @@ pub trait Authenticatable: Clone + Send + Sync + 'static {
     /// The token that the user's remember cookies hold, if the user has one.
     fn remember_token(&self) -> Option<&str>;
 
-    /// Whether the current request's personal access token grants `ability` to this user.
+    /// Whether the current request's personal access token grants `scope` to this user.
     ///
     /// For browser sessions, requests without a token, or calls outside a request, this returns
     /// `true` so policies can check `user.token_can("orders:update")` for both web and API
     /// requests.
     #[must_use]
-    fn token_can(&self, ability: impl AsRef<str>) -> bool {
-        guard::user_token_can(self, ability.as_ref())
+    fn token_can(&self, scope: impl AsRef<str>) -> bool {
+        guard::user_token_can(self, scope.as_ref())
     }
 }
 
@@ -845,7 +843,7 @@ pub(crate) trait ErasedGuard: Any + Send + Sync {
     fn authenticated<'a>(&'a self, request: &'a Request) -> BoxFuture<'a, Result<bool>>;
 
     #[cfg(feature = "database")]
-    fn abilities<'a>(&'a self, request: &'a Request) -> BoxFuture<'a, Result<Option<Abilities>>>;
+    fn scopes<'a>(&'a self, request: &'a Request) -> BoxFuture<'a, Result<Option<Scopes>>>;
 
     /// The name of the guard's user type.
     fn user_type(&self) -> &'static str;

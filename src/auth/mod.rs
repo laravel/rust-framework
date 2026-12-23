@@ -77,7 +77,7 @@ pub use self::verification::{EmailVerification, InvalidVerificationLink, Verific
 #[cfg(feature = "database")]
 #[doc(inline)]
 pub use laravel_http::auth::{
-    Abilities, CheckAbilities, NewAccessToken, PendingAccessToken, PersonalAccessToken, TokenConfig,
+    NewAccessToken, PendingAccessToken, PersonalAccessToken, RequireScopes, Scopes, TokenConfig,
 };
 
 /// Define a migration that creates the `personal_access_tokens` table for users with integer IDs.

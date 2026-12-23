@@ -91,7 +91,7 @@ pub(crate) fn tokens() -> TokenStream {
                 table.foreign_id("user_id").index().constrained().cascade_on_delete();
                 table.string("name");
                 table.string("token").length(64);
-                table.text("abilities");
+                table.text("scopes");
                 table.timestamp("last_used_at").nullable();
                 table.timestamp("expires_at").nullable().index();
                 table.timestamp("created_at");

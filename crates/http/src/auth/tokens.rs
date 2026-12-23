@@ -18,38 +18,38 @@ use crate::str::try_random;
 use crate::time::Timestamp;
 
 #[derive(Debug, Clone)]
-pub struct PresetAbilities(pub Abilities);
+pub struct PresetScopes(pub Scopes);
 
-impl PresetAbilities {
-    /// Limit the abilities of the test user on this request.
+impl PresetScopes {
+    /// Limit the scopes of the test user on this request.
     ///
     /// # Panics
     ///
     /// Panics if the test hasn't set a user with `acting_as`.
     #[track_caller]
-    pub fn set(extensions: &mut http::Extensions, abilities: impl IntoIterator<Item = impl AsRef<str>>) {
+    pub fn set(extensions: &mut http::Extensions, scopes: impl IntoIterator<Item = impl AsRef<str>>) {
         assert!(
             extensions.get::<super::ErasedRequestUser>().is_some(),
-            "`with_abilities` limits the `acting_as` user: call `acting_as(&user)` first"
+            "`with_scopes` limits the `acting_as` user: call `acting_as(&user)` first"
         );
-        extensions.insert(Self(names(abilities).collect()));
+        extensions.insert(Self(names(scopes).collect()));
     }
 }
 
-/// Require abilities in addition to the user's normal permissions. Guests get a `401` on API
-/// routes. A token without the required abilities gets a `403`. Sessions have every ability.
+/// Require token scopes in addition to the user's normal permissions. Guests get a `401` on API
+/// routes. A token without the required scopes gets a `403`. Sessions have every scope.
 ///
 /// ```no_run
 /// # use laravel::routing::Router;
 /// # async fn index() {}
 /// # fn routes(route: &mut Router) {
-/// use laravel::auth::CheckAbilities;
+/// use laravel::auth::RequireScopes;
 ///
-/// route.get("/orders", index).middleware(CheckAbilities::all(["orders:read"]));
+/// route.get("/orders", index).middleware(RequireScopes::all(["orders:read"]));
 /// # }
 /// ```
 #[derive(Debug, Clone)]
-pub struct CheckAbilities(Requirement);
+pub struct RequireScopes(Requirement);
 
 #[derive(Debug, Clone)]
 enum Requirement {
@@ -57,44 +57,44 @@ enum Requirement {
     Any(Vec<String>),
 }
 
-impl CheckAbilities {
-    /// Require every listed ability.
-    pub fn all(abilities: impl IntoIterator<Item = impl AsRef<str>>) -> Self {
-        Self(Requirement::All(names(abilities).collect()))
+impl RequireScopes {
+    /// Require every listed scope.
+    pub fn all(scopes: impl IntoIterator<Item = impl AsRef<str>>) -> Self {
+        Self(Requirement::All(names(scopes).collect()))
     }
 
-    /// Require at least one listed ability.
-    pub fn any(abilities: impl IntoIterator<Item = impl AsRef<str>>) -> Self {
-        Self(Requirement::Any(names(abilities).collect()))
+    /// Require at least one listed scope.
+    pub fn any(scopes: impl IntoIterator<Item = impl AsRef<str>>) -> Self {
+        Self(Requirement::Any(names(scopes).collect()))
     }
 }
 
-fn names(abilities: impl IntoIterator<Item = impl AsRef<str>>) -> impl Iterator<Item = String> {
-    abilities.into_iter().map(|ability| ability.as_ref().to_owned())
+fn names(scopes: impl IntoIterator<Item = impl AsRef<str>>) -> impl Iterator<Item = String> {
+    scopes.into_iter().map(|scope| scope.as_ref().to_owned())
 }
 
-impl Middleware for CheckAbilities {
+impl Middleware for RequireScopes {
     async fn handle(&self, request: Request, next: Next) -> Result<Response> {
-        let abilities = if request.extension::<super::ErasedRequestUser>().is_some() {
+        let scopes = if request.extension::<super::ErasedRequestUser>().is_some() {
             request
-                .extension::<PresetAbilities>()
-                .map_or(Abilities::All, |preset| preset.0.clone())
+                .extension::<PresetScopes>()
+                .map_or(Scopes::All, |preset| preset.0.clone())
         } else {
             let registry = super::services(&request.parts().extensions)?
                 .resolve::<Registry>()
                 .await?;
             registry
                 .guard()?
-                .abilities(&request)
+                .scopes(&request)
                 .await?
                 .ok_or_else(|| super::middleware::reject_guest(request.parts()))?
         };
         let allowed = match &self.0 {
-            Requirement::All(required) => required.iter().all(|ability| abilities.allows(ability)),
-            Requirement::Any(required) => required.iter().any(|ability| abilities.allows(ability)),
+            Requirement::All(required) => required.iter().all(|scope| scopes.allows(scope)),
+            Requirement::Any(required) => required.iter().any(|scope| scopes.allows(scope)),
         };
         if !allowed {
-            return Err(crate::abort_with(403, "Invalid ability provided."));
+            return Err(crate::abort_with(403, "Invalid scope provided."));
         }
         Ok(next.run(request).await)
     }
@@ -127,7 +127,7 @@ impl TokenConfig {
     }
 }
 
-/// A personal access token's name, abilities, and timestamps. You can serialize it into a page
+/// A personal access token's name, scopes, and timestamps. You can serialize it into a page
 /// or response without exposing the credential or its hash.
 ///
 /// Get one for its owner with [`find`](Self::find), [`of`](Self::of),
@@ -142,7 +142,7 @@ impl TokenConfig {
 ///
 /// async fn issue(user: &User) -> laravel::Result<String> {
 ///     let token = PersonalAccessToken::create(user, "Deploy script")
-///         .abilities(["deployments:create"])
+///         .scopes(["deployments:create"])
 ///         .expires_in(30.days())
 ///         .await?;
 ///
@@ -157,7 +157,7 @@ pub struct PersonalAccessToken {
     /// The name it was created with, such as the device it was issued to.
     pub name: String,
     /// What the token may do.
-    pub abilities: Abilities,
+    pub scopes: Scopes,
     /// When the token last authenticated a request, to the minute.
     pub last_used_at: Option<Timestamp>,
     /// When the token stops working. `None` for a token that doesn't expire.
@@ -167,60 +167,60 @@ pub struct PersonalAccessToken {
 }
 
 impl PersonalAccessToken {
-    /// Whether the token has the ability, such as `orders:create`.
-    pub fn can(&self, ability: impl AsRef<str>) -> bool {
-        self.abilities.allows(ability.as_ref())
+    /// Whether the token has the scope, such as `orders:create`.
+    pub fn can(&self, scope: impl AsRef<str>) -> bool {
+        self.scopes.allows(scope.as_ref())
     }
 }
 
-/// What a token may do: every ability, or only the abilities listed. Abilities are strings that
+/// What a token may do: every scope, or only the scopes listed. Scopes are strings that
 /// the application chooses, such as `orders:read`.
 ///
-/// It serializes as the list, with `["*"]` for every ability, and it collects from a list in the
+/// It serializes as the list, with `["*"]` for every scope, and it collects from a list in the
 /// same way:
 ///
 /// ```
-/// use laravel::auth::Abilities;
+/// use laravel::auth::Scopes;
 ///
-/// assert_eq!(["*"].into_iter().collect::<Abilities>(), Abilities::All);
-/// assert!(["orders:read"].into_iter().collect::<Abilities>().allows("orders:read"));
+/// assert_eq!(["*"].into_iter().collect::<Scopes>(), Scopes::All);
+/// assert!(["orders:read"].into_iter().collect::<Scopes>().allows("orders:read"));
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Abilities {
-    /// Every ability.
+pub enum Scopes {
+    /// Every scope.
     All,
-    /// Only these abilities.
+    /// Only these scopes.
     Only(BTreeSet<String>),
 }
 
-impl Abilities {
-    /// Whether these abilities include `ability`.
+impl Scopes {
+    /// Whether these scopes include `scope`.
     #[must_use]
-    pub fn allows(&self, ability: &str) -> bool {
+    pub fn allows(&self, scope: &str) -> bool {
         match self {
             Self::All => true,
-            Self::Only(abilities) => abilities.contains(ability),
+            Self::Only(scopes) => scopes.contains(scope),
         }
     }
 }
 
-impl<S: Into<String>> FromIterator<S> for Abilities {
-    fn from_iter<I: IntoIterator<Item = S>>(abilities: I) -> Self {
-        let abilities: BTreeSet<String> = abilities.into_iter().map(Into::into).collect();
+impl<S: Into<String>> FromIterator<S> for Scopes {
+    fn from_iter<I: IntoIterator<Item = S>>(scopes: I) -> Self {
+        let scopes: BTreeSet<String> = scopes.into_iter().map(Into::into).collect();
 
-        if abilities.contains("*") {
+        if scopes.contains("*") {
             Self::All
         } else {
-            Self::Only(abilities)
+            Self::Only(scopes)
         }
     }
 }
 
-impl Serialize for Abilities {
+impl Serialize for Scopes {
     fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
         match self {
             Self::All => ["*"].serialize(serializer),
-            Self::Only(abilities) => abilities.serialize(serializer),
+            Self::Only(scopes) => scopes.serialize(serializer),
         }
     }
 }
@@ -295,7 +295,7 @@ pub struct TokenInsert {
     pub user_id: Value,
     pub name: String,
     pub hash: String,
-    pub abilities: Abilities,
+    pub scopes: Scopes,
     pub expires_at: Option<Timestamp>,
     pub created_at: Timestamp,
 }
@@ -315,8 +315,8 @@ async fn owner<U: Authenticatable>(user: &U) -> Result<serde_json::Value> {
 
 impl PersonalAccessToken {
     /// Create a token for `user`, named `name`, such as the device it's for. Await the result
-    /// to store the token. It has every ability and never expires, unless
-    /// [`abilities`](PendingAccessToken::abilities) and
+    /// to store the token. It has every scope and never expires, unless
+    /// [`scopes`](PendingAccessToken::scopes) and
     /// [`expires_in`](PendingAccessToken::expires_in) say otherwise.
     ///
     /// # Errors
@@ -327,7 +327,7 @@ impl PersonalAccessToken {
         PendingAccessToken {
             user,
             name: name.into(),
-            abilities: Abilities::All,
+            scopes: Scopes::All,
             expires_in: None,
         }
     }
@@ -378,7 +378,7 @@ impl PersonalAccessToken {
 pub struct PendingAccessToken<'a, U> {
     user: &'a U,
     name: String,
-    abilities: Abilities,
+    scopes: Scopes,
     expires_in: Option<ZonedDateTimeArithmetic>,
 }
 
@@ -386,20 +386,20 @@ impl<U> fmt::Debug for PendingAccessToken<'_, U> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PendingAccessToken")
             .field("name", &self.name)
-            .field("abilities", &self.abilities)
+            .field("scopes", &self.scopes)
             .finish_non_exhaustive()
     }
 }
 
 impl<U> PendingAccessToken<'_, U> {
-    /// Give the token only these abilities, such as `["orders:read"]`. `["*"]` gives it every
-    /// ability, as leaving this out does.
-    pub fn abilities<I>(mut self, abilities: I) -> Self
+    /// Give the token only these scopes, such as `["orders:read"]`. `["*"]` gives it every
+    /// scope, as leaving this out does.
+    pub fn scopes<I>(mut self, scopes: I) -> Self
     where
         I: IntoIterator,
         I::Item: AsRef<str>,
     {
-        self.abilities = names(abilities).collect();
+        self.scopes = names(scopes).collect();
         self
     }
 
@@ -439,7 +439,7 @@ impl<U: Authenticatable> PendingAccessToken<'_, U> {
                 user_id,
                 name: self.name,
                 hash: hash(&config.prefix, &entropy),
-                abilities: self.abilities,
+                scopes: self.scopes,
                 expires_at,
                 created_at: now.timestamp(),
             })

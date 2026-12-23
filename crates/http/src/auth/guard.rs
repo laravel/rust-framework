@@ -14,9 +14,9 @@ use super::events::{
     AttemptingLogin, CredentialsValidated, CurrentDeviceLoggedOut, LoggedIn, LoggedOut, LoginFailed, LoginThrottled,
     OtherDevicesLoggedOut, UserAuthenticated,
 };
-#[cfg(feature = "database")]
-use super::{Abilities, PersonalAccessToken, PresetAbilities, tokens};
 use super::{Ability, Authenticatable, ErasedGuard, Provider, Registry, ResolveProvider, SESSION_KEY};
+#[cfg(feature = "database")]
+use super::{PersonalAccessToken, PresetScopes, Scopes, tokens};
 use crate::container::Services;
 use crate::context::Internals;
 use crate::cookie::{Cookie, EncryptCookies, QueuedCookies, Removal};
@@ -69,8 +69,8 @@ impl<U: Authenticatable> ErasedGuard for Definition<U> {
     }
 
     #[cfg(feature = "database")]
-    fn abilities<'a>(&'a self, request: &'a Request) -> BoxFuture<'a, Result<Option<Abilities>>> {
-        Box::pin(async move { Auth::<U>::of(request.parts()).await?.abilities().await })
+    fn scopes<'a>(&'a self, request: &'a Request) -> BoxFuture<'a, Result<Option<Scopes>>> {
+        Box::pin(async move { Auth::<U>::of(request.parts()).await?.scopes().await })
     }
 
     fn user_type(&self) -> &'static str {
@@ -228,17 +228,17 @@ impl AuthCache {
     }
 }
 
-/// Whether the current request's token allows `ability` for `user`.
+/// Whether the current request's token allows `scope` for `user`.
 ///
 /// Checks the loaded `Auth<U>` in the active request's [`AuthCache`]. When `user` is authenticated
-/// by a personal access token (or `acting_as(..).with_abilities(..)` in a test), returns whether
-/// that token allows `ability`. For browser sessions, other users, or calls outside a request,
+/// by a personal access token (or `acting_as(..).with_scopes(..)` in a test), returns whether
+/// that token allows `scope`. For browser sessions, other users, or calls outside a request,
 /// returns `true`.
 #[must_use]
-pub(crate) fn user_token_can<U: Authenticatable>(user: &U, ability: &str) -> bool {
+pub(crate) fn user_token_can<U: Authenticatable>(user: &U, scope: &str) -> bool {
     #[cfg(not(feature = "database"))]
     {
-        let _ = (user, ability);
+        let _ = (user, scope);
         true
     }
     #[cfg(feature = "database")]
@@ -256,12 +256,8 @@ pub(crate) fn user_token_can<U: Authenticatable>(user: &U, ability: &str) -> boo
         };
         let loaded = auth.current().user.clone();
         match loaded {
-            Loaded::Token(loaded_user, token) if loaded_user.auth_id() == user.auth_id() => {
-                token.abilities.allows(ability)
-            }
-            Loaded::Limited(loaded_user, abilities) if loaded_user.auth_id() == user.auth_id() => {
-                abilities.allows(ability)
-            }
+            Loaded::Token(loaded_user, token) if loaded_user.auth_id() == user.auth_id() => token.scopes.allows(scope),
+            Loaded::Limited(loaded_user, scopes) if loaded_user.auth_id() == user.auth_id() => scopes.allows(scope),
             _ => true,
         }
     }
@@ -369,7 +365,7 @@ enum Loaded<U> {
     #[cfg(feature = "database")]
     Token(Arc<U>, Arc<PersonalAccessToken>),
     #[cfg(feature = "database")]
-    Limited(Arc<U>, Arc<Abilities>),
+    Limited(Arc<U>, Arc<Scopes>),
 }
 
 /// Whether a login and password are valid. An invalid check holds the user that the login belongs
@@ -542,8 +538,8 @@ impl<U: Authenticatable> Auth<U> {
 
         let user = match preset {
             #[cfg(feature = "database")]
-            Some(user) if let Some(abilities) = extensions.get::<PresetAbilities>() => {
-                Loaded::Limited(Arc::new(user), Arc::new(abilities.0.clone()))
+            Some(user) if let Some(scopes) = extensions.get::<PresetScopes>() => {
+                Loaded::Limited(Arc::new(user), Arc::new(scopes.0.clone()))
             }
             Some(user) => Loaded::User(Arc::new(user)),
             None if guest => Loaded::Guest,
@@ -600,27 +596,24 @@ impl<U: Authenticatable> Auth<U> {
         })
     }
 
-    /// Whether the token allows this ability. A session allows every ability and a guest has none.
+    /// Whether the token allows this scope. A session allows every scope and a guest has none.
     /// Check the user's policy separately with [`can`](Self::can).
     ///
     /// # Errors
     ///
     /// Fails when [`user`](Self::user) fails.
     #[cfg(feature = "database")]
-    pub async fn token_can(&self, ability: impl AsRef<str>) -> Result<bool> {
-        Ok(self
-            .abilities()
-            .await?
-            .is_some_and(|abilities| abilities.allows(ability.as_ref())))
+    pub async fn token_can(&self, scope: impl AsRef<str>) -> Result<bool> {
+        Ok(self.scopes().await?.is_some_and(|scopes| scopes.allows(scope.as_ref())))
     }
 
     #[cfg(feature = "database")]
-    async fn abilities(&self) -> Result<Option<Abilities>> {
+    async fn scopes(&self) -> Result<Option<Scopes>> {
         self.user().await?;
         Ok(match &self.current().user {
-            Loaded::Token(_, token) => Some(token.abilities.clone()),
-            Loaded::Limited(_, abilities) => Some((**abilities).clone()),
-            Loaded::User(_) => Some(Abilities::All),
+            Loaded::Token(_, token) => Some(token.scopes.clone()),
+            Loaded::Limited(_, scopes) => Some((**scopes).clone()),
+            Loaded::User(_) => Some(Scopes::All),
             Loaded::Guest | Loaded::NotYet => None,
         })
     }

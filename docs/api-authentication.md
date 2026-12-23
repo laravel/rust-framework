@@ -4,10 +4,10 @@
 - [Getting started](#getting-started)
     - [The tokens table](#the-tokens-table)
 - [Issuing tokens](#issuing-tokens)
-    - [Token abilities](#token-abilities)
+    - [Token scopes](#token-scopes)
     - [Token expiration](#token-expiration)
 - [Protecting routes](#protecting-routes)
-    - [Checking abilities](#checking-abilities)
+    - [Checking scopes](#checking-scopes)
 - [Revoking tokens](#revoking-tokens)
     - [Pruning expired tokens](#pruning-expired-tokens)
 - [Authenticating mobile apps](#mobile-apps)
@@ -21,7 +21,7 @@
 
 Laravel provides built-in personal access tokens and cookie-based session authentication for authenticating routes in `src/routes/api.rs`, whether they are called by mobile applications, scripts, third-party integrations, or your own single-page app, all using your existing user provider and `Authenticate` middleware.
 
-Inspired by GitHub's personal access tokens, Laravel lets each user generate multiple API tokens for their account from an account settings screen without the complexity of OAuth. You may grant each token specific abilities that restrict what it can do, and revoke individual tokens at any time. Tokens are stored hashed in a single database table and authenticate incoming requests through the `Authorization: Bearer` header.
+Inspired by GitHub's personal access tokens, Laravel lets each user generate multiple API tokens for their account from an account settings screen without the complexity of OAuth. You may grant each token specific scopes that restrict what it can do, and revoke individual tokens at any time. Tokens are stored hashed in a single database table and authenticate incoming requests through the `Authorization: Bearer` header.
 
 > [!NOTE]
 > You are not required to use Laravel's built-in personal access tokens. If you prefer your own API token format, key header, or signed credential scheme, you may register a custom [request guard](authentication.md#request-guards) to authenticate incoming API requests however your application requires.
@@ -76,7 +76,7 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
 
             table.string("name");
             table.string("token").length(64);
-            table.text("abilities");
+            table.text("scopes");
             table.timestamp("last_used_at").nullable();
             table.timestamp("expires_at").nullable().index();
             table.timestamp("created_at");
@@ -119,22 +119,22 @@ Awaiting `create` gives you a `NewAccessToken`. Its `token()` method returns the
 
 Laravel stores a SHA-256 hash of the credential. Only `NewAccessToken` gives you the plain text, so display it to the user immediately after creating the token and ask them to store it somewhere safe.
 
-<a name="token-abilities"></a>
-### Token abilities
+<a name="token-scopes"></a>
+### Token scopes
 
-By default, a personal access token is granted every ability. If you want to restrict what a token is allowed to do (similar to OAuth scopes), chain `.abilities(...)` when creating it:
+By default, a personal access token is granted every scope. If you want to restrict what a token is allowed to do, chain `.scopes(...)` when creating it:
 
 ```rust
 use laravel::auth::PersonalAccessToken;
 
 let token = PersonalAccessToken::create(&user, &form.name)
-    .abilities(["orders:read"])
+    .scopes(["orders:read"])
     .await?;
 ```
 
-You choose the names of your abilities and [check them](#checking-abilities) on the routes or inside the handlers that require them.
+You choose the names of your scopes and [check them](#checking-scopes) on the routes or inside the handlers and policies that require them.
 
-In an account settings UI, you'll typically display the available abilities as checkboxes and let the user choose which permissions to grant the new token. Validate the submitted list against your application's allowed abilities before passing it to `abilities`:
+In an account settings UI, you'll typically display the available scopes as checkboxes and let the user choose which permissions to grant the new token. Validate the submitted list against your application's allowed scopes before passing it to `scopes`:
 
 ```rust
 use laravel::auth::PersonalAccessToken;
@@ -151,7 +151,7 @@ pub struct CreateToken {
         distinct,
         each(one_of(["orders:read", "orders:create", "orders:delete"])),
     )]
-    abilities: Vec<String>,
+    scopes: Vec<String>,
 }
 
 pub async fn store(
@@ -159,7 +159,7 @@ pub async fn store(
     form: Valid<CreateToken>,
 ) -> laravel::Result<Json<Value>> {
     let token = PersonalAccessToken::create(&user, &form.name)
-        .abilities(&form.abilities)
+        .scopes(&form.scopes)
         .await?;
 
     Ok(Json(json!({
@@ -179,7 +179,7 @@ use laravel::auth::PersonalAccessToken;
 use laravel::prelude::*;
 
 let token = PersonalAccessToken::create(&user, "Trial import")
-    .abilities(["orders:create"])
+    .scopes(["orders:create"])
     .expires_in(30.days())
     .await?;
 ```
@@ -212,26 +212,26 @@ Laravel looks up the token and asks the user provider for its owner. A valid tok
 
 When Laravel returns a `401` response, your client can check the `WWW-Authenticate` header to decide what to do next. A value of `Bearer` asks the client to send a token. If the client sent an invalid, expired, or revoked token, the header reads `Bearer error="invalid_token"`. Ask the user for a new token before retrying the request.
 
-<a name="checking-abilities"></a>
-### Checking abilities
+<a name="checking-scopes"></a>
+### Checking scopes
 
-When you assign [abilities](#token-abilities) to a token, you can enforce them directly on your routes using the `CheckAbilities` middleware. For example, you might allow a read-only integration to list orders while preventing it from creating new ones. Use `CheckAbilities::all` to require every ability in a list, or `CheckAbilities::any` to require at least one of them:
+When you assign [scopes](#token-scopes) to a token, you can enforce them directly on your routes using the `RequireScopes` middleware. For example, you might allow a read-only integration to list orders while preventing it from creating new ones. Use `RequireScopes::all` to require every scope in a list, or `RequireScopes::any` to require at least one of them:
 
 ```rust
-use laravel::auth::{Authenticate, CheckAbilities};
+use laravel::auth::{Authenticate, RequireScopes};
 
 route.middleware(Authenticate).group(|route| {
     route
         .get("/orders", orders::index)
-        .middleware(CheckAbilities::all(["orders:read"]));
+        .middleware(RequireScopes::all(["orders:read"]));
 
     route
         .post("/orders", orders::store)
-        .middleware(CheckAbilities::any(["orders:create", "orders:admin"]));
+        .middleware(RequireScopes::any(["orders:create", "orders:admin"]));
 });
 ```
 
-If the token lacks a required ability, Laravel returns a `403` response. You may also check an individual ability directly on the authenticated user with `user.token_can(...)` (or on `Auth<User>` with `auth.token_can(...)`), and inspect the current token with `auth.token()`:
+If the token lacks a required scope, Laravel returns a `403` response. You may also check an individual scope directly on the authenticated user with `user.token_can(...)` (or on `Auth<User>` with `auth.token_can(...)`), and inspect the current token with `auth.token()`:
 
 ```rust
 if user.token_can("orders:create") {
@@ -239,7 +239,7 @@ if user.token_can("orders:create") {
 }
 ```
 
-Abilities limit what a token can do on behalf of its owner, so you should still use a [policy](authorization.md) to verify the user's own permissions. For requests authenticated by a browser session, `user.token_can(...)` always returns `true`, allowing the same policy to protect both your web UI and your API routes:
+Scopes limit what a token can do on behalf of its owner, so you should still use a [policy](authorization.md) to verify the user's own permissions. For requests authenticated by a browser session, `user.token_can(...)` always returns `true`, allowing the same policy to protect both your web UI and your API routes:
 
 ```rust
 use laravel::auth::policy;
@@ -267,7 +267,7 @@ use laravel::auth::PersonalAccessToken;
 let tokens = PersonalAccessToken::of(&user).await?;
 ```
 
-You can pass these records to an Inertia page or JSON response without exposing the credentials or their hashes. Each record includes the token's ID, name, abilities, and `created_at`, `last_used_at`, and `expires_at` timestamps. Laravel updates `last_used_at` at most once a minute so a user can see which devices are still active.
+You can pass these records to an Inertia page or JSON response without exposing the credentials or their hashes. Each record includes the token's ID, name, scopes, and `created_at`, `last_used_at`, and `expires_at` timestamps. Laravel updates `last_used_at` at most once a minute so a user can see which devices are still active.
 
 To revoke a single token, look it up through the logged-in user. For example, the handler for `DELETE /tokens/{id}` on your `web` routes might look like this:
 
@@ -444,7 +444,7 @@ const orders = await fetch('https://api.example.com/api/orders', {
 <a name="testing"></a>
 ## Testing
 
-To test which routes a token with specific abilities may call, use `acting_as` with `with_abilities` in a [feature test](testing.md). The test doesn't need to create a token:
+To test which routes a token with specific scopes may call, use `acting_as` with `with_scopes` in a [feature test](testing.md). The test doesn't need to create a token:
 
 ```rust
 use laravel::testing::prelude::*;
@@ -457,7 +457,7 @@ async fn the_export_cannot_create_orders(
 
     app.post("/api/orders")
         .acting_as(&user)
-        .with_abilities(["orders:read"])
+        .with_scopes(["orders:read"])
         .await
         .assert_forbidden();
 
@@ -465,13 +465,13 @@ async fn the_export_cannot_create_orders(
 }
 ```
 
-Without `with_abilities`, the user has every ability. To test authentication, expiration, or revocation, create a real token for your test user and send it with `token` instead:
+Without `with_scopes`, the user has every scope. To test authentication, expiration, or revocation, create a real token for your test user and send it with `token` instead:
 
 ```rust
 use laravel::auth::PersonalAccessToken;
 
 let token = PersonalAccessToken::create(&user, "Nightly export")
-    .abilities(["orders:read"])
+    .scopes(["orders:read"])
     .await?;
 
 app.get("/api/orders").token(token.plain_text()).await.assert_ok();

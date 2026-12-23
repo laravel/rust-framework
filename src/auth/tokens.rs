@@ -8,7 +8,7 @@ use crate::db::{self, Builder, FromRow, Row, col, values};
 use crate::error::Result;
 
 const TABLE: &str = "personal_access_tokens";
-const COLUMNS: [&str; 6] = ["id", "name", "abilities", "last_used_at", "expires_at", "created_at"];
+const COLUMNS: [&str; 6] = ["id", "name", "scopes", "last_used_at", "expires_at", "created_at"];
 
 fn tokens() -> Builder {
     // A replica may still have a token its owner just revoked...
@@ -35,7 +35,7 @@ impl TokenStore for DatabaseTokens {
                         user_id: db::user_id_value(&token.user_id),
                         name: &token.name,
                         token: token.hash,
-                        abilities: serde_json::to_string(&token.abilities)?,
+                        scopes: serde_json::to_string(&token.scopes)?,
                         expires_at: expires_at,
                         created_at: created_at,
                     },
@@ -46,7 +46,7 @@ impl TokenStore for DatabaseTokens {
             Ok(PersonalAccessToken {
                 id,
                 name: token.name,
-                abilities: token.abilities,
+                scopes: token.scopes,
                 last_used_at: None,
                 expires_at,
                 created_at,
@@ -105,12 +105,12 @@ struct Record(PersonalAccessToken);
 
 impl FromRow for Record {
     fn from_row(row: &Row) -> Result<Self> {
-        let abilities: String = row.try_get("abilities")?;
+        let scopes: String = row.try_get("scopes")?;
 
         Ok(Self(PersonalAccessToken {
             id: row.try_get("id")?,
             name: row.try_get("name")?,
-            abilities: serde_json::from_str::<Vec<String>>(&abilities)?.into_iter().collect(),
+            scopes: serde_json::from_str::<Vec<String>>(&scopes)?.into_iter().collect(),
             last_used_at: row.try_get("last_used_at")?,
             expires_at: row.try_get("expires_at")?,
             created_at: row.try_get("created_at")?,

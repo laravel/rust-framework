@@ -1,8 +1,8 @@
 use std::sync::LazyLock;
 
 use laravel::auth::{
-    Abilities, Auth, Authenticatable, Authenticate, Authenticated, CheckAbilities, Passwords, PersonalAccessToken,
-    RememberToken,
+    Auth, Authenticatable, Authenticate, Authenticated, Passwords, PersonalAccessToken, RememberToken, RequireScopes,
+    Scopes,
 };
 use laravel::config::database::ConnectionConfig;
 use laravel::foundation::ApplicationBuilder;
@@ -154,10 +154,10 @@ fn configure_on(connection: ConnectionConfig) -> ApplicationBuilder {
                         .middleware(Throttle::new(Limit::per_minute(1)));
                     route
                         .get("/orders", || async { "orders" })
-                        .middleware(CheckAbilities::all(["orders:read"]));
+                        .middleware(RequireScopes::all(["orders:read"]));
                     route
                         .post("/orders", || async { "created" })
-                        .middleware(CheckAbilities::any(["orders:create", "orders:admin"]));
+                        .middleware(RequireScopes::any(["orders:create", "orders:admin"]));
                 });
             });
         })
@@ -190,12 +190,12 @@ async fn with_users(builder: ApplicationBuilder) -> laravel::Result<(Application
     Ok((app, taylor, abigail))
 }
 
-async fn token_for(app: &Application, user: &User, abilities: &[&str]) -> laravel::Result<String> {
+async fn token_for(app: &Application, user: &User, scopes: &[&str]) -> laravel::Result<String> {
     let user = user.clone();
-    let abilities: Vec<String> = abilities.iter().map(|ability| (*ability).to_owned()).collect();
+    let scopes: Vec<String> = scopes.iter().map(|scope| (*scope).to_owned()).collect();
 
     app.scope(async move || {
-        let token = PersonalAccessToken::create(&user, "test").abilities(abilities).await?;
+        let token = PersonalAccessToken::create(&user, "test").scopes(scopes).await?;
 
         Ok(token.plain_text().to_owned())
     })
@@ -337,7 +337,7 @@ async fn tokens_store_only_their_sha256() -> laravel::Result<()> {
     let stored: Vec<(String, String)> = app
         .scope(async || {
             laravel::db::table("personal_access_tokens")
-                .select(["token", "abilities"])
+                .select(["token", "scopes"])
                 .get()
                 .await
         })
@@ -360,7 +360,7 @@ async fn tokens_store_only_their_sha256() -> laravel::Result<()> {
 }
 
 #[tokio::test]
-async fn abilities_limit_what_a_token_may_do() -> laravel::Result<()> {
+async fn scopes_limit_what_a_token_may_do() -> laravel::Result<()> {
     let (app, taylor, _) = with_users(configure()).await?;
     let reader = token_for(&app, &taylor, &["orders:read"]).await?;
     let admin = token_for(&app, &taylor, &["orders:admin", "orders:cancel"]).await?;
@@ -372,7 +372,7 @@ async fn abilities_limit_what_a_token_may_do() -> laravel::Result<()> {
         .await
         .assert_forbidden()
         .assert_header_missing("www-authenticate")
-        .assert_see("Invalid ability provided.");
+        .assert_see("Invalid scope provided.");
     app.get("/api/orders").token(&admin).await.assert_forbidden();
     app.post("/api/orders").token(&admin).await.assert_ok();
     app.get("/api/orders").token(&everything).await.assert_ok();
@@ -464,23 +464,23 @@ async fn browser_logout_and_password_resets_leave_personal_access_tokens_valid()
 }
 
 #[tokio::test]
-async fn tests_act_as_a_user_with_every_ability_or_only_some() -> laravel::Result<()> {
+async fn tests_act_as_a_user_with_every_scope_or_only_some() -> laravel::Result<()> {
     let (app, taylor, _) = with_users(configure()).await?;
 
     app.post("/api/orders").acting_as(&taylor).await.assert_ok();
     app.post("/api/orders")
         .acting_as(&taylor)
-        .with_abilities(["orders:create"])
+        .with_scopes(["orders:create"])
         .await
         .assert_ok();
     app.get("/api/orders")
         .acting_as(&taylor)
-        .with_abilities(["orders:create"])
+        .with_scopes(["orders:create"])
         .await
         .assert_forbidden();
     app.get("/api/can-cancel")
         .acting_as(&taylor)
-        .with_abilities(["orders:read"])
+        .with_scopes(["orders:read"])
         .await
         .assert_see("false");
     app.get("/api/orders").await.assert_unauthorized();
@@ -549,8 +549,8 @@ async fn tokens_are_found_and_revoked_only_through_their_owner() -> laravel::Res
     app.scope(async || {
         let tokens = PersonalAccessToken::of(&taylor).await?;
         assert_eq!(tokens.iter().map(|token| token.id).collect::<Vec<_>>(), [1, 2]);
-        assert_eq!(tokens[0].abilities, ["orders:read"].into_iter().collect::<Abilities>());
-        assert_eq!(serde_json::to_value(&tokens[1])?["abilities"], json!(["*"]));
+        assert_eq!(tokens[0].scopes, ["orders:read"].into_iter().collect::<Scopes>());
+        assert_eq!(serde_json::to_value(&tokens[1])?["scopes"], json!(["*"]));
         assert!(serde_json::to_value(&tokens[1])?.get("token").is_none());
 
         assert!(PersonalAccessToken::find(&abigail, 1).await?.is_none());
@@ -860,7 +860,7 @@ async fn user_token_can_works_in_policies_for_tokens_sessions_and_tests() -> lar
     let read_only = token_for(&app, &taylor, &["orders:read"]).await?;
     let writable = token_for(&app, &taylor, &["orders:update"]).await?;
 
-    // Token with ability and matching owner succeeds; missing ability or wrong owner fails...
+    // Token with scope and matching owner succeeds; missing scope or wrong owner fails...
     app.post(format!("/api/orders/{}", taylor.id))
         .token(&writable)
         .await
@@ -885,15 +885,15 @@ async fn user_token_can_works_in_policies_for_tokens_sessions_and_tests() -> lar
         .await
         .assert_forbidden();
 
-    // Test acting_as with_abilities respects user.token_can(..)...
+    // Test acting_as with_scopes respects user.token_can(..)...
     app.post(format!("/api/orders/{}", taylor.id))
         .acting_as(&taylor)
-        .with_abilities(["orders:read"])
+        .with_scopes(["orders:read"])
         .await
         .assert_forbidden();
     app.post(format!("/api/orders/{}", taylor.id))
         .acting_as(&taylor)
-        .with_abilities(["orders:update"])
+        .with_scopes(["orders:update"])
         .await
         .assert_ok();
 
