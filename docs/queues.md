@@ -1395,6 +1395,24 @@ laravel queue:retry all
 
 When you retry a [unique job](#unique-jobs), Laravel takes a fresh lock. If another dispatch holds the lock, `queue:retry` leaves the failed job in place so you can retry it later.
 
+Sometimes you may want to retry a job without shell access. For example, an operations page might list failed imports beside a "Retry" button for your support team. In the button's handler, pass the job's ID to `queue::retry`, which returns `false` when no failed job has that ID, such as when a teammate has already retried it:
+
+```rust
+use laravel::queue::{self, JobId};
+
+pub async fn retry(Params(id): Params<JobId>) -> laravel::Result<Redirect> {
+    if !queue::retry(id).await? {
+        return Err(laravel::abort(404));
+    }
+
+    Ok(Redirect::back())
+}
+```
+
+To build the list itself, query the `failed_jobs` table with the [query builder](queries.md). The `job_id` column holds the ID that `queue::retry` expects.
+
+If the job can't be retried, `queue::retry` returns an error and leaves the failed job in place. This happens when another dispatch holds a unique job's lock, or when the job belongs to a cancelled [batch](#job-batches), which includes any batch without `allow_failures` once one of its jobs fails.
+
 To delete a single failed job, pass its ID to `queue:forget`. To clear the entire table, run `queue:flush`, or pass `--hours=48` to delete only jobs that failed more than 48 hours ago. You can schedule `queue:flush` to keep the table manageable:
 
 ```shell

@@ -26,6 +26,8 @@ mod payload;
 mod queueable;
 #[cfg(feature = "redis")]
 mod redis;
+#[cfg(feature = "database")]
+mod retry;
 #[cfg(feature = "sqs")]
 mod sqs;
 mod worker;
@@ -80,6 +82,8 @@ pub use self::payload::{Outcome, Payload, Place, Ran};
 pub use self::queueable::{MissingModels, Queueable};
 #[doc(hidden)]
 pub use self::queueable::{restore_error, store as store_queueable};
+#[cfg(feature = "database")]
+pub use self::retry::retry;
 
 /// What `#[derive(Queueable)]` expands to.
 #[doc(hidden)]
