@@ -337,17 +337,37 @@ macro_rules! unsigned {
 
 unsigned!(u8, u16, u32, usize);
 
-macro_rules! parse_string {
-    ($($type:ty),+) => { $(
+impl Decode for Ulid {
+    fn decode(row: &Row, index: usize) -> Result<Self> {
+        Ok(String::decode(row, index)?.parse()?)
+    }
+}
+
+impl Decode for IpAddr {
+    fn decode(row: &Row, index: usize) -> Result<Self> {
+        match &row.0 {
+            #[cfg(feature = "database-postgres")]
+            DriverRow::Postgres(row) => row.decode_ip(index),
+            #[cfg(any(feature = "database-mysql", feature = "database-sqlite"))]
+            _ => Ok(String::decode(row, index)?.parse()?),
+        }
+    }
+}
+
+macro_rules! ip_version {
+    ($($type:ty => $version:ident $name:literal),+ $(,)?) => { $(
         impl Decode for $type {
             fn decode(row: &Row, index: usize) -> Result<Self> {
-                Ok(String::decode(row, index)?.parse()?)
+                match IpAddr::decode(row, index)? {
+                    IpAddr::$version(address) => Ok(address),
+                    address => Err(crate::error::fail(format!("`{address}` isn't an {} address", $name))),
+                }
             }
         }
     )+ };
 }
 
-parse_string!(IpAddr, Ipv4Addr, Ipv6Addr, Ulid);
+ip_version!(Ipv4Addr => V4 "IPv4", Ipv6Addr => V6 "IPv6");
 
 impl<T: serde::de::DeserializeOwned> Decode for Json<T> {
     fn decode(row: &Row, index: usize) -> Result<Self> {

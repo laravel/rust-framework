@@ -7,10 +7,11 @@ use std::sync::Arc;
 use super::expr::{
     Aggregate, Arithmetic, Case, ColumnName, ColumnRef, Condition, ConditionKind, Escape, Expr, ExprKind, Function,
     JsonKey, JsonPath, List, Operator, Order, Raw, RawPart, Search, SearchMode, Selection, Source, SourceKind, Target,
-    Values, union_alias,
+    Values, excluded, union_alias,
 };
 use super::{Direction, JoinKind, Lock, Select, Strength, Wait};
 use crate::Result;
+use crate::db::driver::error::UPSERT_MISMATCH;
 use crate::db::identifier::push_quoted;
 use crate::db::{Driver, Value};
 
@@ -1287,92 +1288,136 @@ impl Compiler<'_> {
                     _ => None,
                 })
                 .collect();
-            self.json_write(name, &writes)?;
+            self.json_write(name, 0, &writes)?;
         }
 
         Ok(())
     }
 
-    /// Writes `writes` into the JSON column `name`. A column that holds NULL starts from an empty
-    /// document, an array when the first path starts with an index, because the database's JSON
-    /// functions return NULL for a NULL document.
-    fn json_write(&mut self, name: &str, writes: &[(&[JsonKey], &Expr)]) -> Result<()> {
-        let array = writes
-            .first()
-            .is_some_and(|(json, _)| matches!(json.first(), Some(JsonKey::Index(_))));
-        match self.driver {
-            Driver::Postgres => {
-                self.sql.push_str(&"jsonb_set(".repeat(writes.len()));
-                self.sql.push_str("coalesce(");
-                self.identifier(name);
-                self.sql.push_str(if array {
-                    "::jsonb, '[]'::jsonb)"
-                } else {
-                    "::jsonb, '{}'::jsonb)"
-                });
-                for (json, value) in writes {
-                    self.sql.push_str(", '{");
-                    for (index, key) in json.iter().enumerate() {
-                        self.separator(index, ",");
-                        match key {
-                            JsonKey::Key(key) => {
-                                let _ = write!(self.sql, "\"{}\"", json_key(key)?);
-                            }
-                            JsonKey::Index(index) => {
-                                let _ = write!(self.sql, "{index}");
-                            }
-                        }
-                    }
-                    self.sql.push_str("}', ");
-                    match &value.0 {
-                        ExprKind::Value(value) => self.bind(Value::Json(Some(value.to_encoded_json()?))),
-                        _ => {
-                            self.sql.push_str("coalesce(to_jsonb(");
-                            self.expr(value)?;
-                            self.sql.push_str("), 'null'::jsonb)");
-                        }
-                    }
-                    self.sql.push(')');
-                }
-            }
-            Driver::MySql | Driver::MariaDb | Driver::Sqlite => {
-                self.sql.push_str("json_set(coalesce(");
-                self.identifier(name);
-                self.sql.push_str(match (self.driver, array) {
-                    (Driver::Sqlite, false) => ", '{}')",
-                    (Driver::Sqlite, true) => ", '[]')",
-                    (_, false) => ", json_object())",
-                    (_, true) => ", json_array())",
-                });
-                for (json, value) in writes {
-                    self.sql.push_str(", ");
-                    self.json_path(json)?;
-                    self.sql.push_str(", ");
-                    match (self.driver, &value.0) {
-                        (Driver::Sqlite, ExprKind::Value(value)) => {
-                            self.sql.push_str("json(");
-                            self.bind(Value::Text(Some(value.to_json_string()?.into())));
-                            self.sql.push(')');
-                        }
-                        // MySQL and MariaDB read a fraction in JSON text as a double, so a decimal
-                        // is written as a literal to keep its exact digits.
-                        (_, ExprKind::Value(Value::Decimal(Some(value)))) => {
-                            let _ = write!(self.sql, "{value}");
-                        }
-                        // Any other bound value would be converted from its SQL type, which turns
-                        // dates into MySQL datetimes and bytes into base64 strings, so bind the
-                        // value's JSON text, as PostgreSQL and SQLite do.
-                        (_, ExprKind::Value(value)) => {
-                            self.sql.push_str("json_extract(");
-                            self.bind(Value::Text(Some(value.to_json_string()?.into())));
-                            self.sql.push_str(", '$')");
-                        }
-                        _ => self.expr(value)?,
-                    }
-                }
-                self.sql.push(')');
+    /// The document that the first `depth` keys of every write lead to in the JSON column `name`,
+    /// with the writes in it. Each nested document is set whole, because the databases' JSON
+    /// functions don't create a missing parent.
+    fn json_write(&mut self, name: &str, depth: usize, writes: &[(&[JsonKey], &Expr)]) -> Result<()> {
+        // A write to the whole document replaces the writes before it...
+        let whole = writes.iter().rposition(|(json, _)| json.len() == depth);
+        let nested = &writes[whole.map_or(0, |index| index + 1)..];
+        let mut children: Vec<Vec<(&[JsonKey], &Expr)>> = Vec::new();
+        for write in nested {
+            match children.iter_mut().find(|child| child[0].0[depth] == write.0[depth]) {
+                Some(child) => child.push(*write),
+                None => children.push(vec![*write]),
             }
         }
+
+        let postgres = self.driver == Driver::Postgres;
+        let set = if postgres { "jsonb_set(" } else { "json_set(" };
+        self.sql.push_str(&set.repeat(children.len()));
+        match whole {
+            Some(index) => self.json_value(writes[index].1)?,
+            None => self.json_container(name, &nested[0].0[..depth], &nested[0].0[depth])?,
+        }
+        for child in &children {
+            let key = &child[0].0[depth..=depth];
+            self.sql.push_str(", ");
+            if postgres {
+                self.postgres_json_path(key)?;
+            } else {
+                self.json_path(key)?;
+            }
+            self.sql.push_str(", ");
+            self.json_write(name, depth + 1, child)?;
+            self.sql.push(')');
+        }
+
+        Ok(())
+    }
+
+    /// The object or array at `json` that holds `next`, or an empty one when the path is missing
+    /// or holds a JSON null.
+    fn json_container(&mut self, name: &str, json: &[JsonKey], next: &JsonKey) -> Result<()> {
+        let empty = match next {
+            JsonKey::Key(_) => "{}",
+            JsonKey::Index(_) => "[]",
+        };
+        match self.driver {
+            Driver::Postgres => {
+                self.sql.push_str("coalesce(nullif(");
+                self.identifier(name);
+                self.sql.push_str("::jsonb #> ");
+                self.postgres_json_path(json)?;
+                let _ = write!(self.sql, ", 'null'::jsonb), '{empty}'::jsonb)");
+            }
+            Driver::Sqlite => {
+                self.sql.push_str("coalesce(nullif(");
+                self.identifier(name);
+                self.sql.push_str(" -> ");
+                self.json_path(json)?;
+                let _ = write!(self.sql, ", 'null'), '{empty}')");
+            }
+            Driver::MySql | Driver::MariaDb => {
+                self.sql.push_str("case when json_type(json_extract(");
+                self.identifier(name);
+                self.sql.push_str(", ");
+                self.json_path(json)?;
+                self.sql.push_str(")) <> json_type('null') then json_extract(");
+                self.identifier(name);
+                self.sql.push_str(", ");
+                self.json_path(json)?;
+                let _ = write!(self.sql, ") else json_extract('{empty}', '$') end");
+            }
+        }
+
+        Ok(())
+    }
+
+    /// A value written into a JSON document.
+    fn json_value(&mut self, value: &Expr) -> Result<()> {
+        match (self.driver, &value.0) {
+            (Driver::Postgres, ExprKind::Value(value)) => self.bind(Value::Json(Some(value.to_encoded_json()?))),
+            (Driver::Postgres, _) => {
+                self.sql.push_str("coalesce(to_jsonb(");
+                self.expr(value)?;
+                self.sql.push_str("), 'null'::jsonb)");
+            }
+            (Driver::Sqlite, ExprKind::Value(value)) => {
+                self.sql.push_str("json(");
+                self.bind(Value::Text(Some(value.to_json_string()?.into())));
+                self.sql.push(')');
+            }
+            // MySQL and MariaDB read a fraction in JSON text as a double, so a decimal
+            // is written as a literal to keep its exact digits.
+            (_, ExprKind::Value(Value::Decimal(Some(value)))) => {
+                let _ = write!(self.sql, "{value}");
+            }
+            // Any other bound value would be converted from its SQL type, which turns
+            // dates into MySQL datetimes and bytes into base64 strings, so bind the
+            // value's JSON text, as PostgreSQL and SQLite do.
+            (_, ExprKind::Value(value)) => {
+                self.sql.push_str("json_extract(");
+                self.bind(Value::Text(Some(value.to_json_string()?.into())));
+                self.sql.push_str(", '$')");
+            }
+            _ => self.expr(value)?,
+        }
+
+        Ok(())
+    }
+
+    /// The path that PostgreSQL's `jsonb_set` and `#>` take, such as `'{"options",0}'`.
+    fn postgres_json_path(&mut self, json: &[JsonKey]) -> Result<()> {
+        self.sql.push_str("'{");
+        for (index, key) in json.iter().enumerate() {
+            self.separator(index, ",");
+            match key {
+                JsonKey::Key(key) => {
+                    let _ = write!(self.sql, "\"{}\"", json_key(key)?);
+                }
+                JsonKey::Index(index) => {
+                    let _ = write!(self.sql, "{index}");
+                }
+            }
+        }
+        self.sql.push_str("}'");
 
         Ok(())
     }
@@ -1483,6 +1528,10 @@ impl Compiler<'_> {
                     Driver::MySql => self.sql.push_str(" as `excluded` on duplicate key update "),
                     Driver::MariaDb => self.sql.push_str(" on duplicate key update "),
                 }
+                if matches!(self.driver, Driver::MySql | Driver::MariaDb) {
+                    self.require_unique_match(table, &names, unique_by, updates)?;
+                    self.sql.push_str(", ");
+                }
                 let prev = self.embed_as_query;
                 self.embed_as_query = false;
                 let outcome = self.assignments(updates);
@@ -1502,6 +1551,52 @@ impl Compiler<'_> {
             }
             Returning::Row(_) => return Err(crate::error::fail("MySQL can't return an inserted row")),
         }
+
+        Ok(())
+    }
+
+    /// Writes an assignment that sets the first updated column to itself when the existing row
+    /// matches the incoming one on `unique_by`, and fails the upsert when it doesn't. MySQL and
+    /// MariaDB run an upsert's update for a duplicate in any unique index, and can't name the one
+    /// it's for.
+    fn require_unique_match(
+        &mut self,
+        table: &Source,
+        inserted: &[&str],
+        unique_by: &[Expr],
+        updates: &Values,
+    ) -> Result<()> {
+        let updated = match &updates.0[0].0 {
+            Target::Column(column) => assigned_name(column)?,
+            Target::Json(path) => assigned_name(&path.column)?,
+        };
+        self.identifier(updated);
+        self.sql.push_str(" = case when ");
+        for (index, column) in unique_by.iter().enumerate() {
+            let ExprKind::Column(column) = &column.0 else {
+                return Err(crate::error::fail("`unique_by` columns must be column names"));
+            };
+            let name = assigned_name(column)?;
+            self.separator(index, " and ");
+            self.table("insert", table, false)?;
+            self.sql.push('.');
+            self.identifier(name);
+            self.sql.push_str(" = ");
+            if inserted.contains(&name) {
+                self.expr(&excluded(name))?;
+            } else {
+                // MySQL's alias has only the inserted columns, not one left to its default or generated...
+                self.sql.push_str("values(");
+                self.identifier(name);
+                self.sql.push(')');
+            }
+        }
+        self.sql.push_str(" then ");
+        self.table("insert", table, false)?;
+        self.sql.push('.');
+        self.identifier(updated);
+        // `exp` overflows, and the error repeats this text, which `classify_mysql` recognizes...
+        let _ = write!(self.sql, " when exp(1000 + length('{UPSERT_MISMATCH}')) then null end");
 
         Ok(())
     }

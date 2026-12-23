@@ -823,7 +823,7 @@ impl Ddl {
                 // A `Ulid` binds as text, and PostgreSQL compares a `char(26)` column with text...
                 // as text, which no index on the column serves. A `varchar(26)` uses its index...
                 Type::Ulid => "varchar(26)".into(),
-                Type::IpAddress => "varchar(45)".into(),
+                Type::IpAddress => "inet".into(),
                 Type::MacAddress => "varchar(17)".into(),
                 Type::Geometry => "geometry".into(),
                 Type::Geography => "geography(geometry, 4326)".into(),

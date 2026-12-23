@@ -822,7 +822,12 @@ async fn mariadb_upserts_read_the_new_values_with_values() {
 
     assert_eq!(
         written_sql(&mariadb(), upsert).await,
-        ["insert into `users` (`email`, `name`) values (?, ?) on duplicate key update `name` = values(`name`)"]
+        [
+            "insert into `users` (`email`, `name`) values (?, ?) on duplicate key update \
+             `name` = case when `users`.`email` = values(`email`) then `users`.`name` \
+             when exp(1000 + length('duplicate entry outside the unique columns of the upsert')) then null end, \
+             `name` = values(`name`)"
+        ]
     );
 }
 
@@ -841,24 +846,26 @@ async fn json_path_writes_start_a_null_column_from_an_empty_document() {
     assert_eq!(
         written_sql(&sqlite(), update).await,
         [
-            "update `users` set `options` = json_set(coalesce(`options`, '{}'), '$.\"theme\"', json(?), '$.\"size\"', json(?))"
+            "update `users` set `options` = json_set(json_set(coalesce(nullif(`options` -> '$', 'null'), '{}'), '$.\"theme\"', json(?)), '$.\"size\"', json(?))"
         ]
     );
     assert_eq!(
         written_sql(&sqlite(), index).await,
-        ["update `users` set `tags` = json_set(coalesce(`tags`, '[]'), '$[0]', json(?))"]
+        ["update `users` set `tags` = json_set(coalesce(nullif(`tags` -> '$', 'null'), '[]'), '$[0]', json(?))"]
     );
     #[cfg(feature = "database-postgres")]
     {
         assert_eq!(
             written_sql(&postgres(), update).await,
             [
-                r#"update "users" set "options" = jsonb_set(jsonb_set(coalesce("options"::jsonb, '{}'::jsonb), '{"theme"}', $1), '{"size"}', $2)"#
+                r#"update "users" set "options" = jsonb_set(jsonb_set(coalesce(nullif("options"::jsonb #> '{}', 'null'::jsonb), '{}'::jsonb), '{"theme"}', $1), '{"size"}', $2)"#
             ]
         );
         assert_eq!(
             written_sql(&postgres(), index).await,
-            [r#"update "users" set "tags" = jsonb_set(coalesce("tags"::jsonb, '[]'::jsonb), '{0}', $1)"#]
+            [
+                r#"update "users" set "tags" = jsonb_set(coalesce(nullif("tags"::jsonb #> '{}', 'null'::jsonb), '[]'::jsonb), '{0}', $1)"#
+            ]
         );
     }
     #[cfg(feature = "database-mysql")]
@@ -866,12 +873,14 @@ async fn json_path_writes_start_a_null_column_from_an_empty_document() {
         assert_eq!(
             written_sql(&connection(), update).await,
             [
-                "update `users` set `options` = json_set(coalesce(`options`, json_object()), '$.\"theme\"', json_extract(?, '$'), '$.\"size\"', json_extract(?, '$'))"
+                "update `users` set `options` = json_set(json_set(case when json_type(json_extract(`options`, '$')) <> json_type('null') then json_extract(`options`, '$') else json_extract('{}', '$') end, '$.\"theme\"', json_extract(?, '$')), '$.\"size\"', json_extract(?, '$'))"
             ]
         );
         assert_eq!(
             written_sql(&connection(), index).await,
-            ["update `users` set `tags` = json_set(coalesce(`tags`, json_array()), '$[0]', json_extract(?, '$'))"]
+            [
+                "update `users` set `tags` = json_set(case when json_type(json_extract(`tags`, '$')) <> json_type('null') then json_extract(`tags`, '$') else json_extract('[]', '$') end, '$[0]', json_extract(?, '$'))"
+            ]
         );
     }
 }
@@ -1660,6 +1669,57 @@ async fn json_paths() -> laravel::Result<()> {
     );
     assert_eq!(unset.clone().filter(col("options->size").eq(5)).count().await?, 2);
     unset.delete().await?;
+
+    // Parents that are missing or hold null are created...
+    for (options, values, expected) in [
+        (
+            json!({ "theme": "dark", "mail": null }),
+            values! { "options->mail->digest": true },
+            json!({ "theme": "dark", "mail": { "digest": true } }),
+        ),
+        (
+            json!(null),
+            values! { "options->theme": "dark" },
+            json!({ "theme": "dark" }),
+        ),
+        (json!(null), values! { "options->[0]": "a" }, json!(["a"])),
+        (
+            json!({ "tags": null }),
+            values! { "options->tags[0]": "a" },
+            json!({ "tags": ["a"] }),
+        ),
+        (json!({}), values! { "options->tags[0]": "a" }, json!({ "tags": ["a"] })),
+        (
+            json!({ "items": [{ "sku": "a" }] }),
+            values! { "options->items[1]->qty": 2 },
+            json!({ "items": [{ "sku": "a" }, { "qty": 2 }] }),
+        ),
+        (
+            json!({ "mail": { "push": true }, "items": [{ "sku": "a" }] }),
+            values! { "options->mail->digest": true, "options->items[0]->meta->note": "x", "options->mail->from": "Taylor" },
+            json!({
+                "mail": { "push": true, "digest": true, "from": "Taylor" },
+                "items": [{ "sku": "a", "meta": { "note": "x" } }],
+            }),
+        ),
+        (
+            json!({ "mail": null }),
+            values! { "options->mail": json!({ "push": true }), "options->mail->digest": true },
+            json!({ "mail": { "push": true, "digest": true } }),
+        ),
+    ] {
+        users()
+            .insert(values! { name: "Parents", email: "parents@example.com", options: &options })
+            .await?;
+        let user = users().filter(col("email").eq("parents@example.com"));
+        assert_eq!(user.clone().update(values).await?, 1, "{options}");
+        assert_eq!(
+            user.value::<serde_json::Value>("options").await?,
+            Some(expected),
+            "{options}"
+        );
+        user.delete().await?;
+    }
 
     Ok(())
 }

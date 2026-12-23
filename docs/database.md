@@ -15,7 +15,9 @@
     - [Mapping rows to structs](#mapping-rows-to-structs)
     - [Returning inserted IDs and rows](#typed-and-bulk-returning-writes)
     - [JSON columns](#json-collections-and-identifiers)
-    - [Enums, UUIDs, and IP addresses](#enums-and-ip-addresses)
+    - [UUIDs and ULIDs](#uuids-and-ulids)
+    - [Enums](#enums)
+    - [IP addresses](#ip-addresses)
     - [Dates and timestamps](#dates-and-timestamps)
     - [Decimals](#decimals)
     - [Custom database types](#custom-database-types)
@@ -555,8 +557,25 @@ let preferences: Preferences = row.try_get("preferences")?;
 
 A `Vec` or other collection captured as `{roles}` binds as a single JSON value, while `{...roles}` spreads it into one parameter per item. PostgreSQL and MySQL store JSON in native JSON columns, and SQLite stores it as text.
 
-<a name="enums-and-ip-addresses"></a>
-### Enums, UUIDs, and IP addresses
+<a name="uuids-and-ulids"></a>
+### UUIDs and ULIDs
+
+For UUIDs and ULIDs, use `laravel::str::Uuid` and `laravel::str::Ulid`. A `Uuid` binds as a native UUID on PostgreSQL and as text on other databases, and a `Ulid` always binds as text:
+
+```rust
+use laravel::db;
+use laravel::str::{self, Ulid, Uuid};
+
+let id: Uuid = str::uuid();
+let trace_id: Ulid = str::ulid();
+
+db::query!("INSERT INTO logins (id, trace_id) VALUES ({id}, {trace_id})")
+    .insert()
+    .await?;
+```
+
+<a name="enums"></a>
+### Enums
 
 To store an enum without fields as text, derive `Enum`, which the [prelude](prelude.md) imports. It uses the same names as Serde, so `#[serde(rename_all)]` and `#[serde(rename)]` decide what's stored:
 
@@ -600,23 +619,21 @@ db::query!("UPDATE orders SET payment_method = {method} WHERE id = {id}")
     .await?;
 ```
 
-For UUIDs and ULIDs, use `laravel::str::Uuid` and `laravel::str::Ulid`. A `Uuid` binds as a native UUID on PostgreSQL and as text on other databases, and a `Ulid` always binds as text. `IpAddr` binds as text too, so store it in a text column, as the schema builder's `ip_address` column does:
+<a name="ip-addresses"></a>
+### IP addresses
+
+Use `std::net::IpAddr` (or `Ipv4Addr` and `Ipv6Addr`) to read and write `ip_address` columns, whether your database stores them as PostgreSQL's native `inet` type or as text:
 
 ```rust
 use std::net::IpAddr;
 
 use laravel::db;
-use laravel::str::{self, Ulid, Uuid};
 
-let id: Uuid = str::uuid();
-let trace_id: Ulid = str::ulid();
 let ip_address: IpAddr = "203.0.113.7".parse()?;
 
-db::query!(
-    "INSERT INTO logins (id, trace_id, ip_address) VALUES ({id}, {trace_id}, {ip_address})"
-)
-.insert()
-.await?;
+db::query!("INSERT INTO logins (ip_address) VALUES ({ip_address})")
+    .insert()
+    .await?;
 ```
 
 <a name="dates-and-timestamps"></a>

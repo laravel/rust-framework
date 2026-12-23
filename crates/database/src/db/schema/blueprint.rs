@@ -409,7 +409,7 @@ impl Blueprint {
         self.ulid(name)
     }
 
-    /// Add a column for an IPv4 or IPv6 address, as `varchar(45)` text. An
+    /// Add an IPv4 or IPv6 address column, `inet` on PostgreSQL and text elsewhere. An
     /// [`IpAddr`](std::net::IpAddr) reads and writes the column on every database.
     pub fn ip_address(&mut self, name: impl Into<String>) -> &mut ColumnDefinition {
         self.column(name, Type::IpAddress)
