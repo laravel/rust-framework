@@ -218,6 +218,37 @@ async fn upserts_fail_when_a_row_matches_another_unique_index(app: Application) 
     .await
 }
 
+async fn upserts_replace_text_and_json_columns(app: Application) -> laravel::Result<()> {
+    app.scope(async || {
+        let connection = db::default_connection()?;
+        connection.schema().drop_if_exists("pages").await?;
+        connection
+            .schema()
+            .create("pages", |table| {
+                table.string("slug").unique();
+                table.text("body");
+                table.json("meta");
+            })
+            .await?;
+        let page = |body: &str, meta: Value| values! { slug: "home", body: body, meta: Json(meta) };
+        let pages = || db::table("pages");
+        pages().insert(page("short", json!({ "size": 1 }))).await?;
+
+        let row = page("a much longer body", json!({ "size": 200 }));
+        pages().upsert(row.clone(), ["slug"], ["body"]).await?;
+        pages().upsert(row, ["slug"], ["meta"]).await?;
+
+        let stored: Vec<(String, Json<Value>)> = pages().select(["body", "meta"]).get().await?;
+        assert_eq!(
+            stored,
+            [("a much longer body".to_owned(), Json(json!({ "size": 200 })))]
+        );
+
+        Ok(())
+    })
+    .await
+}
+
 /// PostgreSQL rejects a lock beside an aggregate, so a locked aggregate reads its rows from a
 /// locked derived table: the lock holds the rows it reads until the transaction ends, without
 /// letting a prior `select` change what the aggregate computes.
@@ -485,6 +516,7 @@ on_each_database! {
     a_locked_aggregate_keeps_the_lock_on_derived_queries => "laravel_writes_locked_aggregate",
     upserts_read_the_tables_alias => "laravel_writes_upsert_alias",
     upserts_fail_when_a_row_matches_another_unique_index => "laravel_writes_upsert_unique",
+    upserts_replace_text_and_json_columns => "laravel_writes_upsert_replace",
     lock_only_leaves_the_rows_of_joined_tables_unlocked => "laravel_writes_lock_only",
     an_update_reads_the_rows_of_another_source => "laravel_writes_update_from",
     a_locked_aggregate_locks_the_rows_it_reads => "laravel_writes_locked_aggregate_rows",

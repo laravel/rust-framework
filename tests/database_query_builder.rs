@@ -847,9 +847,9 @@ async fn mariadb_upserts_read_the_new_values_with_values() {
         written_sql(&mariadb(), upsert).await,
         [
             "insert into `users` (`email`, `name`) values (?, ?) on duplicate key update \
-             `name` = case when `users`.`email` = values(`email`) then `users`.`name` \
-             when exp(1000 + length('duplicate entry outside the unique columns of the upsert')) then null end, \
-             `name` = values(`name`)"
+             `name` = case when `users`.`email` = values(`email`) \
+             or exp(1000 + length('duplicate entry outside the unique columns of the upsert')) \
+             then values(`name`) end"
         ]
     );
 }
