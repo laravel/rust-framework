@@ -686,7 +686,7 @@ async fn login_attempts_are_throttled_per_login_and_ip_until_the_user_signs_in()
         .header("x-forwarded-for", "203.0.113.9")
         .json(&credentials)
         .await
-        .assert_status(422)
+        .assert_status(429)
         .assert_invalid_messages(&[("email", "Too many login attempts. Please try again in 25 seconds.")])
         .assert_guest()
         .assert_cookie_missing("remember_web");
@@ -737,7 +737,7 @@ async fn the_login_throttle_ignores_accents() {
     app.post("/throttled-login")
         .json(json!({ "email": "taylor@example.com", "password": "secret-password" }))
         .await
-        .assert_status(422)
+        .assert_status(429)
         .assert_invalid_messages(&[("email", "Too many login attempts. Please try again in 30 seconds.")])
         .assert_guest();
 }

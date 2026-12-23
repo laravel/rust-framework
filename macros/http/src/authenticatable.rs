@@ -169,6 +169,7 @@ pub(crate) fn expand(user: DeriveInput) -> syn::Result<TokenStream> {
 
     let id_type = &id.ty;
     let id = field_name(id);
+    let password_field = field_name(password).unraw().to_string();
     let (password, set_password) = {
         let field = field_name(password);
         let span = password.ty.span();
@@ -177,15 +178,11 @@ pub(crate) fn expand(user: DeriveInput) -> syn::Result<TokenStream> {
             quote_spanned!(span=> ::laravel::auth::__private::PasswordField::set_password(&mut self.#field, __laravel_password)),
         )
     };
-    let (remember_token, set_remember_token) = {
+    let remember_token_field = field_name(remember_token).unraw().to_string();
+    let remember_token = {
         let field = field_name(remember_token);
         let span = remember_token.ty.span();
-        (
-            quote_spanned!(span=> ::laravel::auth::__private::RememberTokenField::remember_token(&self.#field)),
-            quote_spanned!(span=>
-                ::laravel::auth::__private::RememberTokenField::set_remember_token(&mut self.#field, __laravel_token)
-            ),
-        )
+        quote_spanned!(span=> ::laravel::auth::__private::RememberTokenField::remember_token(&self.#field))
     };
     let (impl_generics, type_generics, where_clause) = user.generics.split_for_impl();
 
@@ -251,13 +248,11 @@ pub(crate) fn expand(user: DeriveInput) -> syn::Result<TokenStream> {
         impl #impl_generics ::laravel::auth::__private::DerivedAuthenticatable for #name #type_generics #where_clause {
             const USERNAME: ::std::option::Option<&'static str> = #username;
             const EMAIL: ::std::option::Option<&'static str> = #email;
+            const PASSWORD: &'static str = #password_field;
+            const REMEMBER_TOKEN: &'static str = #remember_token_field;
 
             fn set_password(&mut self, __laravel_password: ::laravel::hash::PasswordHash) {
                 #set_password
-            }
-
-            fn set_remember_token(&mut self, __laravel_token: ::std::string::String) {
-                #set_remember_token
             }
         }
     })
@@ -330,7 +325,7 @@ fn roles(field: &Field) -> syn::Result<Vec<Role>> {
         attribute.parse_nested_meta(|meta| {
             let Some(role) = Role::ALL.into_iter().find(|role| meta.path.is_ident(role.name())) else {
                 return Err(meta.error(
-                    "expected `id`, `password`, `remember_token`, `username`, `email`, or `email_verified_at`",
+                    "expected `id`, `password`, `remember_token`, `two_factor`, `username`, `email`, or `email_verified_at`",
                 ));
             };
             roles.push(role);

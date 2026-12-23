@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use axum::extract::FromRequestParts;
 use http::request::Parts;
-use laravel_core::auth::Code;
+use laravel_core::auth::{Code, CredentialsInternals, TwoFactorSecret};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::{Deserialize, Serialize};
 
@@ -11,7 +11,7 @@ use super::{Auth, Loaded, Stateful, TOKEN_LENGTH, fingerprint, fingerprint_match
 use crate::auth::events::{
     RecoveryCodeUsed, RecoveryCodesGenerated, TwoFactorChallenged, TwoFactorDisabled, TwoFactorEnabled, TwoFactorFailed,
 };
-use crate::auth::{self, Authenticatable, TwoFactorAuthenticatable, TwoFactorCredentials};
+use crate::auth::{self, Authenticatable, RememberToken, TwoFactorAuthenticatable, TwoFactorUpdate};
 use crate::error::{Error, Result};
 use crate::event::emit;
 use crate::hash::Password;
@@ -106,7 +106,7 @@ impl PendingTwoFactor {
 #[derive(Serialize, Deserialize)]
 struct Setup {
     account: String,
-    credentials: TwoFactorCredentials,
+    secret: TwoFactorSecret,
 }
 
 /// Manages two-factor authentication and completes a challenged login on a `web` route.
@@ -121,7 +121,9 @@ struct Setup {
 ///     Ok(())
 /// }
 /// ```
-pub struct TwoFactor<U: TwoFactorAuthenticatable>(Auth<U>);
+pub struct TwoFactor<U: TwoFactorAuthenticatable> {
+    auth: Auth<U>,
+}
 
 impl<U: TwoFactorAuthenticatable> fmt::Debug for TwoFactor<U> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -133,20 +135,13 @@ impl<U: TwoFactorAuthenticatable, S: Send + Sync> FromRequestParts<S> for TwoFac
     type Rejection = Error;
 
     async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self> {
-        let auth = Auth::of(parts).await?;
-        auth.stateful("two_factor")?;
-        Ok(Self(auth))
+        Ok(Self {
+            auth: Auth::of(parts).await?,
+        })
     }
 }
 
 impl<U: TwoFactorAuthenticatable> TwoFactor<U> {
-    fn state(&self) -> &Stateful<U> {
-        let super::Guard::Session(state) = &self.0.0.guard else {
-            unreachable!("the extractor requires a session")
-        };
-        state
-    }
-
     /// The user waiting to complete login, or `None` if the challenge is absent, expired,
     /// or invalidated by a change of password or authenticator.
     ///
@@ -158,7 +153,7 @@ impl<U: TwoFactorAuthenticatable> TwoFactor<U> {
     }
 
     async fn challenged(&self) -> Result<Option<(U, bool)>> {
-        let state = self.state();
+        let state = self.auth.stateful("two_factor")?;
         let Some(challenge) = state.session.get::<Challenge<U::Id>>(CHALLENGE) else {
             return Ok(None);
         };
@@ -188,10 +183,10 @@ impl<U: TwoFactorAuthenticatable> TwoFactor<U> {
             return Err(invalid_code());
         };
 
-        let state = self.state();
+        let state = self.auth.stateful("two_factor")?;
         let user = state
             .provider
-            .update_two_factor(&user, Some(&credentials), None)
+            .update_two_factor(&user, TwoFactorUpdate::Store(&credentials))
             .await?
             .ok_or_else(invalid_code)?;
         state.session.forget(CHALLENGE);
@@ -203,7 +198,7 @@ impl<U: TwoFactorAuthenticatable> TwoFactor<U> {
             })
             .await;
         }
-        self.0.complete_login(state, &user, remember).await?;
+        self.auth.complete_login(state, &user, remember).await?;
         Ok(user)
     }
 
@@ -215,11 +210,11 @@ impl<U: TwoFactorAuthenticatable> TwoFactor<U> {
     /// Fails for a guest or if Laravel can't load the user, generate credentials, or encrypt them.
     pub async fn enable(&self) -> Result<()> {
         let user = self.user().await?;
-        let state = self.state();
+        let state = self.auth.stateful("two_factor")?;
         if !user.has_two_factor() && !state.session.has(SETUP) {
             let setup = Setup {
                 account: user.two_factor_account().to_owned(),
-                credentials: TwoFactorCredentials::generate()?,
+                secret: TwoFactorSecret::generate()?,
             };
             state.session.put(SETUP, state.encrypter.encrypt(setup)?);
         }
@@ -233,14 +228,14 @@ impl<U: TwoFactorAuthenticatable> TwoFactor<U> {
     /// Fails if the pending setup can't be decrypted.
     pub fn pending(&self) -> Result<Option<PendingTwoFactor>> {
         Ok(self.setup()?.map(|setup| PendingTwoFactor {
-            secret: setup.credentials.setup_key(),
+            secret: setup.secret.setup_key(),
             account: setup.account,
             issuer: crate::config::config().app.name.clone(),
         }))
     }
 
     fn setup(&self) -> Result<Option<Setup>> {
-        let state = self.state();
+        let state = self.auth.stateful("two_factor")?;
         state
             .session
             .get::<String>(SETUP)
@@ -255,12 +250,13 @@ impl<U: TwoFactorAuthenticatable> TwoFactor<U> {
     /// Fails for guests, invalid codes, or missing setup. Cache, session, and provider errors propagate.
     pub async fn confirm(&self, code: &Password) -> Result<()> {
         let user = self.user().await?;
-        let mut setup = self.setup()?.ok_or_else(invalid_code)?;
+        let setup = self.setup()?.ok_or_else(invalid_code)?;
         let key = limit(&user, "setup").await?;
-        if user.has_two_factor() || !setup.credentials.confirm(code.as_str().trim()) {
+        if user.has_two_factor() {
             return Err(invalid_code());
         }
-        let user = self.change(&user, Some(&setup.credentials)).await?;
+        let credentials = setup.secret.confirm(code.as_str().trim())?.ok_or_else(invalid_code)?;
+        let user = self.change(&user, TwoFactorUpdate::Store(&credentials)).await?;
         rate_limit::clear(&key).await?;
         emit(TwoFactorEnabled { user: user.clone() }).await;
         emit(RecoveryCodesGenerated { user }).await;
@@ -279,7 +275,7 @@ impl<U: TwoFactorAuthenticatable> TwoFactor<U> {
             return Ok(());
         };
         credentials.regenerate()?;
-        let user = self.change(&user, Some(&credentials)).await?;
+        let user = self.change(&user, TwoFactorUpdate::Store(&credentials)).await?;
         emit(RecoveryCodesGenerated { user }).await;
         Ok(())
     }
@@ -291,42 +287,39 @@ impl<U: TwoFactorAuthenticatable> TwoFactor<U> {
     /// Fails for a guest or if the session or provider can't save the change.
     pub async fn disable(&self) -> Result<()> {
         let user = self.user().await?;
-        self.state().session.forget(SETUP);
+        self.auth.stateful("two_factor")?.session.forget(SETUP);
         if user.has_two_factor() {
-            let user = self.change(&user, None).await?;
+            let token = RememberToken::from(new_token(&try_random(GENERATION_LENGTH)?)?);
+            let user = self.change(&user, TwoFactorUpdate::Disable(&token)).await?;
             emit(TwoFactorDisabled { user }).await;
         }
         Ok(())
     }
 
     async fn user(&self) -> Result<U> {
-        self.0.user().await?.ok_or_else(auth::unauthenticated)
+        self.auth.user().await?.ok_or_else(auth::unauthenticated)
     }
 
-    async fn change(&self, user: &U, credentials: Option<&TwoFactorCredentials>) -> Result<U> {
-        let state = self.state();
-        let changed = user.has_two_factor() != credentials.is_some();
-        let token = if credentials.is_none() {
-            Some(format!("{}:{}", try_random(20)?, try_random(39)?))
-        } else {
-            None
-        };
+    async fn change(&self, user: &U, update: TwoFactorUpdate<'_>) -> Result<U> {
+        let state = self.auth.stateful("two_factor")?;
         let updated = state
             .provider
-            .update_two_factor(user, credentials, token.as_deref())
+            .update_two_factor(user, update)
             .await?
             .ok_or_else(|| crate::abort_with(409, "Your two-factor settings changed. Please try again."))?;
-        if changed {
+        if user.has_two_factor() != updated.has_two_factor() {
             state.session.forget(SETUP);
-            self.0.start_session(state, &updated)?;
+            self.auth.start_session(state, &updated)?;
             state
                 .session
                 .destroy_other_sessions(serde_json::to_value(user.auth_id())?);
-            if let Some(old) = self.0.remember_token(state, user) {
-                self.0.queue_remember_cookie(state, &updated, token.unwrap_or(old))?;
+            if self.auth.remember_token(state, user).is_some()
+                && let Some(token) = updated.remember_token()
+            {
+                self.auth.queue_remember_cookie(state, &updated, token.to_owned())?;
             }
         }
-        self.0.set_user(Loaded::User(Arc::new(updated.clone())));
+        self.auth.set_user(Loaded::User(Arc::new(updated.clone())));
         Ok(updated)
     }
 }
@@ -361,21 +354,30 @@ async fn limit<U: Authenticatable>(user: &U, purpose: &str) -> Result<String> {
 
 // Disabling the authenticator must not restore the fingerprint from before enrollment.
 // Keep a generation in the remember token, separate from the part rotated at logout...
-fn generation<U: Authenticatable>(user: &U) -> Option<&str> {
-    let (generation, _) = user.remember_token()?.split_once(':')?;
-    (generation.len() == 20).then_some(generation)
+const GENERATION_LENGTH: usize = 20;
+
+fn new_token(generation: &str) -> Result<String> {
+    Ok(format!(
+        "{generation}:{}",
+        try_random(TOKEN_LENGTH - GENERATION_LENGTH - 1)?
+    ))
 }
 
-pub(super) fn identity<U: Authenticatable>(user: &U) -> String {
-    user.two_factor().map_or_else(
-        || generation(user).unwrap_or_default().to_owned(),
-        TwoFactorCredentials::setup_key,
-    )
+fn generation<U: Authenticatable>(user: &U) -> Option<&str> {
+    let (generation, _) = user.remember_token()?.split_once(':')?;
+    (generation.len() == GENERATION_LENGTH).then_some(generation)
+}
+
+pub(super) fn identity<U: Authenticatable>(user: &U) -> &[u8] {
+    match user.two_factor() {
+        Some(credentials) => credentials.identity(),
+        None => generation(user).unwrap_or_default().as_bytes(),
+    }
 }
 
 pub(super) fn rotate_token<U: Authenticatable>(user: &U) -> Result<String> {
     match generation(user) {
-        Some(generation) => Ok(format!("{generation}:{}", try_random(39)?)),
+        Some(generation) => new_token(generation),
         None => Ok(try_random(TOKEN_LENGTH)?),
     }
 }

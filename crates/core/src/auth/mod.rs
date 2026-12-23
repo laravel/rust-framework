@@ -5,4 +5,4 @@ mod remember_token;
 mod two_factor;
 
 pub use remember_token::RememberToken;
-pub use two_factor::{Code, TwoFactorCredentials};
+pub use two_factor::{Code, CredentialsInternals, TwoFactorCredentials, TwoFactorSecret};

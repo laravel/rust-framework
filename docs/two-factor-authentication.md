@@ -106,9 +106,9 @@ pub async fn challenge(two_factor: TwoFactor<User>, form: Valid<Challenge>) -> l
 
 Use a text field so users can enter a leading zero or paste a recovery code. Declaring `code` as a [`Password`](hashing.md#password-fields) keeps it out of logs and old input. Each code works once. On success, Laravel signs the user in and honors the "remember me" option from the login form.
 
-Display validation errors on the `code` field. Laravel limits attempts to five per minute per account, even if the user starts a new login. After ten minutes, the challenge expires and `challenged_user` returns `None`.
+Display validation errors on the `code` field. Laravel allows five attempts per minute per account, even if the user starts a new login. After ten minutes, the challenge expires and `challenged_user` returns `None`.
 
-A login request that expects JSON receives `{"two_factor": true}` instead of a redirect. Submit the code using the same session.
+A login request that expects JSON receives `{"two_factor": true}` instead of a redirect. Submit the code using the same session. An incorrect code returns a `422` response. Too many attempts return a `429`.
 
 <a name="managing-two-factor-authentication"></a>
 ## Managing two-factor authentication
@@ -182,7 +182,7 @@ pub async fn confirm(two_factor: TwoFactor<User>, form: Valid<ConfirmTwoFactor>)
 }
 ```
 
-Once the code matches, Laravel enables two-factor authentication and generates eight recovery codes. Display the codes on the settings page and ask the user to save them somewhere they can access without their phone.
+Once the code matches, Laravel enables two-factor authentication and generates eight recovery codes. Display the codes on the settings page and ask the user to save them somewhere they can access without their phone. If they sign out to try their new authenticator, they'll need to wait for the next code. The code they used to confirm setup won't work again.
 
 <a name="replacing-recovery-codes"></a>
 ### Replacing recovery codes

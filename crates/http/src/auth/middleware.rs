@@ -554,28 +554,26 @@ async fn registry(request: &Request) -> Result<Arc<Registry>> {
         .resolve::<Registry>()
         .await
 }
-/// Middleware that asks the logged-in user for their password again before a sensitive page, such
-/// as their two-factor authentication settings, unless they entered it in the last three hours.
+
+/// Requires a recent password confirmation before a sensitive action. By default, a
+/// confirmation lasts three hours.
 ///
-/// It sends a user who hasn't to the handler marked
-/// [`#[laravel::auth::page(confirm_password)]`](macro@super::page), whose form calls
+/// Guests must log in first. Users who need to confirm their password go to the handler marked
+/// [`#[laravel::auth::page(confirm_password)]`](macro@super::page). Its form calls
 /// [`Auth::confirm_password`](super::Auth::confirm_password). For a `GET` request, the session
 /// remembers the page for [`Redirect::intended`]. A request that expects JSON, or an application
-/// without a confirmation page, gets a `423` instead. A guest gets what [`Authenticate`] gives
-/// them.
+/// without a confirmation page, gets a `423` instead.
 ///
 /// ```no_run
 /// # use laravel::routing::Router;
 /// # use laravel::time::ToSpan;
 /// # async fn show() {}
 /// # async fn destroy() {}
-/// use laravel::auth::{Authenticate, RequirePassword};
+/// use laravel::auth::RequirePassword;
 ///
 /// # fn routes(route: &mut Router) {
-/// route.middleware(Authenticate).middleware(RequirePassword::default()).group(|route| {
-///     route.get("/settings/two-factor", show);
-/// });
-/// route.delete("/account", destroy).middleware(Authenticate).middleware(RequirePassword::within(15.minutes()));
+/// route.get("/settings/two-factor", show).middleware(RequirePassword::default());
+/// route.delete("/account", destroy).middleware(RequirePassword::within(15.minutes()));
 /// # }
 /// ```
 #[derive(Debug, Clone, Copy)]

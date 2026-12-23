@@ -63,6 +63,15 @@ pub use laravel_core::auth::{RememberToken, TwoFactorCredentials, events};
 #[doc(hidden)]
 pub const PASSWORD_CONFIRMED_AT: &str = "auth.password_confirmed_at";
 
+/// The change a [`UserProvider`] writes when a user manages or uses their second factor.
+#[derive(Debug, Clone, Copy)]
+pub enum TwoFactorUpdate<'a> {
+    /// Store the confirmed credentials or their updated set of unused codes.
+    Store(&'a TwoFactorCredentials),
+    /// Remove the credentials and replace the remember token in the same write.
+    Disable(&'a RememberToken),
+}
+
 /// A user who can pair an authenticator app. Deriving `Authenticatable` implements this
 /// trait for users with a `two_factor` field or one marked `#[auth(two_factor)]`.
 pub trait TwoFactorAuthenticatable: Authenticatable {
@@ -162,6 +171,9 @@ pub use laravel_rust_http_macros::policy;
 ///   who haven't verified their email. Without it, they get a `403`.
 /// - `#[laravel::auth::page(verify_email)]`: the handler that [`EmailVerification::send_link`]
 ///   links to, which verifies the email. Its route needs `{id}` and `{hash}` parameters.
+/// - `#[laravel::auth::page(two_factor_challenge)]`: where users enter a code to complete login.
+/// - `#[laravel::auth::page(confirm_password)]`: where [`RequirePassword`] sends users to
+///   confirm their password. Without it, they get a `423`.
 ///
 /// ```
 /// #[laravel::auth::page(login)]
@@ -182,6 +194,7 @@ pub use laravel_rust_http_macros::policy;
 /// - A verification page is marked, but the session guard's user type doesn't derive
 ///   [`MustVerifyEmail`](trait@MustVerifyEmail).
 /// - The user type derives `MustVerifyEmail`, but no handler is marked as the `verify_email` page.
+/// - The user type has a two-factor field but no handler is marked as the challenge page.
 ///
 /// Console commands still run in these cases.
 pub use laravel_rust_http_macros::auth_page as page;
@@ -445,7 +458,8 @@ pub trait UserProvider: Send + Sync + 'static {
     /// Fails when the hash can't be stored.
     fn update_password(&self, user: &Self::User, password: &PasswordHash) -> impl Future<Output = Result<()>> + Send;
 
-    /// Stores the user's new remember token.
+    /// Stores the user's new remember token. Don't overwrite a token another request has
+    /// replaced since loading `user`, as it may record a change to two-factor authentication.
     ///
     /// # Errors
     ///
@@ -453,8 +467,9 @@ pub trait UserProvider: Send + Sync + 'static {
     fn update_remember_token(&self, user: &Self::User, token: &str) -> impl Future<Output = Result<()>> + Send;
 
     /// Replaces credentials only if they still match `user` and returns the updated user.
-    /// Compare and write atomically so two requests can't use the same code. When removing
-    /// credentials, store `token` as the new remember token in the same write.
+    /// Compare the password hash and two-factor credentials and write atomically so two
+    /// requests can't use the same code. On removal, store the replacement remember token
+    /// in the same write.
     ///
     /// # Errors
     ///
@@ -463,8 +478,7 @@ pub trait UserProvider: Send + Sync + 'static {
     fn update_two_factor(
         &self,
         _user: &Self::User,
-        _credentials: Option<&TwoFactorCredentials>,
-        _token: Option<&str>,
+        _update: TwoFactorUpdate<'_>,
     ) -> impl Future<Output = Result<Option<Self::User>>> + Send {
         std::future::ready(Err(crate::error::fail(format!(
             "implement `update_two_factor` in `impl UserProvider for {}`",
@@ -999,12 +1013,7 @@ pub trait Provider<U: Authenticatable>: Send + Sync {
     fn find_by_email<'a>(&'a self, email: &'a str) -> BoxFuture<'a, Result<Option<U>>>;
     fn update_password<'a>(&'a self, user: &'a U, password: &'a PasswordHash) -> BoxFuture<'a, Result<()>>;
     fn update_remember_token<'a>(&'a self, user: &'a U, token: &'a str) -> BoxFuture<'a, Result<()>>;
-    fn update_two_factor<'a>(
-        &'a self,
-        user: &'a U,
-        credentials: Option<&'a TwoFactorCredentials>,
-        token: Option<&'a str>,
-    ) -> BoxFuture<'a, Result<Option<U>>>;
+    fn update_two_factor<'a>(&'a self, user: &'a U, update: TwoFactorUpdate<'a>) -> BoxFuture<'a, Result<Option<U>>>;
     fn mark_email_as_verified<'a>(&'a self, user: &'a U) -> BoxFuture<'a, Result<()>>;
 }
 
@@ -1032,10 +1041,9 @@ impl<P: UserProvider> Provider<P::User> for P {
     fn update_two_factor<'a>(
         &'a self,
         user: &'a P::User,
-        credentials: Option<&'a TwoFactorCredentials>,
-        token: Option<&'a str>,
+        update: TwoFactorUpdate<'a>,
     ) -> BoxFuture<'a, Result<Option<P::User>>> {
-        Box::pin(UserProvider::update_two_factor(self, user, credentials, token))
+        Box::pin(UserProvider::update_two_factor(self, user, update))
     }
 
     fn mark_email_as_verified<'a>(&'a self, user: &'a P::User) -> BoxFuture<'a, Result<()>> {
@@ -1061,9 +1069,10 @@ pub mod __private {
         /// The field that holds the user's email address, if the user has one.
         const EMAIL: Option<&'static str>;
 
-        fn set_password(&mut self, password: PasswordHash);
+        const PASSWORD: &'static str;
+        const REMEMBER_TOKEN: &'static str;
 
-        fn set_remember_token(&mut self, token: String);
+        fn set_password(&mut self, password: PasswordHash);
     }
 
     /// The password field types `#[derive(Authenticatable)]` accepts.
@@ -1104,27 +1113,17 @@ pub mod __private {
     )]
     pub trait RememberTokenField {
         fn remember_token(&self) -> Option<&str>;
-
-        fn set_remember_token(&mut self, token: String);
     }
 
     impl RememberTokenField for RememberToken {
         fn remember_token(&self) -> Option<&str> {
             Some(self.as_str())
         }
-
-        fn set_remember_token(&mut self, token: String) {
-            *self = token.into();
-        }
     }
 
     impl RememberTokenField for Option<RememberToken> {
         fn remember_token(&self) -> Option<&str> {
             self.as_ref().map(RememberToken::as_str)
-        }
-
-        fn set_remember_token(&mut self, token: String) {
-            *self = Some(token.into());
         }
     }
 

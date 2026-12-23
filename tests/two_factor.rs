@@ -144,6 +144,10 @@ fn app() -> Application {
             routing.web(|route| {
                 route.get("/login", show_login);
                 route.post("/login", login);
+                route.post("/logout", |auth: Auth<User>| async move { auth.logout().await });
+                route.post("/validate", |auth: Auth<User>, form: Valid<Login>| async move {
+                    Ok::<_, laravel::Error>(Json(auth.validate(&form.email, &form.password).await?.is_some()))
+                });
                 route.post("/login-without-password", login_without_password);
                 route.get("/two-factor-challenge", show_challenge);
                 route.post("/two-factor-challenge", challenge);
@@ -342,6 +346,21 @@ async fn json_clients_are_told_to_send_a_code() -> laravel::Result<()> {
 }
 
 #[tokio::test]
+async fn password_validation_cannot_authorize_a_user_who_needs_a_code() -> laravel::Result<()> {
+    let credentials = TwoFactorCredentials::generate()?;
+    let app = with_taylor(Some(&credentials)).await?;
+
+    app.post("/validate")
+        .json(json!({ "email": "taylor@laravel.com", "password": "secret-password" }))
+        .await
+        .assert_ok()
+        .assert_json(json!(false))
+        .assert_guest();
+
+    Ok(())
+}
+
+#[tokio::test]
 async fn users_without_two_factor_log_in_with_their_password_alone() -> laravel::Result<()> {
     let app = with_taylor(None).await?;
 
@@ -465,7 +484,7 @@ async fn five_wrong_codes_a_minute_lock_the_challenge() -> laravel::Result<()> {
 
     app.scope(async || {
         let events = event::fake().only::<events::TwoFactorFailed<User>>();
-        for wrong in ["000000", "aaaaa-aaaaa", "111111", "222222", "333333"] {
+        for wrong in ["00000", "00000-00000", "11111", "22222", "33333"] {
             enter(&app, &challenged, wrong)
                 .await
                 .assert_invalid_messages(&[("code", "The provided two-factor authentication code was invalid.")]);
@@ -529,6 +548,7 @@ async fn users_turn_on_two_factor_with_a_code_from_the_secret_they_scanned() -> 
     let app = with_taylor(None).await?;
     let laptop = log_in(&app, false).await;
     let phone = log_in(&app, true).await;
+    let tablet = log_in(&app, false).await;
     let phone_remember = phone.cookie("remember_web").expect("a remember cookie");
 
     let enabled = app.post("/settings/two-factor").with_cookies_from(&laptop).await;
@@ -552,7 +572,7 @@ async fn users_turn_on_two_factor_with_a_code_from_the_secret_they_scanned() -> 
     app.post("/settings/two-factor/confirm")
         .with_cookies_from(&again)
         .header("referer", "http://localhost/settings/two-factor")
-        .form(json!({ "code": "000000" }))
+        .form(json!({ "code": "00000" }))
         .await
         .assert_invalid(&["code"]);
 
@@ -591,14 +611,24 @@ async fn users_turn_on_two_factor_with_a_code_from_the_secret_they_scanned() -> 
         .cookie("remember_web", &phone_remember)
         .await
         .assert_redirect_to("http://localhost/login");
-    log_in(&app, false)
+    let challenge = log_in(&app, false).await;
+    challenge.assert_redirect_to("http://localhost/two-factor-challenge");
+    enter(&app, &challenge, &app_code)
         .await
-        .assert_redirect_to("http://localhost/two-factor-challenge");
+        .assert_guest()
+        .assert_invalid(&["code"]);
 
-    app.delete("/settings/two-factor")
-        .with_cookies_from(&confirmed)
+    let before_disable = stored_taylor(&app).await;
+    let disabled = app.delete("/settings/two-factor").with_cookies_from(&confirmed).await;
+    disabled.assert_redirect();
+
+    // A logout that loaded its user before removal must not undo the change of sessions...
+    app.post("/logout").acting_as(&before_disable).await.assert_ok();
+    app.get("/dashboard").with_cookies_from(&disabled).await.assert_ok();
+    app.get("/dashboard")
+        .with_cookies_from(&tablet)
         .await
-        .assert_redirect();
+        .assert_redirect_to("http://localhost/login");
     app.get("/dashboard")
         .cookie("remember_web", &phone_remember)
         .await

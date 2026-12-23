@@ -69,7 +69,7 @@ pub use laravel_http::auth::{
     Ability, Access, Auth, AuthConfig, Authenticatable, Authenticate, AuthenticateVia, Authenticated, Authorizable,
     Decision, MustVerifyEmail, PendingAttempt, PendingLogin, PendingTwoFactor, RedirectIfAuthenticated, RememberToken,
     RequestGuard, RequirePassword, RequireVerifiedEmail, TwoFactor, TwoFactorAuthenticatable, TwoFactorCredentials,
-    TwoFactorRequired, UserProvider, events, has_verified_email, page, policy,
+    TwoFactorRequired, TwoFactorUpdate, UserProvider, events, has_verified_email, page, policy,
 };
 
 pub use self::passwords::{Passwords, ResetPasswordEmail};

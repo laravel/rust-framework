@@ -7,13 +7,18 @@ use subtle::ConstantTimeEq;
 
 use crate::Result;
 use crate::clock::system_timestamp;
+use crate::crypt::{Encrypter, EncrypterInternals};
 use crate::time::Timestamp;
 
 /// A user's authenticator secret, last accepted time step, and unused recovery codes.
 /// Store this value in an encrypted column and omit it from serialized users.
+#[derive(Clone, PartialEq, Eq)]
+pub struct TwoFactorCredentials(Stored);
+
+// Only the encrypted column may serialize the secret and recovery codes together...
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TwoFactorCredentials {
-    secret: [u8; 20],
+struct Stored {
+    secret: TwoFactorSecret,
     last_step: Option<i64>,
     recovery_codes: Vec<String>,
     enabled_at: Timestamp,
@@ -22,7 +27,7 @@ pub struct TwoFactorCredentials {
 impl fmt::Debug for TwoFactorCredentials {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("TwoFactorCredentials")
-            .field("enabled_at", &self.enabled_at)
+            .field("enabled_at", &self.enabled_at())
             .finish_non_exhaustive()
     }
 }
@@ -48,39 +53,111 @@ impl TwoFactorCredentials {
     ///
     /// Fails if the operating system can't supply random bytes.
     pub fn generate() -> Result<Self> {
-        Ok(Self {
-            secret: random()?,
-            last_step: None,
+        Self::new(TwoFactorSecret::generate()?, None)
+    }
+
+    fn new(secret: TwoFactorSecret, last_step: Option<i64>) -> Result<Self> {
+        Ok(Self(Stored {
+            secret,
+            last_step,
             recovery_codes: recovery_codes()?,
             enabled_at: system_timestamp(),
-        })
+        }))
     }
 
     /// The recovery codes the user hasn't used yet.
     #[must_use]
     pub fn recovery_codes(&self) -> &[String] {
-        &self.recovery_codes
+        &self.0.recovery_codes
     }
 
     /// When the user confirmed setup.
     #[must_use]
     pub fn enabled_at(&self) -> Timestamp {
-        self.enabled_at
+        self.0.enabled_at
     }
 
     /// The six digits an authenticator app displays now, for use in tests.
     #[must_use]
     pub fn current_code(&self) -> String {
-        code(&self.secret, step())
+        code(&self.0.secret.0, step())
+    }
+}
+
+#[doc(hidden)]
+pub trait CredentialsInternals: Sized {
+    fn encrypt(&self, encrypter: &Encrypter) -> Result<String>;
+    fn decrypt(payload: &str, encrypter: &Encrypter) -> Result<(Self, bool)>;
+    fn identity(&self) -> &[u8];
+    fn regenerate(&mut self) -> Result<()>;
+    fn consume(&mut self, given: &str) -> Option<Code>;
+}
+
+impl CredentialsInternals for TwoFactorCredentials {
+    fn encrypt(&self, encrypter: &Encrypter) -> Result<String> {
+        Ok(encrypter.encrypt(&self.0)?)
     }
 
-    #[doc(hidden)]
+    fn decrypt(payload: &str, encrypter: &Encrypter) -> Result<(Self, bool)> {
+        let (json, key) = encrypter.decrypt_string_with_key(payload)?;
+        Ok((Self(serde_json::from_str(&json)?), key > 0))
+    }
+
+    fn identity(&self) -> &[u8] {
+        &self.0.secret.0
+    }
+
+    fn regenerate(&mut self) -> Result<()> {
+        self.0.recovery_codes = recovery_codes()?;
+        Ok(())
+    }
+
+    fn consume(&mut self, given: &str) -> Option<Code> {
+        if let Some(matched) = self.0.secret.matches(given) {
+            if self.0.last_step.is_some_and(|last| matched <= last) {
+                return None;
+            }
+            self.0.last_step = Some(matched);
+            return Some(Code::Authenticator);
+        }
+        if given.len() != 11 {
+            return None;
+        }
+        let given = given.to_ascii_lowercase();
+        let index = self
+            .recovery_codes()
+            .iter()
+            .enumerate()
+            .fold(None, |found, (i, candidate)| {
+                found.or(bool::from(candidate.as_bytes().ct_eq(given.as_bytes())).then_some(i))
+            })?;
+
+        self.0.recovery_codes.remove(index);
+        Some(Code::Recovery)
+    }
+}
+
+#[doc(hidden)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TwoFactorSecret([u8; 20]);
+
+impl fmt::Debug for TwoFactorSecret {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("TwoFactorSecret([redacted])")
+    }
+}
+
+impl TwoFactorSecret {
+    pub fn generate() -> Result<Self> {
+        Ok(Self(random()?))
+    }
+
     pub fn setup_key(&self) -> String {
         const ALPHABET: &[u8; 32] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
         let mut encoded = String::with_capacity(32);
         let mut buffer = 0u16;
         let mut bits = 0;
-        for byte in self.secret {
+        for byte in self.0 {
             buffer = (buffer << 8) | u16::from(byte);
             bits += 8;
             while bits >= 5 {
@@ -91,55 +168,20 @@ impl TwoFactorCredentials {
         encoded
     }
 
-    #[doc(hidden)]
-    pub fn confirm(&mut self, given: &str) -> bool {
-        if !self.accept_totp(given) {
-            return false;
-        }
-        self.enabled_at = system_timestamp();
-        true
+    pub fn confirm(self, given: &str) -> Result<Option<TwoFactorCredentials>> {
+        self.matches(given)
+            .map(|step| TwoFactorCredentials::new(self, Some(step)))
+            .transpose()
     }
 
-    #[doc(hidden)]
-    pub fn regenerate(&mut self) -> Result<()> {
-        self.recovery_codes = recovery_codes()?;
-        Ok(())
-    }
-
-    #[doc(hidden)]
-    pub fn consume(&mut self, given: &str) -> Option<Code> {
-        if self.accept_totp(given) {
-            return Some(Code::Authenticator);
-        }
-        if given.len() != 11 {
+    fn matches(&self, given: &str) -> Option<i64> {
+        if given.len() != 6 {
             return None;
         }
-        let given = given.to_ascii_lowercase();
-        let index = self
-            .recovery_codes
-            .iter()
-            .enumerate()
-            .fold(None, |found, (i, candidate)| {
-                found.or(bool::from(candidate.as_bytes().ct_eq(given.as_bytes())).then_some(i))
-            })?;
-
-        self.recovery_codes.remove(index);
-        Some(Code::Recovery)
-    }
-
-    fn accept_totp(&mut self, given: &str) -> bool {
-        if given.len() != 6 {
-            return false;
-        }
         let now = step();
-        let matched = (now - 1..=now + 1)
-            .filter(|&step| bool::from(code(&self.secret, step).as_bytes().ct_eq(given.as_bytes())))
-            .max();
-        if matched <= self.last_step {
-            return false;
-        }
-        self.last_step = matched;
-        true
+        (now - 1..=now + 1)
+            .filter(|&step| bool::from(code(&self.0, step).as_bytes().ct_eq(given.as_bytes())))
+            .max()
     }
 }
 

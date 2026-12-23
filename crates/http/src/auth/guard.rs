@@ -699,8 +699,8 @@ impl<U: Authenticatable> Auth<U> {
     ///
     /// # Errors
     ///
-    /// Fails when the login limit is reached, the cache or provider fails, or the new hash can't be created or stored. Fails with
-    /// a `500` when no session guard is registered for `U`.
+    /// Fails when the login limit is reached, the cache or provider fails, or the new hash
+    /// can't be created or stored. Fails with a `500` when no session guard is registered for `U`.
     pub async fn validate(&self, login: &str, password: &Password) -> Result<Option<U>> {
         let provider = self.provider().await?;
         let key = self.limit_login(login, LOGIN_LIMIT).await?;
@@ -727,6 +727,9 @@ impl<U: Authenticatable> Auth<U> {
     ///
     /// # Errors
     ///
+    /// Returns [`TwoFactorRequired`] for an enrolled user. Propagate it with `?` to show the
+    /// challenge page. The user remains a guest until they complete the challenge.
+    ///
     /// Fails when the session can't be regenerated or a remember token can't be stored. A
     /// remember cookie needs the `EncryptCookies` middleware, which the `web` group includes.
     /// Fails with a `500` when the request has no session guard for `U` or no session, such as on
@@ -740,9 +743,9 @@ impl<U: Authenticatable> Auth<U> {
         }
     }
 
-    /// Checks a login and password as [`validate`](Self::validate) does, logs the matching user
-    /// in, and returns the user. Call [`remember`](PendingAttempt::remember) to keep the user
-    /// logged in with a cookie or [`throttle`](PendingAttempt::throttle) to limit login attempts.
+    /// Checks a login and password, logs the matching user in, and returns the user. Call
+    /// [`remember`](PendingAttempt::remember) to keep the user logged in with a cookie or
+    /// [`throttle`](PendingAttempt::throttle) to change the limit of five attempts per minute.
     ///
     /// ```no_run
     /// # use laravel::auth::{Auth, Authenticatable};
@@ -756,8 +759,10 @@ impl<U: Authenticatable> Auth<U> {
     /// When no user matches, fails with a validation error that puts "These credentials do not
     /// match our records." on the user type's [`LOGIN_FIELD`](Authenticatable::LOGIN_FIELD), such
     /// as `email`. A browser is redirected back to the form with the error and its input, and a
-    /// JSON client gets a `422`. A throttled attempt reports the wait on the same field. Also
-    /// fails when [`validate`](Self::validate), [`login`](Self::login), or the rate limiter fails.
+    /// JSON client gets a `422`. A throttled attempt reports the wait on the same field with a `429`.
+    ///
+    /// Returns [`TwoFactorRequired`] for an enrolled user, as [`login`](Self::login) does.
+    /// Also fails when the provider, session, or rate limiter fails.
     pub fn attempt<'a>(&'a self, login: &'a str, password: &'a Password) -> PendingAttempt<'a, U> {
         PendingAttempt {
             auth: self,
@@ -1348,7 +1353,7 @@ impl<U: Authenticatable> Auth<U> {
                 seconds = seconds,
             );
 
-            return Err(InvalidInput::new().with(U::LOGIN_FIELD, message).into());
+            return Err(Error::new(429, InvalidInput::new().with(U::LOGIN_FIELD, message)));
         }
 
         Ok(key)
@@ -1396,16 +1401,12 @@ impl<'a, U: Authenticatable> IntoFuture for PendingAttempt<'a, U> {
 
 /// The second factor's identity stays the same when the user consumes or replaces codes.
 fn fingerprint<U: Authenticatable>(user: &U, key: &[u8]) -> String {
-    let factor = two_factor::identity(user);
-    hmac::sign(key, [password_hash(user), factor.as_bytes()])
+    hmac::sign(key, [password_hash(user), two_factor::identity(user)])
 }
 
 fn fingerprint_matches<U: Authenticatable>(state: &Stateful<U>, user: &U, fingerprint: &str) -> bool {
-    let factor = two_factor::identity(user);
-    state
-        .encrypter
-        .keys()
-        .any(|key| hmac::verify(key, [password_hash(user), factor.as_bytes()], fingerprint))
+    let parts = [password_hash(user), two_factor::identity(user)];
+    state.encrypter.keys().any(|key| hmac::verify(key, parts, fingerprint))
 }
 
 fn password_hash<U: Authenticatable>(user: &U) -> &[u8] {
