@@ -530,22 +530,16 @@ async fn the_failed_hook_reads_the_models_again_and_is_skipped_when_a_row_is_gon
 #[tokio::test]
 async fn queued_auth_events_store_only_the_user_key_and_the_facts_of_the_login() {
     let (_directory, app) = application("queue-auth-events").await;
-    app.scope(async || {
-        let user = create!(User {
-            name: "Taylor",
-            email: "taylor@laravel.com"
-        })
-        .await?;
+    let (user, _, _) = seed(&app).await;
 
-        laravel::event::dispatch(RecoveryCodeUsed { user, remaining: 3 }).await
-    })
-    .await
-    .unwrap();
+    app.scope(async || laravel::event::dispatch(RecoveryCodeUsed { user, remaining: 3 }).await)
+        .await
+        .unwrap();
 
-    assert_eq!(queued(&app).await[1], json!({ "user": 1, "remaining": 3 }));
+    assert_eq!(queued(&app).await, [json!({ "user": 1, "remaining": 3 })]);
     statement(&app, "UPDATE users SET name = 'Taylor Otwell' WHERE id = 1").await;
     work(&app).await.assert_successful();
-    assert_eq!(records(&app).await[1], "Taylor Otwell has 3 codes left");
+    assert_eq!(records(&app).await, ["Taylor Otwell has 3 codes left"]);
 }
 
 #[tokio::test]

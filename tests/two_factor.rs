@@ -1,6 +1,8 @@
 //! Two-factor authentication through `model::Users`, with the credentials in an encrypted column.
 //! A test binary of its own, because the challenge page it marks is discovered per crate.
 
+use std::sync::LazyLock;
+
 use laravel::auth::{
     self, Auth, Authenticatable, Authenticate, Authenticated, RememberToken, TwoFactor, TwoFactorAuthenticatable,
     TwoFactorCredentials, events,
@@ -170,8 +172,19 @@ fn app() -> Application {
         .create()
 }
 
-/// An application with Taylor's account, whose password is `secret-password`, at a frozen time.
-/// Taylor has two-factor authentication when `two_factor` is `Some`.
+static TAYLOR_PASSWORD: LazyLock<String> = LazyLock::new(|| laravel::str::password(24));
+
+async fn create_user(name: &str, password: &str, two_factor: Option<&TwoFactorCredentials>) -> laravel::Result<User> {
+    let email = format!("{}@laravel.com", name.to_lowercase());
+    create!(User {
+        name,
+        email,
+        password,
+        two_factor: two_factor.cloned()
+    })
+    .await
+}
+
 async fn with_taylor(two_factor: Option<&TwoFactorCredentials>) -> laravel::Result<Application> {
     let app = app();
     app.travel_to("2026-11-15T09:00:00Z".parse::<Timestamp>().unwrap());
@@ -188,13 +201,7 @@ async fn with_taylor(two_factor: Option<&TwoFactorCredentials>) -> laravel::Resu
             })
             .await?;
 
-        create!(User {
-            name: "Taylor",
-            email: "taylor@laravel.com",
-            password: "secret-password",
-            two_factor: two_factor.cloned(),
-        })
-        .await
+        create_user("Taylor", &TAYLOR_PASSWORD, two_factor).await
     })
     .await?;
 
@@ -240,7 +247,7 @@ fn authenticator_app(secret: &str) -> String {
 
 async fn log_in(app: &Application, remember: bool) -> TestResponse {
     app.post("/login")
-        .form(json!({ "email": "taylor@laravel.com", "password": "secret-password", "remember": remember }))
+        .form(json!({ "email": "taylor@laravel.com", "password": TAYLOR_PASSWORD.as_str(), "remember": remember }))
         .await
 }
 
@@ -354,7 +361,7 @@ async fn json_clients_are_told_to_send_a_code() -> laravel::Result<()> {
 
     let challenged = app
         .post("/login")
-        .json(json!({ "email": "taylor@laravel.com", "password": "secret-password" }))
+        .json(json!({ "email": "taylor@laravel.com", "password": TAYLOR_PASSWORD.as_str() }))
         .await;
     challenged.assert_ok().assert_json(json!({ "two_factor": true }));
 
@@ -380,7 +387,7 @@ async fn validate_returns_the_enrolled_user_without_starting_a_challenge() -> la
 
     let response = app
         .post("/validate")
-        .json(json!({ "email": "taylor@laravel.com", "password": "secret-password" }))
+        .json(json!({ "email": "taylor@laravel.com", "password": TAYLOR_PASSWORD.as_str() }))
         .await;
     response.assert_ok().assert_exact_json(json!(1)).assert_guest();
     app.get("/two-factor-challenge")
@@ -563,7 +570,7 @@ async fn challenges_end_after_ten_minutes_or_a_password_change() -> laravel::Res
     app.scope(async || {
         let mut taylor = User::find_or_fail(1).await?;
         update!(taylor {
-            password: "new-password"
+            password: laravel::str::password(24)
         })
         .await
     })
@@ -673,22 +680,15 @@ async fn users_turn_on_two_factor_with_a_code_from_the_secret_they_scanned() -> 
 #[tokio::test]
 async fn logging_in_as_someone_else_forgets_a_pending_setup() -> laravel::Result<()> {
     let app = with_taylor(None).await?;
-    app.scope(async || {
-        create!(User {
-            name: "Jess",
-            email: "jess@laravel.com",
-            password: "secret-password"
-        })
-        .await
-    })
-    .await?;
+    let password = laravel::str::password(24);
+    let user = app.scope(async || create_user("Jess", &password, None).await).await?;
 
     let taylor = log_in(&app, false).await;
     let enabled = app.post("/settings/two-factor").with_cookies_from(&taylor).await;
     let jess = app
         .post("/login")
         .with_cookies_from(&enabled)
-        .form(json!({ "email": "jess@laravel.com", "password": "secret-password" }))
+        .form(json!({ "email": user.email, "password": password }))
         .await;
     jess.assert_redirect_to("/dashboard");
 

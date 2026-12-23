@@ -1791,9 +1791,19 @@ async fn with_taylor_and_events() -> (Application, Arc<Users>, Inject<Dispatched
     (app, users, dispatched)
 }
 
+async fn with_generated_password() -> (Application, Arc<Users>, String) {
+    let users = Arc::new(Users::default());
+    let app = configure_with_events(&users).create();
+    let password = laravel::str::password(24);
+    let hash = app.scope(async || hash::make(&password).await).await.unwrap();
+    users.add("taylor@example.com", Some(hash));
+
+    (app, users, password)
+}
+
 #[tokio::test]
 async fn password_checks_share_the_default_limit_with_login_attempts() {
-    let (app, _, _) = with_taylor_and_events().await;
+    let (app, _, password) = with_generated_password().await;
     app.freeze_time();
     let fake = app
         .scope(async || laravel::event::fake().only::<events::LoginThrottled>())
@@ -1805,14 +1815,14 @@ async fn password_checks_share_the_default_limit_with_login_attempts() {
             .assert_ok()
             .assert_see("false");
     }
-    log_in(&app, "secret-password", false)
+    log_in(&app, &password, false)
         .await
         .assert_guest()
         .assert_invalid(&["email"]);
     fake.assert_dispatched_times::<events::LoginThrottled>(1);
     app.travel(12.seconds());
-    log_in(&app, "secret-password", false).await.assert_authenticated();
-    log_in(&app, "secret-password", false).await.assert_authenticated();
+    log_in(&app, &password, false).await.assert_authenticated();
+    log_in(&app, &password, false).await.assert_authenticated();
 }
 
 #[tokio::test]
@@ -3460,9 +3470,9 @@ async fn validate_works_on_stateless_routes() {
 
 #[tokio::test]
 async fn logging_out_other_devices_needs_the_current_password() {
-    let (app, users) = with_taylor().await;
-    let laptop = log_in(&app, "secret-password", true).await;
-    let phone = log_in(&app, "secret-password", false).await;
+    let (app, users, password) = with_generated_password().await;
+    let laptop = log_in(&app, &password, true).await;
+    let phone = log_in(&app, &password, false).await;
     let before = users.get("taylor@example.com").password;
 
     app.scope(async || {
@@ -3481,7 +3491,7 @@ async fn logging_out_other_devices_needs_the_current_password() {
         let response = app
             .post("/logout-other-devices")
             .with_cookies_from(&laptop)
-            .form(json!({ "password": "secret-password" }))
+            .form(json!({ "password": password }))
             .await;
         response.assert_session_missing("errors");
 
@@ -3496,7 +3506,7 @@ async fn logging_out_other_devices_needs_the_current_password() {
     .await;
 
     // The password is the same, so it still logs in...
-    log_in(&app, "secret-password", false)
+    log_in(&app, &password, false)
         .await
         .assert_redirect_to("http://localhost/dashboard");
 }
@@ -3506,7 +3516,7 @@ async fn sensitive_pages_ask_for_the_password_again_and_come_back() {
     let (app, _) = with_taylor().await;
     app.freeze_time();
     app.get("/security").await.assert_redirect_to("http://localhost/login");
-    let session = log_in(&app, "secret-password", false).await;
+    let session = app.post("/sessions/taylor@example.com").await;
 
     let asked = app.get("/security?tab=devices").with_cookies_from(&session).await;
     asked.assert_redirect_to("http://localhost/confirm-password");
@@ -3559,7 +3569,7 @@ async fn confirming_a_blocked_write_returns_to_the_form_on_this_site() {
         ("http://localhost/security?tab=devices", "/security?tab=devices"),
         ("https://example.org/security", "/dashboard"),
     ] {
-        let session = log_in(&app, "secret-password", false).await;
+        let session = app.post("/sessions/taylor@example.com").await;
         let asked = app
             .post("/security/update")
             .with_cookies_from(&session)
@@ -3578,7 +3588,7 @@ async fn confirming_a_blocked_write_returns_to_the_form_on_this_site() {
 #[tokio::test]
 async fn logging_in_again_forgets_the_confirmed_password() {
     let (app, _) = with_taylor().await;
-    let session = log_in(&app, "secret-password", false).await;
+    let session = app.post("/sessions/taylor@example.com").await;
     let confirmed = app
         .post("/confirm-password")
         .with_cookies_from(&session)

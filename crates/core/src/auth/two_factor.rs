@@ -224,13 +224,17 @@ fn random<const N: usize>() -> Result<[u8; N]> {
 mod tests {
     #[test]
     fn codes_match_the_last_six_digits_of_rfc_6238s_sha1_vectors() {
-        for (seconds, expected) in [
-            (59, "287082"),
-            (1_111_111_109, "081804"),
-            (1_234_567_890, "005924"),
-            (20_000_000_000, "353130"),
-        ] {
-            assert_eq!(super::code(b"12345678901234567890", seconds / 30), expected);
+        #[derive(serde::Deserialize)]
+        struct Fixture<'a> {
+            secret: &'a str,
+            vectors: [(i64, &'a str); 6],
+        }
+
+        let fixture: Fixture<'_> = serde_json::from_str(include_str!("fixtures/rfc6238-sha1.json")).unwrap();
+        let secret = fixture.secret.as_bytes().try_into().unwrap();
+
+        for (seconds, expected) in fixture.vectors {
+            assert_eq!(super::code(secret, seconds / 30), &expected[2..]);
         }
     }
 }
