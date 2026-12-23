@@ -18,11 +18,13 @@
 <a name="introduction"></a>
 ## Introduction
 
-Laravel provides built-in API authentication for mobile applications, third-party integrations, and single-page apps, all using your existing user provider and `Authenticate` middleware.
+Laravel provides built-in personal access tokens for authenticating mobile applications, scripts, and third-party integrations, alongside cookie-based session authentication for single-page apps, all using your existing user provider and `Authenticate` middleware.
 
 With personal access tokens, each user can generate multiple API tokens for their account and grant each token specific abilities. For example, imagine you're building an order management application where users want to check on orders from their phones and export the day's orders to accounting software every night. Each device or integration gets its own token, so if a user loses their phone, they can revoke its token without interrupting the nightly export.
 
 For a [single-page app](#single-page-apps) served from your own domain, use Laravel's session cookie instead. Your users sign in through your normal login route, your frontend never stores a token in JavaScript, and both cookie-authenticated browsers and token-authenticated API clients can share the same API routes.
+
+You are not required to use Laravel's built-in personal access tokens. If you prefer your own API token format, key header, or signed credential scheme, you may register a custom [request guard](authentication.md#request-guards) to authenticate incoming API requests however your application requires.
 
 <a name="getting-started"></a>
 ## Getting started
