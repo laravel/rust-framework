@@ -1289,6 +1289,7 @@ fn assemble(
         parts.insert_shared(assets);
         parts.insert(head);
         parts.insert(crate::task::ticks::Ticking::default());
+        parts.insert(crate::task::SleepFakes::default());
         parts.insert(AuthProblems(auth_problems));
         #[cfg(feature = "reverb")]
         parts.insert(crate::reverb::front(reverb, Arc::clone(handler.reporter())));
