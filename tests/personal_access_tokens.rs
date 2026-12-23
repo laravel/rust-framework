@@ -9,7 +9,7 @@ use laravel::foundation::ApplicationBuilder;
 use laravel::hash::{Password, PasswordHash};
 use laravel::http::middleware::Throttle;
 use laravel::http::{Json, NoContent};
-use laravel::model::{self, create, model};
+use laravel::model::{self, Faker, IntoCreate, create, factory, model};
 use laravel::rate_limit::Limit;
 use laravel::str::random;
 use laravel::testing::TestResponse;
@@ -22,7 +22,7 @@ use sha2::{Digest, Sha256};
 
 laravel::auth::tokens_table!();
 
-static TAYLOR_PASSWORD: LazyLock<String> = LazyLock::new(|| random(24));
+static PASSWORD: LazyLock<String> = LazyLock::new(|| random(24));
 
 #[model]
 #[derive(Authenticatable)]
@@ -33,6 +33,18 @@ pub struct User {
     pub password: PasswordHash,
     #[serde(skip)]
     pub remember_token: Option<RememberToken>,
+}
+
+#[factory(User)]
+pub struct UserFactory;
+
+impl UserFactory {
+    fn definition(fake: &mut Faker) -> impl IntoCreate<User> {
+        create!(User {
+            email: fake.unique().email(),
+            password: PASSWORD.as_str()
+        })
+    }
 }
 
 /// A second user type, which the session guard doesn't log in.
@@ -168,16 +180,8 @@ async fn with_users(builder: ApplicationBuilder) -> laravel::Result<(Application
                 .await?;
             laravel::db::transaction(async |tx| migrate(tx).await).await?;
 
-            let taylor = create!(User {
-                email: "taylor@laravel.com",
-                password: TAYLOR_PASSWORD.as_str()
-            })
-            .await?;
-            let abigail = create!(User {
-                email: "abigail@laravel.com",
-                password: random(24)
-            })
-            .await?;
+            let taylor = User::factory().create().await?;
+            let abigail = User::factory().create().await?;
 
             Ok::<_, laravel::Error>((taylor, abigail))
         })
@@ -209,7 +213,7 @@ async fn tokens_authenticate_on(connection: ConnectionConfig) -> laravel::Result
     let (app, taylor, abigail) = with_users(configure_on(connection)).await?;
     let token = token_for(&app, &taylor, &["orders:read"]).await?;
 
-    user(&app, &token).await.assert_ok().assert_see("taylor@laravel.com");
+    user(&app, &token).await.assert_ok().assert_see(&taylor.email);
     app.get("/api/orders").token(&token).await.assert_ok();
     app.post("/api/orders").token(&token).await.assert_forbidden();
     let (mine, theirs) = app
@@ -250,12 +254,12 @@ async fn mobile_apps_exchange_credentials_for_a_token_and_revoke_it_to_log_out()
     let (app, taylor, _) = with_users(configure()).await?;
 
     app.post("/api/tokens")
-        .json(json!({ "email": "taylor@laravel.com", "password": "wrong-password" }))
+        .json(json!({ "email": taylor.email, "password": "wrong-password" }))
         .await
         .assert_invalid(&["email"]);
     let response = app
         .post("/api/tokens")
-        .json(json!({ "email": "taylor@laravel.com", "password": TAYLOR_PASSWORD.as_str() }))
+        .json(json!({ "email": taylor.email, "password": PASSWORD.as_str() }))
         .await;
     let token = response.assert_ok().json()["token"].as_str().unwrap().to_owned();
     assert!(
@@ -263,7 +267,7 @@ async fn mobile_apps_exchange_credentials_for_a_token_and_revoke_it_to_log_out()
         "{token}"
     );
 
-    user(&app, &token).await.assert_ok().assert_see("taylor@laravel.com");
+    user(&app, &token).await.assert_ok().assert_see(&taylor.email);
     app.get("/api/user").await.assert_unauthorized();
     user(&app, "acme_wrong").await.assert_unauthorized();
     let another = token_for(&app, &taylor, &["*"]).await?;
@@ -353,7 +357,7 @@ async fn a_token_authenticates_once_on_api_routes_only() -> laravel::Result<()> 
 #[tokio::test]
 async fn changing_a_password_from_a_phone_keeps_tokens_but_invalidates_browser_logins() -> laravel::Result<()> {
     let (app, taylor, _) = with_users(stateful()).await?;
-    let session = log_in_on_the_web(&app).await;
+    let session = log_in_on_the_web(&app, &taylor).await;
     let phone = token_for(&app, &taylor, &["profile:update"]).await?;
     let export = token_for(&app, &taylor, &["orders:read"]).await?;
 
@@ -379,16 +383,15 @@ async fn changing_a_password_from_a_phone_keeps_tokens_but_invalidates_browser_l
 
 #[tokio::test]
 async fn browser_logout_and_password_resets_leave_personal_access_tokens_valid() -> laravel::Result<()> {
-    async fn reset(passwords: Passwords<User>) -> laravel::Result<NoContent> {
-        let email = "taylor@laravel.com";
+    async fn reset(passwords: Passwords<User>, axum::Json(email): axum::Json<String>) -> laravel::Result<NoContent> {
         let mut link = String::new();
         passwords
-            .send_reset_link_with(email, |_, token| {
+            .send_reset_link_with(&email, |_, token| {
                 link = token;
                 async { Ok(()) }
             })
             .await?;
-        passwords.reset(email, &link, &Password::from(random(24))).await?;
+        passwords.reset(&email, &link, &Password::from(random(24))).await?;
         Ok(NoContent)
     }
 
@@ -399,15 +402,15 @@ async fn browser_logout_and_password_resets_leave_personal_access_tokens_valid()
     }))
     .await?;
     let phone = token_for(&app, &taylor, &["orders:read"]).await?;
-    let session = log_in_on_the_web(&app).await;
+    let session = log_in_on_the_web(&app, &taylor).await;
 
     app.post("/api/logout")
         .with_cookies_from(&session)
         .await
         .assert_no_content();
     user(&app, &phone).await.assert_ok();
-    app.post("/reset").await.assert_no_content();
-    user(&app, &phone).await.assert_ok().assert_see("taylor@laravel.com");
+    app.post("/reset").json(&taylor.email).await.assert_no_content();
+    user(&app, &phone).await.assert_ok().assert_see(&taylor.email);
     Ok(())
 }
 
@@ -632,10 +635,10 @@ fn stateful() -> ApplicationBuilder {
     })
 }
 
-async fn log_in_on_the_web(app: &Application) -> TestResponse {
+async fn log_in_on_the_web(app: &Application, user: &User) -> TestResponse {
     let response = app
         .post("/login")
-        .json(json!({ "email": "taylor@laravel.com", "password": TAYLOR_PASSWORD.as_str() }))
+        .json(json!({ "email": user.email, "password": PASSWORD.as_str() }))
         .await;
     response.assert_no_content();
     response
@@ -643,14 +646,14 @@ async fn log_in_on_the_web(app: &Application) -> TestResponse {
 
 #[tokio::test]
 async fn the_stateful_api_authenticates_the_frontend_by_its_session_cookie() -> laravel::Result<()> {
-    let (app, _, abigail) = with_users(stateful()).await?;
-    let session = log_in_on_the_web(&app).await;
+    let (app, taylor, abigail) = with_users(stateful()).await?;
+    let session = log_in_on_the_web(&app, &taylor).await;
 
     app.get("/api/user")
         .with_cookies_from(&session)
         .await
         .assert_ok()
-        .assert_see("taylor@laravel.com");
+        .assert_see(&taylor.email);
     app.post("/api/orders").with_cookies_from(&session).await.assert_ok();
     app.post("/api/orders")
         .with_cookies_from(&session)
@@ -675,7 +678,7 @@ async fn the_stateful_api_authenticates_the_frontend_by_its_session_cookie() -> 
         .token(&token)
         .await
         .assert_ok()
-        .assert_see("abigail@laravel.com");
+        .assert_see(&abigail.email);
     app.post("/api/orders")
         .with_cookies_from(&session)
         .token(&token)
@@ -737,8 +740,8 @@ async fn stateful_api_works_without_tokens_and_keeps_the_previous_web_page() -> 
 
 #[tokio::test]
 async fn without_the_stateful_api_session_cookies_dont_authenticate_api_routes() -> laravel::Result<()> {
-    let (app, _, _) = with_users(configure()).await?;
-    let session = log_in_on_the_web(&app).await;
+    let (app, taylor, _) = with_users(configure()).await?;
+    let session = log_in_on_the_web(&app, &taylor).await;
 
     app.get("/api/user")
         .with_cookies_from(&session)
