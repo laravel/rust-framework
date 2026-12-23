@@ -476,6 +476,47 @@ impl Disk {
         })
     }
 
+    /// The S3 client, bucket, and object keys of an S3 disk, for requests that `Disk` has no method
+    /// for. The client uses the disk's credentials, endpoint, and timeouts. A read-through disk
+    /// gives its primary's bucket. Needs the `s3` feature.
+    ///
+    /// The client sends each request as you build it, without the disk's encryption and storage
+    /// class. This example tags a file:
+    ///
+    /// ```no_run
+    /// # async fn example() -> laravel::Result<()> {
+    /// use laravel::storage::{self, aws_sdk_s3::types::{Tag, Tagging}};
+    ///
+    /// let uploads = storage::disk("uploads")?.s3_bucket().await?;
+    /// let status = Tag::builder().key("status").value("reviewed").build()?;
+    ///
+    /// uploads
+    ///     .client
+    ///     .put_object_tagging()
+    ///     .bucket(&uploads.bucket)
+    ///     .key(uploads.key("photos/hero.jpg")?)
+    ///     .tagging(Tagging::builder().tag_set(status).build()?)
+    ///     .send()
+    ///     .await?;
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Fails when the disk isn't an S3 disk, which includes a [fake](super::fake) S3 disk.
+    #[cfg(feature = "s3")]
+    #[track_caller]
+    pub fn s3_bucket(&self) -> impl Future<Output = Result<super::S3Bucket>> + Send {
+        crate::error::returned_here(async move {
+            match self.write_store() {
+                Store::S3(s3) => Ok(s3.bucket().await),
+                Store::Local(_) | Store::LaravelCloud(_) => {
+                    Err(error::unsupported("only an S3 disk that isn't faked has an S3 bucket"))
+                }
+            }
+        })
+    }
+
     /// Returns a file's size in bytes, from [`metadata`](Self::metadata).
     ///
     /// # Errors

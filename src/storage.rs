@@ -87,3 +87,6 @@ pub use laravel_http::storage::{
     put_file, put_file_as, read_stream, response, size, temporary_upload_url, temporary_upload_url_with_type,
     temporary_url, url, write_stream,
 };
+#[cfg(feature = "s3")]
+#[doc(inline)]
+pub use laravel_http::storage::{S3Bucket, aws_sdk_s3};
