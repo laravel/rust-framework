@@ -23,7 +23,6 @@ use jiff::ZonedDateTimeArithmetic;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-pub(crate) use self::guard::COOKIE as REMEMBER_COOKIE;
 pub use self::guard::{Auth, Authenticated, PendingAttempt, PendingLogin};
 #[doc(hidden)]
 pub use self::guard::{AuthCache, RequestUser};

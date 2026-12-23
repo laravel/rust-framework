@@ -40,7 +40,7 @@ const TOKEN_LENGTH: usize = 60;
 const FAILED: &str = "These credentials do not match our records.";
 
 /// The session guard's remember cookie.
-pub(crate) const COOKIE: &str = "remember_web";
+pub(super) const COOKIE: &str = "remember_web";
 
 /// How long a remember cookie lasts by default: 400 days, the longest that browsers allow.
 pub(super) const DEFAULT_REMEMBER_LIFETIME: Duration = Duration::from_secs(400 * 24 * 60 * 60);
@@ -495,7 +495,7 @@ impl<U: Authenticatable> Auth<U> {
                 let bearer = crate::http::request::bearer_token(&parts.headers).and_then(tokens::Bearer::parse);
                 Guard::Bearer(lazy_provider(definition), bearer)
             }
-            (Some(definition), None) if extensions.get::<crate::http::middleware::StatefulGuest>().is_some() => {
+            (Some(definition), None) if extensions.get::<super::middleware::StatefulGuest>().is_some() => {
                 Guard::Request(Some(lazy_provider(definition)))
             }
             (Some(definition), None) => Guard::Stateless(lazy_provider(definition)),

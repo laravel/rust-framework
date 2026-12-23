@@ -1,5 +1,6 @@
 use laravel::auth::{
-    Abilities, Auth, Authenticatable, Authenticate, Authenticated, CheckAbilities, PersonalAccessToken, RememberToken,
+    Abilities, Auth, Authenticatable, Authenticate, Authenticated, CheckAbilities, Passwords, PersonalAccessToken,
+    RememberToken,
 };
 use laravel::config::database::ConnectionConfig;
 use laravel::foundation::ApplicationBuilder;
@@ -299,6 +300,9 @@ async fn tokens_store_only_their_sha256() -> laravel::Result<()> {
         )]
     );
     user(&app, &token[5..]).await.assert_unauthorized();
+    user(&app, &token.replacen("acme_", "fake_", 1))
+        .await
+        .assert_unauthorized();
 
     Ok(())
 }
@@ -366,6 +370,40 @@ async fn changing_a_password_from_a_phone_keeps_tokens_but_invalidates_browser_l
         .cookie("remember_web", session.cookie("remember_web").unwrap())
         .await
         .assert_unauthorized();
+    Ok(())
+}
+
+#[tokio::test]
+async fn browser_logout_and_password_resets_leave_personal_access_tokens_valid() -> laravel::Result<()> {
+    async fn reset(passwords: Passwords<User>) -> laravel::Result<NoContent> {
+        let email = "taylor@laravel.com";
+        let mut link = String::new();
+        passwords
+            .send_reset_link_with(email, |_, token| {
+                link = token;
+                async { Ok(()) }
+            })
+            .await?;
+        passwords.reset(email, &link, &Password::from("new-password")).await?;
+        Ok(NoContent)
+    }
+
+    let (app, taylor, _) = with_users(stateful().with_routing(|routing, _| {
+        routing.web(|route| {
+            route.post("/reset", reset);
+        });
+    }))
+    .await?;
+    let phone = token_for(&app, &taylor, &["orders:read"]).await?;
+    let session = log_in_on_the_web(&app).await;
+
+    app.post("/api/logout")
+        .with_cookies_from(&session)
+        .await
+        .assert_no_content();
+    user(&app, &phone).await.assert_ok();
+    app.post("/reset").await.assert_no_content();
+    user(&app, &phone).await.assert_ok().assert_see("taylor@laravel.com");
     Ok(())
 }
 
@@ -525,6 +563,7 @@ async fn deleted_users_tokens_stop_working() -> laravel::Result<()> {
             .filter(laravel::db::col("id").eq(1))
             .delete()
             .await?;
+        assert!(PersonalAccessToken::of(&taylor).await?.is_empty());
         Ok::<_, laravel::Error>(())
     })
     .await?;

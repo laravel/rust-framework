@@ -121,6 +121,16 @@ impl Next {
         Response::from_http(self.call(request).await)
     }
 
+    /// Each route middleware has its own layer. Run the selected middleware in that layer.
+    pub(crate) fn through(self, middleware: &ChainLayer) -> Self {
+        debug_assert_eq!(self.index, self.chain.len());
+        Self {
+            chain: Arc::clone(&middleware.chain),
+            index: 0,
+            layer: self.layer,
+        }
+    }
+
     fn call(self, request: Request) -> BoxFuture<'static, axum::response::Response> {
         use crate::context::Internals as _;
         crate::context::Context::with_current(|context| {
@@ -669,6 +679,21 @@ impl MiddlewareGroup {
         group
     }
 
+    pub(crate) fn route_chain(&self, required: &[TypeId]) -> Option<ChainLayer> {
+        let mut chain = Vec::with_capacity(required.len());
+        for id in required {
+            let entry = self.entries.iter().find(|entry| entry.ids.contains(id))?;
+            let ApplyToRouter::Middleware(middleware) = &entry.router else {
+                return None;
+            };
+            chain.push(Arc::clone(middleware));
+        }
+        Some(ChainLayer {
+            chain: chain.into(),
+            sole_global: false,
+        })
+    }
+
     /// Replace the middleware of the same type, keeping its position. If the group has no
     /// middleware of that type, it stays as it is.
     pub fn replace(&mut self, middleware: impl IntoMiddleware) -> &mut Self {
@@ -1156,81 +1181,10 @@ impl MiddlewareConfig {
         self
     }
 
-    /// Configure the `api` group, which runs on stateless API routes.
+    /// Configure the `api` group, which runs on API routes.
     pub fn api(&mut self, configure: impl FnOnce(&mut MiddlewareGroup)) -> &mut Self {
         configure(&mut self.api);
         self
-    }
-
-    /// Let a single-page app use its session on `api` routes. Requests with the session or
-    /// remember cookie run the `web` group's cookie, session, and CSRF middleware first.
-    /// Requests with an `Authorization` header or `Sec-Fetch-Site: cross-site` stay stateless.
-    pub fn stateful_api(&mut self) -> &mut Self {
-        self.stateful_api = true;
-        self
-    }
-
-    pub(crate) fn api_group(&self, excluded: &[TypeId]) -> MiddlewareGroup {
-        let mut group = self.api.without(excluded);
-        if self.stateful_api {
-            group.prepend(StatefulApi::new(&self.web));
-        }
-        group
-    }
-}
-
-/// An API route configured for sessions, on a request that didn't present a session cookie.
-#[derive(Clone, Copy)]
-pub(crate) struct StatefulGuest;
-
-struct StatefulApi(Arc<[Arc<dyn Chained>]>);
-
-impl StatefulApi {
-    fn new(web: &MiddlewareGroup) -> Self {
-        let required = [
-            TypeId::of::<crate::cookie::EncryptCookies>(),
-            TypeId::of::<crate::session::StartSession>(),
-            TypeId::of::<crate::session::PreventRequestForgery>(),
-        ];
-        let chain = required.map(|id| {
-            let Some(ApplyToRouter::Middleware(middleware)) = web
-                .entries
-                .iter()
-                .find(|entry| entry.ids.contains(&id))
-                .map(|entry| &entry.router)
-            else {
-                panic!(
-                    "`stateful_api()` needs EncryptCookies, StartSession, and PreventRequestForgery in the `web` group"
-                );
-            };
-            Arc::clone(middleware)
-        });
-        Self(chain.into())
-    }
-
-    fn uses_session(request: &Request) -> bool {
-        if request.headers().contains_key(http::header::AUTHORIZATION)
-            || request.header("sec-fetch-site") == Some("cross-site")
-        {
-            return false;
-        }
-        let config = request.shared_config();
-        crate::cookie::parse(request.headers())
-            .any(|cookie| cookie.name() == config.session.cookie || cookie.name() == crate::auth::REMEMBER_COOKIE)
-    }
-}
-
-impl Middleware for StatefulApi {
-    async fn handle(&self, mut request: Request, mut next: Next) -> Result<Response> {
-        if Self::uses_session(&request) {
-            // Each route middleware has its own layer. Run the three web middleware in ours...
-            debug_assert_eq!(next.index, next.chain.len());
-            next.chain = Arc::clone(&self.0);
-            next.index = 0;
-        } else {
-            request.extensions_mut().insert(StatefulGuest);
-        }
-        Ok(next.run(request).await)
     }
 }
 

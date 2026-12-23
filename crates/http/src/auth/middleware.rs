@@ -1,3 +1,4 @@
+use std::any::TypeId;
 use std::fmt;
 use std::marker::PhantomData;
 use std::sync::Arc;
@@ -6,9 +7,67 @@ use futures_util::future::BoxFuture;
 use http::{Method, StatusCode};
 
 use super::{Auth, AuthCache, Authenticatable, INTENDED, Registry, RequestGuard, RequestUser};
+use crate::cookie::EncryptCookies;
 use crate::error::{Error, Result};
-use crate::http::{Middleware, Next, Redirect, Request, Response};
+use crate::http::{ChainLayer, Middleware, MiddlewareConfig, MiddlewareGroup, Next, Redirect, Request, Response};
 use crate::routing::url::route_to;
+use crate::session::{PreventRequestForgery, StartSession};
+
+impl MiddlewareConfig {
+    /// Let a single-page app use its session on `api` routes. Requests with the session or
+    /// remember cookie run the `web` group's cookie, session, and CSRF middleware first.
+    /// Requests with an `Authorization` header or `Sec-Fetch-Site: cross-site` stay stateless.
+    pub fn stateful_api(&mut self) -> &mut Self {
+        self.stateful_api = true;
+        self
+    }
+
+    pub(crate) fn api_group(&self, excluded: &[TypeId]) -> MiddlewareGroup {
+        let mut group = self.api.without(excluded);
+        if self.stateful_api {
+            let chain = self
+                .web
+                .route_chain(&[
+                    TypeId::of::<EncryptCookies>(),
+                    TypeId::of::<StartSession>(),
+                    TypeId::of::<PreventRequestForgery>(),
+                ])
+                .expect(
+                    "`stateful_api()` needs EncryptCookies, StartSession, and PreventRequestForgery in the `web` group",
+                );
+            group.prepend(StatefulApi(chain));
+        }
+        group
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct StatefulGuest;
+
+struct StatefulApi(ChainLayer);
+
+impl StatefulApi {
+    fn uses_session(request: &Request) -> bool {
+        if request.headers().contains_key(http::header::AUTHORIZATION)
+            || request.header("sec-fetch-site") == Some("cross-site")
+        {
+            return false;
+        }
+        let config = request.shared_config();
+        crate::cookie::parse(request.headers())
+            .any(|cookie| cookie.name() == config.session.cookie || cookie.name() == super::guard::COOKIE)
+    }
+}
+
+impl Middleware for StatefulApi {
+    async fn handle(&self, mut request: Request, next: Next) -> Result<Response> {
+        if Self::uses_session(&request) {
+            return Ok(next.through(&self.0).run(request).await);
+        }
+        request.extensions_mut().insert(StatefulGuest);
+        Ok(next.run(request).await)
+    }
+}
 
 /// Middleware that requires an authenticated user. On `api` routes it accepts a bearer token
 /// when you enable personal access tokens in `with_auth`.
