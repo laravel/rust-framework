@@ -437,7 +437,27 @@ const orders = await fetch('https://api.example.com/api/orders', {
 
 If your frontend and API share an origin, you can leave the session cookie's domain unset. For a frontend on a separate subdomain, such as `app.example.com` calling `api.example.com`, share cookies across subdomains by setting `SESSION_DOMAIN=.example.com` in `.env`.
 
-In `src/config/cors.rs`, allow the exact frontend origin, set `credentials` to `true`, and include your login, logout, and `/csrf-cookie` routes in your [CORS paths](routing.md#cors) along with `api/*`.
+In `src/config/cors.rs`, allow the exact frontend origin, set `credentials` to `true`, and include your login, logout, and `/csrf-cookie` routes in your [CORS paths](routing.md#cors) along with `api/*`:
+
+```rust
+use laravel::config;
+use laravel::config::cors::{Allowed, Cors};
+
+#[config::section]
+fn cors() -> Cors {
+    Cors {
+        paths: vec![
+            "api/*".to_owned(),
+            "csrf-cookie".to_owned(),
+            "login".to_owned(),
+            "logout".to_owned(),
+        ],
+        origins: Allowed::only(["https://app.example.com"]),
+        credentials: true,
+        ..Cors::default()
+    }
+}
+```
 
 > [!WARNING]
 > Only share cookies across subdomains you control. Every matching subdomain receives the session cookie. On shared hosting, use a domain you own or serve both the app and the API from the same host.
