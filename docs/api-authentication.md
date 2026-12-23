@@ -92,8 +92,8 @@ To let users create API tokens from their account settings page, register a `POS
 
 ```rust
 use laravel::auth::PersonalAccessToken;
+use laravel::inertia;
 use laravel::prelude::*;
-use serde_json::{Value, json};
 
 #[laravel::input]
 #[validate(authenticated)]
@@ -105,19 +105,18 @@ pub struct CreateToken {
 pub async fn store(
     Authenticated(user): Authenticated<User>,
     form: Valid<CreateToken>,
-) -> laravel::Result<Json<Value>> {
+) -> laravel::Result<Redirect> {
     let token = PersonalAccessToken::create(&user, &form.name).await?;
 
-    Ok(Json(json!({
-        "id": token.token().id,
-        "token": token.plain_text(),
-    })))
+    inertia::flash("plain_text_token", token.plain_text())?;
+
+    Ok(Redirect::back())
 }
 ```
 
-Awaiting `create` gives you a `NewAccessToken`. Its `token()` method returns the stored `PersonalAccessToken`. Here we return its ID so the settings page can [revoke the token](#revoking-tokens) even if the user gives two tokens the same name.
+Awaiting `create` gives you a `NewAccessToken`, whose `plain_text()` method returns the token string and whose `token()` method returns the stored `PersonalAccessToken`. Flashing the plain-text token with [`inertia::flash`](inertia.md#flash-data) lets your settings page display it once in a modal or banner without storing it in browser history.
 
-Laravel stores a SHA-256 hash of the credential. Only `NewAccessToken` gives you the plain text, so display it to the user immediately after creating the token and ask them to store it somewhere safe.
+Laravel stores a SHA-256 hash of the credential. Only `NewAccessToken` gives you the plain text, so ask the user to copy it somewhere safe before leaving the page.
 
 <a name="token-scopes"></a>
 ### Token scopes
@@ -138,8 +137,8 @@ In an account settings UI, you'll typically display the available scopes as chec
 
 ```rust
 use laravel::auth::PersonalAccessToken;
+use laravel::inertia;
 use laravel::prelude::*;
-use serde_json::{Value, json};
 
 #[laravel::input]
 #[validate(authenticated)]
@@ -157,15 +156,14 @@ pub struct CreateToken {
 pub async fn store(
     Authenticated(user): Authenticated<User>,
     form: Valid<CreateToken>,
-) -> laravel::Result<Json<Value>> {
+) -> laravel::Result<Redirect> {
     let token = PersonalAccessToken::create(&user, &form.name)
         .scopes(&form.scopes)
         .await?;
 
-    Ok(Json(json!({
-        "id": token.token().id,
-        "token": token.plain_text(),
-    })))
+    inertia::flash("plain_text_token", token.plain_text())?;
+
+    Ok(Redirect::back())
 }
 ```
 
@@ -273,20 +271,19 @@ To revoke a single token, look it up through the logged-in user. For example, th
 
 ```rust
 use laravel::auth::PersonalAccessToken;
-use laravel::http::NoContent;
 use laravel::prelude::*;
 
 pub async fn destroy(
     Authenticated(user): Authenticated<User>,
     Params(id): Params<i64>,
-) -> laravel::Result<NoContent> {
+) -> laravel::Result<Redirect> {
     let token = PersonalAccessToken::find(&user, id)
         .await?
         .or_abort(404)?;
 
     token.revoke().await?;
 
-    Ok(NoContent)
+    Ok(Redirect::back())
 }
 ```
 
