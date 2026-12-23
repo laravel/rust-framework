@@ -150,7 +150,7 @@ Make the email field read-only, with `autocomplete="username"`, so a password ma
 <a name="logging-in-after-a-reset"></a>
 ### Logging the user in after a reset
 
-`reset` doesn't log the user in. To log them in instead of sending them to the login page, pass the user that `reset` returns to `login`:
+`reset` doesn't log the user in. To log them in instead of sending them to the login page, pass the user that `reset` returns to `login`. Call `with_two_factor()` so users who have enabled [two-factor authentication](two-factor-authentication.md) still need to enter a code:
 
 ```rust
 use laravel::auth::{Auth, Passwords};
@@ -163,7 +163,7 @@ pub async fn reset_password(
 ) -> laravel::Result<Redirect> {
     let user = passwords.reset(&form.email, &form.token, &form.password).await?;
 
-    auth.login(&user).await?;
+    auth.login(&user).with_two_factor().await?;
 
     Ok(redirect!(dashboard::show))
 }

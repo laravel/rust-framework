@@ -62,7 +62,6 @@ async fn login(auth: Auth<User>, Valid(form): Valid<Login>) -> laravel::Result<R
     Ok(Redirect::to("/dashboard"))
 }
 
-/// Logs Taylor in without a password, as a social login callback does.
 async fn login_without_password(auth: Auth<User>) -> laravel::Result<Redirect> {
     let taylor = User::find_or_fail(1).await?;
     auth.login(&taylor).await?;
@@ -150,6 +149,12 @@ fn app() -> Application {
                     Ok::<_, laravel::Error>(Json(user.map(|user| user.id)))
                 });
                 route.post("/login-without-password", login_without_password);
+                route.post("/social/callback", |auth: Auth<User>| async move {
+                    let user = User::find_or_fail(1).await?;
+                    auth.login(&user).with_two_factor().remember(true).await?;
+
+                    Ok::<_, laravel::Error>(Redirect::to("/dashboard"))
+                });
                 route.get("/two-factor-challenge", show_challenge);
                 route.post("/two-factor-challenge", challenge);
                 route.middleware(Authenticate).group(|route| {
@@ -304,17 +309,39 @@ async fn users_with_two_factor_enter_a_code_after_their_password() -> laravel::R
 }
 
 #[tokio::test]
-async fn logging_in_without_a_password_challenges_too() -> laravel::Result<()> {
-    let app = app();
-    let two_factor = credentials(&app).await;
+async fn login_signs_in_an_enrolled_user_and_clears_any_pending_challenge() -> laravel::Result<()> {
+    let two_factor = TwoFactorCredentials::generate()?;
+    let app = with_taylor(Some(&two_factor)).await?;
+    let pending = log_in(&app, false).await;
+    pending.assert_redirect_to("http://localhost/two-factor-challenge");
+
+    let logged_in = app.post("/login-without-password").with_cookies_from(&pending).await;
+    logged_in.assert_redirect_to("/dashboard");
+    app.get("/dashboard")
+        .with_cookies_from(&logged_in)
+        .await
+        .assert_ok()
+        .assert_see("Hello, Taylor");
+    app.get("/two-factor-challenge")
+        .with_cookies_from(&logged_in)
+        .await
+        .assert_redirect_to("/login");
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn custom_logins_can_require_a_second_factor_before_remembering_the_user() -> laravel::Result<()> {
+    let two_factor = TwoFactorCredentials::generate()?;
     let app = with_taylor(Some(&two_factor)).await?;
 
-    let challenged = app.post("/login-without-password").await;
-    challenged.assert_redirect_to("http://localhost/two-factor-challenge");
-    app.get("/dashboard")
-        .with_cookies_from(&challenged)
-        .await
-        .assert_redirect_to("http://localhost/login");
+    let challenged = app.post("/social/callback").await;
+    challenged.assert_redirect_to("/two-factor-challenge").assert_guest();
+    assert!(challenged.cookie("remember_web").is_none());
+
+    let logged_in = enter(&app, &challenged, &code(&app, &two_factor).await).await;
+    logged_in.assert_redirect_to("/dashboard");
+    assert!(logged_in.cookie("remember_web").is_some());
 
     Ok(())
 }
@@ -365,10 +392,11 @@ async fn validate_returns_the_enrolled_user_without_starting_a_challenge() -> la
 }
 
 #[tokio::test]
-async fn users_without_two_factor_log_in_with_their_password_alone() -> laravel::Result<()> {
+async fn users_without_two_factor_sign_in_immediately_through_either_flow() -> laravel::Result<()> {
     let app = with_taylor(None).await?;
 
     log_in(&app, false).await.assert_redirect_to("/dashboard");
+    app.post("/social/callback").await.assert_redirect_to("/dashboard");
 
     Ok(())
 }

@@ -687,15 +687,13 @@ impl<U: Authenticatable> Auth<U> {
 
     /// Returns the user whose login and password match, or `None` if the credentials are invalid.
     ///
-    /// `validate` doesn't log the user in or start a two-factor challenge. Call
-    /// [`login`](Self::login) with the returned user to do that.
+    /// `validate` doesn't log the user in or start a two-factor challenge. To require a code
+    /// for enrolled users, use [`attempt`](Self::attempt) or call [`with_two_factor`](PendingLogin::with_two_factor)
+    /// on the login after checking the credentials yourself.
     ///
     /// A failed check takes the same time whether or not the user exists. When the user's
     /// password hash [needs rehashing](crate::hash::needs_rehash), `validate` stores a new hash
     /// and finds the user again so that the returned user has it.
-    ///
-    /// Use `validate` when you want to decide what a failed login does yourself. To check the
-    /// credentials and log the user in, use [`attempt`](Self::attempt).
     ///
     /// # Errors
     ///
@@ -714,9 +712,10 @@ impl<U: Authenticatable> Auth<U> {
         })
     }
 
-    /// Logs a user in. The session gets a new ID, which prevents session fixation, and stores the
-    /// user. Call [`remember`](PendingLogin::remember) to also keep the user logged in with a
-    /// cookie.
+    /// Logs the given user in without checking a password or asking for a second factor.
+    /// The session gets a new ID to prevent session fixation. Call [`remember`](PendingLogin::remember)
+    /// to keep the user logged in with a cookie or [`with_two_factor`](PendingLogin::with_two_factor)
+    /// to ask enrolled users for a code first.
     ///
     /// ```no_run
     /// # use laravel::auth::{Auth, Authenticatable};
@@ -727,9 +726,6 @@ impl<U: Authenticatable> Auth<U> {
     ///
     /// # Errors
     ///
-    /// Returns [`TwoFactorRequired`] for an enrolled user. Propagate it with `?` to show the
-    /// challenge page. The user remains a guest until they complete the challenge.
-    ///
     /// Fails when the session can't be regenerated or a remember token can't be stored. A
     /// remember cookie needs the `EncryptCookies` middleware, which the `web` group includes.
     /// Fails with a `500` when the request has no session guard for `U` or no session, such as on
@@ -739,6 +735,7 @@ impl<U: Authenticatable> Auth<U> {
         PendingLogin {
             auth: self,
             user,
+            action: LoginAction::SignIn,
             remember: false,
         }
     }
@@ -761,7 +758,8 @@ impl<U: Authenticatable> Auth<U> {
     /// as `email`. A browser is redirected back to the form with the error and its input, and a
     /// JSON client gets a `422`. A throttled attempt reports the wait on the same field with a `429`.
     ///
-    /// Returns [`TwoFactorRequired`] for an enrolled user, as [`login`](Self::login) does.
+    /// Returns [`TwoFactorRequired`] for an enrolled user. Propagate it with `?` to show the
+    /// challenge page. The user remains a guest until they complete the challenge.
     /// Also fails when the provider, session, or rate limiter fails.
     pub fn attempt<'a>(&'a self, login: &'a str, password: &'a Password) -> PendingAttempt<'a, U> {
         PendingAttempt {
@@ -948,17 +946,6 @@ impl<U: Authenticatable> Auth<U> {
         emit(OtherDevicesLoggedOut { user: user.clone() }).await;
 
         Ok(Some(user))
-    }
-
-    async fn log_in(&self, user: &U, remember: bool) -> Result<()> {
-        let state = self.stateful("login")?;
-        state.session.forget(super::PASSWORD_CONFIRMED_AT);
-        state.session.forget(two_factor::SETUP);
-        state.session.forget(two_factor::CHALLENGE);
-        if user.two_factor().is_some() {
-            return self.begin_challenge(state, user, remember).await;
-        }
-        self.complete_login(state, user, remember).await
     }
 
     async fn complete_login(&self, state: &Stateful<U>, user: &U, remember: bool) -> Result<()> {
@@ -1238,18 +1225,47 @@ impl<U: Authenticatable> Auth<U> {
 pub struct PendingLogin<'a, U: Authenticatable> {
     auth: &'a Auth<U>,
     user: &'a U,
+    action: LoginAction,
     remember: bool,
+}
+
+#[derive(Debug)]
+enum LoginAction {
+    SignIn,
+    Challenge,
 }
 
 impl<U: Authenticatable> fmt::Debug for PendingLogin<'_, U> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PendingLogin")
+            .field("action", &self.action)
             .field("remember", &self.remember)
             .finish_non_exhaustive()
     }
 }
 
 impl<U: Authenticatable> PendingLogin<'_, U> {
+    /// Asks users who have enabled two-factor authentication for a code before signing them in.
+    /// Other users sign in immediately. [`Auth::attempt`] does this automatically.
+    ///
+    /// ```no_run
+    /// # use laravel::auth::{Auth, Authenticatable};
+    /// # async fn callback<U: Authenticatable>(auth: Auth<U>, user: U) -> laravel::Result<()> {
+    /// auth.login(&user).with_two_factor().remember(true).await?;
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Awaiting the login returns [`TwoFactorRequired`] for an enrolled user. Propagate it
+    /// with `?` to show the challenge page. Other errors are the same as for [`Auth::login`].
+    pub fn with_two_factor(mut self) -> Self {
+        if self.user.two_factor().is_some() {
+            self.action = LoginAction::Challenge;
+        }
+        self
+    }
+
     /// Sets whether to also remember the user with a cookie, so they stay logged in after the
     /// session ends. With `true`, the encrypted `remember_web` cookie lasts 400 days, or as long as
     /// [`AuthConfig::remember_for`](super::AuthConfig::remember_for) sets, and holds the user's
@@ -1258,6 +1274,18 @@ impl<U: Authenticatable> PendingLogin<'_, U> {
         self.remember = remember;
         self
     }
+
+    async fn run(self) -> Result<()> {
+        let state = self.auth.stateful("login")?;
+        state.session.forget(super::PASSWORD_CONFIRMED_AT);
+        state.session.forget(two_factor::SETUP);
+        state.session.forget(two_factor::CHALLENGE);
+
+        match self.action {
+            LoginAction::SignIn => self.auth.complete_login(state, self.user, self.remember).await,
+            LoginAction::Challenge => self.auth.begin_challenge(state, self.user, self.remember).await,
+        }
+    }
 }
 
 impl<'a, U: Authenticatable> IntoFuture for PendingLogin<'a, U> {
@@ -1265,7 +1293,7 @@ impl<'a, U: Authenticatable> IntoFuture for PendingLogin<'a, U> {
     type IntoFuture = BoxFuture<'a, Result<()>>;
 
     fn into_future(self) -> Self::IntoFuture {
-        Box::pin(self.auth.log_in(self.user, self.remember))
+        Box::pin(self.run())
     }
 }
 
@@ -1384,7 +1412,12 @@ impl<U: Authenticatable> PendingAttempt<'_, U> {
         };
 
         rate_limit::clear(&key).await?;
-        self.auth.log_in(&user, self.remember).await?;
+        self.auth
+            .login(&user)
+            .with_two_factor()
+            .remember(self.remember)
+            .run()
+            .await?;
 
         Ok(user)
     }

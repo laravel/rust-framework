@@ -130,7 +130,7 @@ The attribute doesn't change the handler, so you route it and link to it as usua
 | `#[laravel::auth::page(reset_password)]` | The form that sets a new password | The link in [password reset emails](passwords.md#sending-reset-links) |
 | `#[laravel::auth::page(verification_notice)]` | The page that asks the user to verify their email | [`RequireVerifiedEmail`](verification.md#requiring-a-verified-email), for users who haven't |
 | `#[laravel::auth::page(verify_email)]` | The handler that verifies the email | The link in [verification emails](verification.md#sending-verification-links) |
-| `#[laravel::auth::page(two_factor_challenge)]` | The form that asks for a code | `attempt` and `login` for users with [two-factor authentication](two-factor-authentication.md) |
+| `#[laravel::auth::page(two_factor_challenge)]` | The form that asks for a code | `attempt` or `login(&user).with_two_factor()` when the user has enabled [two-factor authentication](two-factor-authentication.md) |
 | `#[laravel::auth::page(confirm_password)]` | The form that asks for the current password | [`RequirePassword`](#confirming-the-password) |
 
 <a name="logging-users-in"></a>
@@ -239,7 +239,7 @@ Application::configure()
 <a name="logging-in-a-user-you-already-have"></a>
 ### Logging in a user you already have
 
-To log in a user without checking a password (for example, right after registration), pass them to `login`:
+If you've just registered a user, you may want to sign them in right away. Pass the user to `login` to sign them in without asking for a password or a two-factor code:
 
 ```rust
 use laravel::auth::Auth;
@@ -285,7 +285,7 @@ On PostgreSQL and SQLite, text comparisons are case-sensitive, so `Taylor@exampl
 
 If you want to handle a failed login yourself, call `validate` before `login`. The `validate` method returns the user if the email and password match, or `None` if they don't. It doesn't sign the user in.
 
-If the user has enabled [two-factor authentication](two-factor-authentication.md), `login` redirects them to your challenge page to enter a code.
+Since `login` signs the user in immediately, call `with_two_factor()` to ask for a code if they've enabled [two-factor authentication](two-factor-authentication.md).
 
 For example, suppose your `users` table has a nullable `suspended_at` column. This handler for the `Login` form [above](#attempting-a-login) logs failed attempts and informs suspended users why their account is locked:
 
@@ -305,7 +305,7 @@ pub async fn login(auth: Auth<User>, form: Valid<Login>) -> laravel::Result<Redi
         invalid!(email => "This account has been suspended.");
     }
 
-    auth.login(&user).remember(form.remember).await?;
+    auth.login(&user).with_two_factor().remember(form.remember).await?;
 
     Ok(Redirect::intended(dashboard::show, ()))
 }
