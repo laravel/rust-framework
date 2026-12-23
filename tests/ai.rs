@@ -405,6 +405,38 @@ async fn client_tool_without_execute_pauses_loop() {
     .await;
 }
 
+/// Wait on something slow.
+#[ai::tool]
+async fn wait_a_moment() -> Result<String> {
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    Ok("Done.".into())
+}
+
+#[tokio::test(start_paused = true)]
+async fn other_tasks_stay_out_of_a_waiting_agents_spans() {
+    let _subscriber = tracing::subscriber::set_default(tracing_subscriber::registry());
+
+    test_app()
+        .scope(async || {
+            let _fake =
+                ai::fake().script::<AnonymousAgent>([Reply::call("wait_a_moment", json!({})), Reply::text("Done.")]);
+            let run = ai::agent("Help.")
+                .prompt("Hi")
+                .tool(wait_a_moment::tool())
+                .into_future();
+            let other_task = async {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                tracing::Span::current().metadata().map(|span| span.name())
+            };
+
+            let (response, span) = tokio::join!(run, other_task);
+
+            response.unwrap();
+            assert_eq!(span, None);
+        })
+        .await;
+}
+
 // ---------------------------------------------------------------------------
 // 3. Loop customization: prepare_step, StepMiddleware, Stop, prune_messages
 // ---------------------------------------------------------------------------
