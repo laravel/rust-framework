@@ -15,8 +15,8 @@
     - [Mapping rows to structs](#mapping-rows-to-structs)
     - [Returning inserted IDs and rows](#typed-and-bulk-returning-writes)
     - [JSON columns](#json-collections-and-identifiers)
-    - [Enums](#enums)
     - [UUIDs and ULIDs](#uuids-and-ulids)
+    - [Enums](#enums)
     - [IP addresses](#ip-addresses)
     - [Dates and timestamps](#dates-and-timestamps)
     - [Decimals](#decimals)
@@ -557,6 +557,23 @@ let preferences: Preferences = row.try_get("preferences")?;
 
 A `Vec` or other collection captured as `{roles}` binds as a single JSON value, while `{...roles}` spreads it into one parameter per item. PostgreSQL and MySQL store JSON in native JSON columns, and SQLite stores it as text.
 
+<a name="uuids-and-ulids"></a>
+### UUIDs and ULIDs
+
+For UUIDs and ULIDs, use `laravel::str::Uuid` and `laravel::str::Ulid`. A `Uuid` binds as a native UUID on PostgreSQL and as text on other databases, and a `Ulid` always binds as text:
+
+```rust
+use laravel::db;
+use laravel::str::{self, Ulid, Uuid};
+
+let id: Uuid = str::uuid();
+let trace_id: Ulid = str::ulid();
+
+db::query!("INSERT INTO logins (id, trace_id) VALUES ({id}, {trace_id})")
+    .insert()
+    .await?;
+```
+
 <a name="enums"></a>
 ### Enums
 
@@ -599,23 +616,6 @@ let method = PaymentMethod::Card { last4: "4242".into() };
 
 db::query!("UPDATE orders SET payment_method = {method} WHERE id = {id}")
     .update()
-    .await?;
-```
-
-<a name="uuids-and-ulids"></a>
-### UUIDs and ULIDs
-
-For UUIDs and ULIDs, use `laravel::str::Uuid` and `laravel::str::Ulid`. A `Uuid` binds as a native UUID on PostgreSQL and as text on other databases, and a `Ulid` always binds as text:
-
-```rust
-use laravel::db;
-use laravel::str::{self, Ulid, Uuid};
-
-let id: Uuid = str::uuid();
-let trace_id: Ulid = str::ulid();
-
-db::query!("INSERT INTO logins (id, trace_id) VALUES ({id}, {trace_id})")
-    .insert()
     .await?;
 ```
 
