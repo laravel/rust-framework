@@ -18,6 +18,7 @@ use tower::{Layer as TowerLayer, Service, ServiceExt};
 
 use super::cors::CorsSync;
 use super::limits::Limits;
+use super::proxies::Proxies;
 use super::{
     ConvertEmptyStringsToNull, HandleCors, InvalidProxy, SecurityHeaders, SpoofMethods, TrimStrings, TrustHosts,
     TrustProxies,
@@ -1044,7 +1045,7 @@ impl MiddlewareConfig {
         I: IntoIterator<Item = S>,
         S: AsRef<str>,
     {
-        self.proxies = TrustProxies::at(proxies);
+        self.proxies.proxies = Proxies::at(proxies);
         self
     }
 
@@ -1070,8 +1071,39 @@ impl MiddlewareConfig {
         I: IntoIterator<Item = S>,
         S: AsRef<str>,
     {
-        self.proxies = TrustProxies::try_at(proxies)?;
+        self.proxies.proxies = Proxies::try_at(proxies)?;
         Ok(self)
+    }
+
+    /// Trust only the given headers from the [trusted proxies](Self::trust_proxies), instead of
+    /// every `X-Forwarded-*` header and `Forwarded`. The kernel removes the others from every
+    /// request.
+    ///
+    /// Use this when a proxy sets some of the headers and passes the rest along as the client sent
+    /// them. For example, a client could otherwise choose the request's host with
+    /// `X-Forwarded-Host`:
+    ///
+    /// ```
+    /// use laravel::http::MiddlewareConfig;
+    ///
+    /// fn configure(middleware: &mut MiddlewareConfig) {
+    ///     middleware.trust_proxies(["10.0.0.0/8"]);
+    ///     middleware.trust_forwarded_headers(["X-Forwarded-For", "X-Forwarded-Proto"]);
+    /// }
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// Panics when a header isn't `Forwarded`, `X-Forwarded-For`, `X-Forwarded-Host`,
+    /// `X-Forwarded-Port`, `X-Forwarded-Prefix`, or `X-Forwarded-Proto`.
+    #[track_caller]
+    pub fn trust_forwarded_headers<I, S>(&mut self, headers: I) -> &mut Self
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        self.proxies.only_headers(headers);
+        self
     }
 
     /// Trust requests for only these hosts, instead of the host in `APP_URL` and its subdomains.
