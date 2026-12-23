@@ -283,9 +283,9 @@ On PostgreSQL and SQLite, text comparisons are case-sensitive, so `Taylor@exampl
 <a name="handling-a-failed-login-yourself"></a>
 ### Handling a failed login yourself
 
-If you want to handle a failed login yourself, call `validate` before `login`. The `validate` method checks the email and password and returns `Option<User>` without signing the user in.
+If you want to handle a failed login yourself, call `validate` before `login`. The `validate` method returns the user if the email and password match, or `None` if they don't. It doesn't sign the user in.
 
-If your application supports [two-factor authentication](two-factor-authentication.md), use `attempt` instead. `validate` returns `None` for users who need a second factor so a password alone can't authorize a request.
+If the user has enabled [two-factor authentication](two-factor-authentication.md), `login` redirects them to your challenge page to enter a code.
 
 For example, suppose your `users` table has a nullable `suspended_at` column. This handler for the `Login` form [above](#attempting-a-login) logs failed attempts and informs suspended users why their account is locked:
 

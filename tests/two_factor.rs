@@ -146,7 +146,8 @@ fn app() -> Application {
                 route.post("/login", login);
                 route.post("/logout", |auth: Auth<User>| async move { auth.logout().await });
                 route.post("/validate", |auth: Auth<User>, form: Valid<Login>| async move {
-                    Ok::<_, laravel::Error>(Json(auth.validate(&form.email, &form.password).await?.is_some()))
+                    let user = auth.validate(&form.email, &form.password).await?;
+                    Ok::<_, laravel::Error>(Json(user.map(|user| user.id)))
                 });
                 route.post("/login-without-password", login_without_password);
                 route.get("/two-factor-challenge", show_challenge);
@@ -346,16 +347,19 @@ async fn json_clients_are_told_to_send_a_code() -> laravel::Result<()> {
 }
 
 #[tokio::test]
-async fn password_validation_cannot_authorize_a_user_who_needs_a_code() -> laravel::Result<()> {
+async fn validate_returns_the_enrolled_user_without_starting_a_challenge() -> laravel::Result<()> {
     let credentials = TwoFactorCredentials::generate()?;
     let app = with_taylor(Some(&credentials)).await?;
 
-    app.post("/validate")
+    let response = app
+        .post("/validate")
         .json(json!({ "email": "taylor@laravel.com", "password": "secret-password" }))
+        .await;
+    response.assert_ok().assert_exact_json(json!(1)).assert_guest();
+    app.get("/two-factor-challenge")
+        .with_cookies_from(&response)
         .await
-        .assert_ok()
-        .assert_json(json!(false))
-        .assert_guest();
+        .assert_redirect_to("/login");
 
     Ok(())
 }

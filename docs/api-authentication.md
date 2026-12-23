@@ -311,7 +311,7 @@ fn schedule(schedule: &mut Schedule) {
 <a name="mobile-apps"></a>
 ## Authenticating mobile apps
 
-Instead of asking users to copy a token to their phone, you may let them sign in with their email address and password. For users with [two-factor authentication](two-factor-authentication.md), issue the token from the signed-in user's settings page instead. `validate` returns `None` for those users.
+Instead of asking users to copy a token to their phone, you may let them sign in with their email address and password.
 
 Register a login route in `src/routes/api.rs`, outside the routes protected by `Authenticate`. Laravel [limits password attempts](authentication.md#throttling-login-attempts) for you:
 
@@ -319,10 +319,12 @@ Register a login route in `src/routes/api.rs`, outside the routes protected by `
 route.post("/tokens", tokens::store);
 ```
 
-In your `tokens::store` handler, use `validate` to check the credentials without starting a session. The app should also send a name the user will recognize on their settings page, such as "Taylor's iPhone":
+The app should also send a name the user will recognize on their settings page, such as "Taylor's iPhone".
+
+The `validate` method checks only the email and password. If the user has enabled [two-factor authentication](two-factor-authentication.md), ask them to sign in on the web and create a token in their account settings:
 
 ```rust
-use laravel::auth::{Auth, PersonalAccessToken};
+use laravel::auth::{Auth, Authenticatable, PersonalAccessToken};
 use laravel::hash::Password;
 use laravel::prelude::*;
 use laravel::validation::invalid;
@@ -347,13 +349,17 @@ pub async fn store(
         invalid!(email => "These credentials do not match our records.");
     };
 
+    if user.two_factor().is_some() {
+        invalid!(email => "Sign in on the web and create a token in your account settings.");
+    }
+
     let token = PersonalAccessToken::create(&user, &form.device_name).await?;
 
     Ok(Json(json!({ "token": token.plain_text() })))
 }
 ```
 
-If the credentials are incorrect, Laravel returns a `422` response with the validation error. Otherwise, the app should save the token in the device's secure storage and send it as a [bearer token](#protecting-routes) on subsequent requests.
+If the handler returns a `422` response, display the validation error to the user. When the app receives a token, save it in the device's secure storage and send it as a [bearer token](#protecting-routes) on subsequent requests.
 
 <a name="logging-out"></a>
 ### Logging out

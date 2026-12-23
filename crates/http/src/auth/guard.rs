@@ -685,10 +685,10 @@ impl<U: Authenticatable> Auth<U> {
         ability.check(self.user().await?.as_ref(), args).await?.authorize()
     }
 
-    /// Checks a login and password without logging the user in, and returns the matching user.
-    /// Returns `None` when the provider doesn't find a user for `login`, the user has no password,
-    /// the password doesn't match, or the user needs a second factor. Use [`attempt`](Self::attempt)
-    /// to start a two-factor challenge.
+    /// Returns the user whose login and password match, or `None` if the credentials are invalid.
+    ///
+    /// `validate` doesn't log the user in or start a two-factor challenge. Call
+    /// [`login`](Self::login) with the returned user to do that.
     ///
     /// A failed check takes the same time whether or not the user exists. When the user's
     /// password hash [needs rehashing](crate::hash::needs_rehash), `validate` stores a new hash
@@ -708,7 +708,7 @@ impl<U: Authenticatable> Auth<U> {
         Ok(match Self::check_credentials(&*provider, login, password).await? {
             Checked::Valid(user) => {
                 rate_limit::clear(&key).await?;
-                user.two_factor().is_none().then_some(user)
+                Some(user)
             }
             Checked::Invalid(_) => None,
         })
