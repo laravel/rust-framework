@@ -68,11 +68,9 @@ pub(crate) fn enclosing_context() -> Option<Context> {
         .find(|context| context.request().is_some() || Execution::of(context).is_some())
 }
 
-/// The trace ID of what is running, which the jobs it dispatches carry. `None` while Laravel Cloud's
-/// error monitoring is off.
+/// The trace ID of what is running, which the jobs it dispatches carry.
 pub fn trace_id() -> Option<String> {
     let context = enclosing_context()?;
-    context.config().cloud.error_monitoring.as_ref()?;
 
     match context.request() {
         Some(request) => request.cloud_request_id().map(str::to_owned),
