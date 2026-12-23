@@ -51,6 +51,36 @@ struct Code {
     code: Password,
 }
 
+#[laravel::input]
+#[validate(anyone)]
+struct ApiLogin {
+    #[validate(required)]
+    email: String,
+    #[validate(required)]
+    password: Password,
+    code: Option<Password>,
+}
+
+async fn issue_token(
+    auth: Auth<User>,
+    two_factor: TwoFactor<User>,
+    Valid(form): Valid<ApiLogin>,
+) -> laravel::Result<Json<Value>> {
+    let Some(user) = auth.validate(&form.email, &form.password).await? else {
+        laravel::validation::invalid!(email => "These credentials do not match our records.");
+    };
+
+    if user.two_factor().is_some() {
+        let Some(code) = &form.code else {
+            return Ok(Json(json!({ "two_factor": true })));
+        };
+
+        two_factor.verify(&user, code).await?;
+    }
+
+    Ok(Json(json!({ "user_id": user.id })))
+}
+
 #[auth::page(login)]
 async fn show_login() -> &'static str {
     "Log in"
@@ -167,6 +197,9 @@ fn app() -> Application {
                     route.post("/settings/two-factor/recovery-codes", regenerate_recovery_codes);
                     route.delete("/settings/two-factor", disable);
                 });
+            });
+            routing.api(|route| {
+                route.post("/tokens", issue_token);
             });
         })
         .create()
@@ -751,6 +784,106 @@ async fn users_turn_off_two_factor_and_make_new_recovery_codes() -> laravel::Res
         .await
         .assert_redirect_to("http://localhost/login");
     log_in(&app, false).await.assert_redirect_to("/dashboard");
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn stateless_api_routes_can_verify_two_factor_codes() -> laravel::Result<()> {
+    let app = app();
+    let two_factor = credentials(&app).await;
+    let app = with_taylor(Some(&two_factor)).await?;
+
+    let first = app
+        .post("/api/tokens")
+        .json(json!({ "email": "taylor@laravel.com", "password": *TAYLOR_PASSWORD }))
+        .await;
+    first.assert_ok();
+    assert_eq!(first.json(), json!({ "two_factor": true }));
+
+    let wrong = app
+        .scope(async || {
+            let events = event::fake().only::<events::TwoFactorFailed<User>>();
+            let response = app
+                .post("/api/tokens")
+                .json(json!({
+                    "email": "taylor@laravel.com",
+                    "password": *TAYLOR_PASSWORD,
+                    "code": "000000",
+                }))
+                .await;
+            events.assert_dispatched_times::<events::TwoFactorFailed<User>>(1);
+            response
+        })
+        .await;
+    wrong.assert_status(422).assert_invalid(&["code"]);
+
+    let totp = code(&app, &two_factor).await;
+    let issued = app
+        .post("/api/tokens")
+        .json(json!({
+            "email": "taylor@laravel.com",
+            "password": *TAYLOR_PASSWORD,
+            "code": totp,
+        }))
+        .await;
+    issued.assert_ok();
+    assert_eq!(issued.json(), json!({ "user_id": 1 }));
+
+    // The same authenticator code can't be replayed...
+    app.post("/api/tokens")
+        .json(json!({
+            "email": "taylor@laravel.com",
+            "password": *TAYLOR_PASSWORD,
+            "code": totp,
+        }))
+        .await
+        .assert_status(422)
+        .assert_invalid(&["code"]);
+
+    // Recovery codes work once and emit RecoveryCodeUsed...
+    let recovery = two_factor.recovery_codes()[0].clone();
+    let recovered = app
+        .scope(async || {
+            let events = event::fake().only::<events::RecoveryCodeUsed<User>>();
+            let response = app
+                .post("/api/tokens")
+                .json(json!({
+                    "email": "taylor@laravel.com",
+                    "password": *TAYLOR_PASSWORD,
+                    "code": recovery,
+                }))
+                .await;
+            events.assert_dispatched_times::<events::RecoveryCodeUsed<User>>(1);
+            response
+        })
+        .await;
+    recovered.assert_ok();
+    assert_eq!(recovered.json(), json!({ "user_id": 1 }));
+    assert_eq!(stored_taylor(&app).await.two_factor.unwrap().recovery_codes().len(), 7);
+
+    // Replaying the used recovery code fails, and repeated bad guesses hit the 429 limit...
+    for _ in 0..5 {
+        app.post("/api/tokens")
+            .json(json!({
+                "email": "taylor@laravel.com",
+                "password": *TAYLOR_PASSWORD,
+                "code": recovery,
+            }))
+            .await
+            .assert_status(422)
+            .assert_invalid(&["code"]);
+    }
+
+    app.post("/api/tokens")
+        .json(json!({
+            "email": "taylor@laravel.com",
+            "password": *TAYLOR_PASSWORD,
+            "code": recovery,
+        }))
+        .await
+        .assert_status(429)
+        .assert_invalid(&["code"]);
 
     Ok(())
 }

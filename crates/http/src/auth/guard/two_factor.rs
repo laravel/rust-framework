@@ -7,7 +7,7 @@ use laravel_core::auth::{Code, CredentialsInternals, TwoFactorSecret};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::{Deserialize, Serialize};
 
-use super::{Auth, Loaded, Stateful, TOKEN_LENGTH, fingerprint, fingerprint_matches, now};
+use super::{Auth, Loaded, Provider, Stateful, TOKEN_LENGTH, fingerprint, fingerprint_matches, now};
 use crate::auth::events::{
     RecoveryCodeUsed, RecoveryCodesGenerated, TwoFactorChallenged, TwoFactorDisabled, TwoFactorEnabled, TwoFactorFailed,
 };
@@ -179,30 +179,26 @@ impl<U: TwoFactorAuthenticatable> TwoFactor<U> {
     /// attempts return errors on `code`. Cache, provider, and session errors propagate.
     pub async fn challenge(&self, code: &Password) -> Result<U> {
         let (user, remember) = self.challenged().await?.ok_or_else(auth::unauthenticated)?;
-        let key = limit(&user, "login").await?;
-        let mut credentials = user.two_factor().cloned().ok_or_else(auth::unauthenticated)?;
-        let Some(used) = credentials.consume(code.as_str().trim()) else {
-            emit(TwoFactorFailed { user }).await;
-            return Err(invalid_code());
-        };
-
         let state = self.auth.stateful("two_factor")?;
-        let user = state
-            .provider
-            .update_two_factor(&user, TwoFactorUpdate::Store(&credentials))
-            .await?
-            .ok_or_else(invalid_code)?;
+        let user = consume(&*state.provider, &user, code).await?;
         state.session.forget(CHALLENGE);
-        rate_limit::clear(&key).await?;
-        if let Code::Recovery = used {
-            emit(RecoveryCodeUsed {
-                user: user.clone(),
-                remaining: credentials.recovery_codes().len(),
-            })
-            .await;
-        }
         self.auth.complete_login(state, &user, remember).await?;
         Ok(user)
+    }
+
+    /// Verifies an authenticator or recovery code for `user` without a browser session, such as
+    /// when issuing an API token for a mobile app.
+    ///
+    /// Uses the same per-account rate limit and replay protection as [`challenge`](Self::challenge),
+    /// persists the updated credentials through the user provider, and returns the updated user.
+    ///
+    /// # Errors
+    ///
+    /// Invalid codes, users without two-factor authentication enabled, and throttled attempts
+    /// return errors on `code`. Cache and provider errors propagate.
+    pub async fn verify(&self, user: &U, code: &Password) -> Result<U> {
+        let provider = self.auth.provider().await?;
+        consume(&*provider, user, code).await
     }
 
     /// Starts setup in the session. Calling this again keeps the same key until the user
@@ -325,6 +321,31 @@ impl<U: TwoFactorAuthenticatable> TwoFactor<U> {
         self.auth.set_user(Loaded::User(Arc::new(updated.clone())));
         Ok(updated)
     }
+}
+
+async fn consume<U: TwoFactorAuthenticatable>(provider: &dyn Provider<U>, user: &U, code: &Password) -> Result<U> {
+    let key = limit(user, "login").await?;
+    let Some(mut credentials) = user.two_factor().cloned() else {
+        return Err(invalid_code());
+    };
+    let Some(used) = credentials.consume(code.as_str().trim()) else {
+        emit(TwoFactorFailed { user: user.clone() }).await;
+        return Err(invalid_code());
+    };
+
+    let user = provider
+        .update_two_factor(user, TwoFactorUpdate::Store(&credentials))
+        .await?
+        .ok_or_else(invalid_code)?;
+    rate_limit::clear(&key).await?;
+    if let Code::Recovery = used {
+        emit(RecoveryCodeUsed {
+            user: user.clone(),
+            remaining: credentials.recovery_codes().len(),
+        })
+        .await;
+    }
+    Ok(user)
 }
 
 fn invalid_code() -> Error {

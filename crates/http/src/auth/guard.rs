@@ -1180,7 +1180,7 @@ impl<U: Authenticatable> Auth<U> {
     }
 
     /// The session guard's provider, resolved on demand for stateless routes.
-    async fn provider(&self) -> Result<Arc<dyn Provider<U>>> {
+    pub(super) async fn provider(&self) -> Result<Arc<dyn Provider<U>>> {
         match &self.0.guard {
             Guard::Session(state) => Ok(Arc::clone(&state.provider)),
             #[cfg(feature = "database")]

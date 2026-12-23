@@ -319,10 +319,10 @@ route.post("/tokens", tokens::store);
 
 The app should also send a name the user will recognize on their settings page, such as "Taylor's iPhone".
 
-The `validate` method checks only the email and password. If the user has enabled [two-factor authentication](two-factor-authentication.md), ask them to sign in on the web and create a token in their account settings:
+Because `validate` only checks the email address and password, include an optional `code` field when your application supports [two-factor authentication](two-factor-authentication.md). If the user has enabled two-factor authentication and the request didn't include a code, respond with `{"two_factor": true}` so the app can prompt for an authenticator or recovery code and re-submit the request with `code`, which you verify using `two_factor.verify(&user, code).await?`:
 
 ```rust
-use laravel::auth::{Auth, Authenticatable, PersonalAccessToken};
+use laravel::auth::{Auth, Authenticatable, PersonalAccessToken, TwoFactor};
 use laravel::hash::Password;
 use laravel::prelude::*;
 use laravel::validation::invalid;
@@ -337,10 +337,12 @@ pub struct Login {
     password: Password,
     #[validate(required, max_length(255))]
     device_name: String,
+    code: Option<Password>,
 }
 
 pub async fn store(
     auth: Auth<User>,
+    two_factor: TwoFactor<User>,
     form: Valid<Login>,
 ) -> laravel::Result<Json<Value>> {
     let Some(user) = auth.validate(&form.email, &form.password).await? else {
@@ -348,9 +350,11 @@ pub async fn store(
     };
 
     if user.two_factor().is_some() {
-        invalid!(
-            email => "Sign in on the web and create a token in your account settings.",
-        );
+        let Some(code) = &form.code else {
+            return Ok(Json(json!({ "two_factor": true })));
+        };
+
+        two_factor.verify(&user, code).await?;
     }
 
     let token = PersonalAccessToken::create(&user, &form.device_name).await?;
@@ -359,7 +363,7 @@ pub async fn store(
 }
 ```
 
-If the handler returns a `422` response, display the validation error to the user. When the app receives a token, save it in the device's secure storage and send it as a [bearer token](#protecting-routes) on subsequent requests.
+`two_factor.verify` checks both authenticator and recovery codes, marks the code as used, and enforces the same five-attempts-per-minute limit as web challenges. Invalid credentials or codes return a `422` validation error, and too many attempts return a `429`. Once the app receives a token, save it in the device's secure storage and send it as a [bearer token](#protecting-routes) on subsequent requests.
 
 <a name="logging-out"></a>
 ### Logging out
