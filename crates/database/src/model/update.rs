@@ -226,6 +226,9 @@ impl<'a, M: Model> IntoFuture for UpdateBuilder<'a, M> {
             location,
         } = self;
         let update = async move {
+            if model.__connection().rolled_back() {
+                model.__refresh().await?;
+            }
             let key = key_of(model);
             let mut updated = model.clone();
             let mut set = Vec::new();
@@ -513,7 +516,9 @@ async fn write_changes<M: Model>(
             values = values.set(arithmetic.column, arithmetic.expr);
         }
     }
+    let transaction = query.on.connection()?.observe_transaction();
     query.filter(key_is::<M>(key)).update_rows(values).await?;
+    model.__connection_mut().set_synced_in(transaction);
 
     Ok(Some(Updated {
         model: model.clone(),

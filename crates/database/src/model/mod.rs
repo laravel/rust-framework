@@ -140,6 +140,13 @@ pub trait Model:
     #[doc(hidden)]
     fn __connection(&self) -> &__Connection;
 
+    #[doc(hidden)]
+    fn __connection_mut(&mut self) -> &mut __Connection;
+
+    /// Calls the model's `refresh`, for code that only knows `M: Model`.
+    #[doc(hidden)]
+    fn __refresh(&mut self) -> impl Future<Output = crate::Result<()>> + Send;
+
     /// Calls the model's `without_relations`, for code that only knows `M: Model`.
     #[doc(hidden)]
     #[must_use]

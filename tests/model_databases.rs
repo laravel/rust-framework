@@ -1210,11 +1210,56 @@ async fn chunks_by_non_integer_keys(app: Application) -> laravel::Result<()> {
     .await
 }
 
+/// A rolled-back update leaves its values on the model, so the same update must still write them.
+async fn an_update_writes_again_after_a_rollback(app: Application) -> laravel::Result<()> {
+    app.scope(async || {
+        create_tables().await?;
+        let mut team = create!(Team { name: "Red" }).await?;
+
+        let failed = db::transaction(async |_| {
+            update!(team { name: "Blue" }).await?;
+            Err::<(), _>(laravel::abort(503))
+        })
+        .await;
+        assert_eq!(failed.unwrap_err().status(), 503);
+
+        update!(team { name: "Blue" }).await?;
+        assert_eq!(Team::find_or_fail(team.uuid).await?.name, "Blue");
+
+        db::transaction(async |_| {
+            let failed = db::transaction(async |_| {
+                update!(team { name: "Green" }).await?;
+                Err::<(), _>(laravel::abort(503))
+            })
+            .await;
+            assert_eq!(failed.unwrap_err().status(), 503);
+
+            update!(team { name: "Green" }).await
+        })
+        .await?;
+        assert_eq!(Team::find_or_fail(team.uuid).await?.name, "Green");
+
+        let failed = db::transaction(async |_| {
+            team.update_values(db::values! { name: "Gold" }).await?;
+            Err::<(), _>(laravel::abort(503))
+        })
+        .await;
+        assert_eq!(failed.unwrap_err().status(), 503);
+
+        update!(team { name: "Gold" }).await?;
+        assert_eq!(Team::find_or_fail(team.uuid).await?.name, "Gold");
+
+        Ok(())
+    })
+    .await
+}
+
 on_each_database! {
     chunks_by_non_integer_keys => "laravel_model_chunks",
     models_write_and_load_relations => "laravel_models",
     sometimes_fields_fill_only_what_the_request_sends => "laravel_model_sometimes",
     query_updates_and_doesnt_have_where => "laravel_model_queries",
+    an_update_writes_again_after_a_rollback => "laravel_model_rollbacks",
     aggregates_and_count_filters => "laravel_model_aggregates",
     rows_that_set_different_columns_insert_and_upsert => "laravel_model_insert_columns",
 }
