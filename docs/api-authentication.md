@@ -18,9 +18,11 @@
 <a name="introduction"></a>
 ## Introduction
 
-Imagine you're building an order management application. Your users would like to check on orders from their phones and export the day's orders to their accounting software every night. With Laravel's personal access tokens, you may give each device or integration its own credentials. If a user loses their phone, they can revoke its token without interrupting the nightly export.
+Laravel provides built-in API authentication for mobile applications, third-party integrations, and single-page apps, all using your existing user provider and `Authenticate` middleware.
 
-For a [single-page app](#single-page-apps) you serve from your own domain, we recommend using Laravel's session cookie instead. Your users can log in as usual, and your JavaScript never needs to store a token. Both kinds of clients may use the same API routes.
+With personal access tokens, each user can generate multiple API tokens for their account and grant each token specific abilities. For example, imagine you're building an order management application where users want to check on orders from their phones and export the day's orders to accounting software every night. Each device or integration gets its own token, so if a user loses their phone, they can revoke its token without interrupting the nightly export.
+
+For a [single-page app](#single-page-apps) served from your own domain, use Laravel's session cookie instead. Your users sign in through your normal login route, your frontend never stores a token in JavaScript, and both cookie-authenticated browsers and token-authenticated API clients can share the same API routes.
 
 <a name="getting-started"></a>
 ## Getting started
@@ -63,7 +65,13 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     tx.schema()
         .create("personal_access_tokens", |table| {
             table.id();
-            table.foreign_id("user_id").index().constrained().cascade_on_delete();
+
+            table
+                .foreign_id("user_id")
+                .index()
+                .constrained()
+                .cascade_on_delete();
+
             table.string("name");
             table.string("token").length(64);
             table.text("abilities");
@@ -85,7 +93,9 @@ use laravel::auth::PersonalAccessToken;
 use laravel::prelude::*;
 use serde_json::{Value, json};
 
-pub async fn store(Authenticated(user): Authenticated<User>) -> laravel::Result<Json<Value>> {
+pub async fn store(
+    Authenticated(user): Authenticated<User>,
+) -> laravel::Result<Json<Value>> {
     let token = PersonalAccessToken::create(&user, "Nightly export")
         .abilities(["orders:read"])
         .await?;
@@ -110,6 +120,7 @@ Tokens work until you revoke them, even if the user changes or resets their pass
 
 ```rust
 use laravel::auth::PersonalAccessToken;
+use laravel::prelude::*;
 
 let token = PersonalAccessToken::create(&user, "Trial import")
     .abilities(["orders:create"])
@@ -164,24 +175,45 @@ route.middleware(Authenticate).group(|route| {
 });
 ```
 
-If the token lacks a required ability, Laravel returns a `403` response. Within a handler that accepts `auth: Auth<User>`, you may check an individual ability with `auth.token_can("orders:create").await?` or retrieve the token with `auth.token().await?`.
+If the token lacks a required ability, Laravel returns a `403` response. Within a handler that accepts `auth: Auth<User>`, you may also check an individual ability with `auth.token_can(...)` or inspect the current token with `auth.token()`:
 
-Abilities limit what a token can do on behalf of its owner. You should still use a [policy](authorization.md) to check the user's permissions. For instance, even a token with `orders:read` shouldn't let a user read another store's orders. Requests authenticated by a session pass ability checks, so the same policy protects requests from your own frontend.
+```rust
+use laravel::auth::Auth;
+
+if auth.token_can("orders:create").await? {
+    // ...
+}
+```
+
+Abilities limit what a token can do on behalf of its owner. You should still use a [policy](authorization.md) to check the user's permissions. For instance, even a token with `orders:read` shouldn't let a user read another store's orders. Requests authenticated by a browser session pass ability checks, so the same policy protects requests from your own frontend.
 
 <a name="revoking-tokens"></a>
 ## Revoking tokens
 
-You may list a user's tokens on their settings page with `PersonalAccessToken::of(&user).await?`. You can pass these records to an Inertia page or JSON response without exposing the credentials or their hashes. Each record includes the token's ID, name, abilities, and `created_at`, `last_used_at`, and `expires_at` timestamps. Laravel updates `last_used_at` at most once a minute, so a user can see which devices they still use.
+You may list a user's tokens on their settings page with `PersonalAccessToken::of(&user)`:
 
-To revoke a token, look it up through the logged-in user. For example, the handler for `DELETE /tokens/{id}` on your `web` routes might look like this:
+```rust
+use laravel::auth::PersonalAccessToken;
+
+let tokens = PersonalAccessToken::of(&user).await?;
+```
+
+You can pass these records to an Inertia page or JSON response without exposing the credentials or their hashes. Each record includes the token's ID, name, abilities, and `created_at`, `last_used_at`, and `expires_at` timestamps. Laravel updates `last_used_at` at most once a minute so a user can see which devices are still active.
+
+To revoke a single token, look it up through the logged-in user. For example, the handler for `DELETE /tokens/{id}` on your `web` routes might look like this:
 
 ```rust
 use laravel::auth::PersonalAccessToken;
 use laravel::http::NoContent;
 use laravel::prelude::*;
 
-pub async fn destroy(Authenticated(user): Authenticated<User>, Params(id): Params<i64>) -> laravel::Result<NoContent> {
-    let token = PersonalAccessToken::find(&user, id).await?.or_abort(404)?;
+pub async fn destroy(
+    Authenticated(user): Authenticated<User>,
+    Params(id): Params<i64>,
+) -> laravel::Result<NoContent> {
+    let token = PersonalAccessToken::find(&user, id)
+        .await?
+        .or_abort(404)?;
 
     token.revoke().await?;
 
@@ -189,7 +221,11 @@ pub async fn destroy(Authenticated(user): Authenticated<User>, Params(id): Param
 }
 ```
 
-If the ID belongs to someone else, `find` returns `None`, so the handler responds with a `404`. To revoke all of the user's tokens at once, call `PersonalAccessToken::revoke_all(&user).await?`.
+If the ID was issued to another user, `find` returns `None` and the handler responds with a `404`. To revoke every token belonging to a user at once, call `PersonalAccessToken::revoke_all`:
+
+```rust
+PersonalAccessToken::revoke_all(&user).await?;
+```
 
 <a name="pruning-expired-tokens"></a>
 ### Pruning expired tokens
@@ -208,7 +244,7 @@ fn schedule(schedule: &mut Schedule) {
 <a name="mobile-apps"></a>
 ## Authenticating mobile apps
 
-Instead of asking users to copy a token to their phone, you may let them sign in with their email address and password. First, register a [rate-limited](rate-limiting.md) login route in `src/routes/api.rs`, outside the group protected by `Authenticate`:
+Instead of asking users to copy a token to their phone, you may let them sign in with their email address and password. First, register a [rate-limited](rate-limiting.md) login route in `src/routes/api.rs`, outside the routes protected by `Authenticate`:
 
 ```rust
 use laravel::http::middleware::Throttle;
@@ -236,7 +272,10 @@ pub struct Login {
     device_name: String,
 }
 
-pub async fn store(auth: Auth<User>, form: Valid<Login>) -> laravel::Result<Json<Value>> {
+pub async fn store(
+    auth: Auth<User>,
+    form: Valid<Login>,
+) -> laravel::Result<Json<Value>> {
     let Some(user) = auth.validate(&form.email, &form.password).await? else {
         invalid!(email => "These credentials do not match our records.");
     };
@@ -252,7 +291,7 @@ If the credentials are incorrect, Laravel returns a `422` response with the vali
 <a name="logging-out"></a>
 ### Logging out
 
-When a user logs out on their phone, revoke just the token the phone sent. In the handler for a protected `DELETE /tokens/current` API route, retrieve the token with `auth.token()`:
+When a user logs out on their phone, revoke only the token the phone sent. In the handler for a protected `DELETE /tokens/current` API route, retrieve the current token with `auth.token()`:
 
 ```rust
 use laravel::auth::Auth;
@@ -304,18 +343,33 @@ use laravel::http::NoContent;
 route.get("/csrf-cookie", async || NoContent);
 ```
 
-Configure your HTTP client to send cookies and copy the URL-decoded value of `XSRF-TOKEN` into the `X-XSRF-TOKEN` header. For example, with an Axios client dedicated to your API:
+Configure your HTTP client to include cookies and send the URL-decoded `XSRF-TOKEN` cookie value in the `X-XSRF-TOKEN` header. Using `fetch`, request the CSRF cookie before posting your login credentials:
 
 ```js
-const api = axios.create({
-    baseURL: 'https://api.example.com',
-    withCredentials: true,
-    withXSRFToken: true,
+await fetch('https://api.example.com/csrf-cookie', {
+    credentials: 'include',
 });
 
-await api.get('/csrf-cookie');
-await api.post('/login', { email, password });
-const orders = await api.get('/api/orders');
+const xsrfToken = decodeURIComponent(
+    document.cookie
+        .split('; ')
+        .find((row) => row.startsWith('XSRF-TOKEN='))
+        ?.split('=')[1] ?? '',
+);
+
+await fetch('https://api.example.com/login', {
+    method: 'POST',
+    credentials: 'include',
+    headers: {
+        'Content-Type': 'application/json',
+        'X-XSRF-TOKEN': xsrfToken,
+    },
+    body: JSON.stringify({ email, password }),
+});
+
+const orders = await fetch('https://api.example.com/api/orders', {
+    credentials: 'include',
+}).then((response) => response.json());
 ```
 
 <a name="testing"></a>
@@ -327,7 +381,9 @@ To test which routes the nightly export may call, use `acting_as` with `with_abi
 use laravel::testing::prelude::*;
 
 #[laravel::test]
-async fn the_export_cannot_create_orders(app: Application) -> laravel::Result<()> {
+async fn the_export_cannot_create_orders(
+    app: Application,
+) -> laravel::Result<()> {
     let user = User::factory().create().await?;
 
     app.post("/api/orders")
