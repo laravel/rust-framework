@@ -813,6 +813,9 @@ impl MySqlRow {
             ColumnType::MYSQL_TYPE_DATETIME | ColumnType::MYSQL_TYPE_DATETIME2 => self.decode_datetime(index)?.into(),
             ColumnType::MYSQL_TYPE_DATE | ColumnType::MYSQL_TYPE_NEWDATE => self.decode_date(index)?.into(),
             ColumnType::MYSQL_TYPE_TIME | ColumnType::MYSQL_TYPE_TIME2 => self.decode_time(index)?.into(),
+            _ if matches!(type_name(&self.0.columns_ref()[index]), "binary" | "varbinary" | "blob") => {
+                self.decode_bytes(index)?.into()
+            }
             _ => self.decode_string(index)?.into(),
         })
     }
