@@ -1,6 +1,7 @@
 //! The methods that run a query, which read rows, compute aggregates, stream results, and write
 //! rows.
 
+use std::any::TypeId;
 use std::collections::HashSet;
 use std::panic::Location;
 use std::sync::Arc;
@@ -11,14 +12,15 @@ use futures_util::stream::BoxStream;
 
 use super::compile::{Conflict, Returning, Sql, Statement, compile, whole_table};
 use super::expr::{
-    Aggregate, ColumnName, ColumnRef, Direction, Expr, ExprKind, IntoColumn, IntoExpr, Order, Selection, Source,
-    SourceKind, Values, col,
+    Aggregate, ColumnName, ColumnRef, Direction, Expr, ExprKind, IntoColumn, IntoExpr, NumberType, Order, Selection,
+    Source, SourceKind, Values, col,
 };
 use super::{Builder, On, Select, Timestamps};
 use crate::Result;
 use crate::db::identifier::push_quoted;
 use crate::db::{AssertSqlSafe, Connection, Decode, Driver, FromRow, Query, Row, RowReader, Value, read};
 use crate::error::ErrorInternals as _;
+use crate::numeric::Decimal;
 
 /// The error a query returns when it needs a row and no row matches, such as [`Builder::sole`].
 ///
@@ -423,7 +425,7 @@ impl QueryRef<'_> {
     }
 
     fn count(&self) -> impl Future<Output = Result<u64>> + use<> {
-        let query = self.aggregate(Aggregate::Count, col("*"));
+        let query = self.aggregate(Aggregate::Count, col("*"), None);
         async move { Ok(query.await?.scalar::<u64>().await?.unwrap_or(0)) }
     }
 
@@ -541,6 +543,7 @@ impl QueryRef<'_> {
         &self,
         aggregate: Aggregate,
         mut expr: Expr,
+        number: Option<NumberType>,
     ) -> impl Future<Output = Result<Query<'static>>> + 'static + use<> {
         let mut query = self.select.clone();
         let execution = self.execution();
@@ -593,11 +596,37 @@ impl QueryRef<'_> {
                     alias: "aggregate_table".into(),
                 }));
             }
+            if let Some(number) = number {
+                expr = expr.number(number);
+            }
             query.columns = vec![Expr(ExprKind::Aggregate(aggregate, Box::new(expr))).alias("aggregate")];
             query.order_by.clear();
             Ok(execution.query(Statement::Select(&query)))
         }
     }
+}
+
+/// The number that an aggregate of a JSON path compares and returns to decode into `T`, or `None`
+/// when `T` isn't a number.
+fn number_type<T: 'static>() -> Option<NumberType> {
+    let integers_and_decimal = [
+        TypeId::of::<i8>(),
+        TypeId::of::<i16>(),
+        TypeId::of::<i32>(),
+        TypeId::of::<i64>(),
+        TypeId::of::<u8>(),
+        TypeId::of::<u16>(),
+        TypeId::of::<u32>(),
+        TypeId::of::<u64>(),
+        TypeId::of::<usize>(),
+        TypeId::of::<Decimal>(),
+    ];
+    let requested = TypeId::of::<T>();
+    if requested == TypeId::of::<f64>() {
+        return Some(NumberType::Double);
+    }
+
+    integers_and_decimal.contains(&requested).then_some(NumberType::Decimal)
 }
 
 fn aggregate_value_inner<T: Decode + Send + 'static>(
@@ -613,7 +642,11 @@ fn aggregate_value_inner<T: Decode + Send + 'static>(
         .at(query_ref.location);
         return Box::pin(async move { Err(error) });
     }
-    let query = query_ref.aggregate(aggregate, expr);
+    let number = match &expr.0 {
+        ExprKind::Json(_) => number_type::<T>(),
+        _ => None,
+    };
+    let query = query_ref.aggregate(aggregate, expr, number);
     Box::pin(async move { Ok(query.await?.scalar::<Option<T>>().await?.flatten()) })
 }
 
@@ -1428,7 +1461,9 @@ fn map_columns(expr: &mut Expr, map: &impl Fn(&mut ColumnRef)) {
             map_columns(left, map);
             map_columns(right, map);
         }
-        ExprKind::Function(_, inner) | ExprKind::JsonLength(inner) => map_columns(inner, map),
+        ExprKind::Function(_, inner) | ExprKind::Number(_, inner) | ExprKind::JsonLength(inner) => {
+            map_columns(inner, map);
+        }
         ExprKind::Raw(raw) => raw.exprs_mut().for_each(|expr| map_columns(expr, map)),
         _ => {}
     }

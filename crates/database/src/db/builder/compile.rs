@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use super::expr::{
     Aggregate, Arithmetic, Case, ColumnName, ColumnRef, Condition, ConditionKind, Escape, Expr, ExprKind, Function,
-    JsonKey, JsonPath, List, Operator, Order, Raw, RawPart, Search, SearchMode, Selection, Source, SourceKind, Target,
-    Values, union_alias,
+    JsonKey, JsonPath, List, NumberType, Operator, Order, Raw, RawPart, Search, SearchMode, Selection, Source,
+    SourceKind, Target, Values, union_alias,
 };
 use super::{Direction, JoinKind, Lock, Select, Strength, Wait};
 use crate::Result;
@@ -665,7 +665,14 @@ impl Compiler<'_> {
     /// Write the left side of a comparison, and decide how the values compared with it bind.
     fn compared(&mut self, left: &Expr, values: &[&Expr]) -> Result<Operand> {
         let Expr(ExprKind::Json(path)) = left else {
-            self.expr(left)?;
+            match &left.0 {
+                ExprKind::Aggregate(aggregate @ (Aggregate::Min | Aggregate::Max), expr)
+                    if matches!(expr.0, ExprKind::Json(_)) && values.iter().all(|value| is_number(value)) =>
+                {
+                    self.aggregate(*aggregate, &expr.clone().number(NumberType::Decimal))?;
+                }
+                _ => self.expr(left)?,
+            }
             let computed = !matches!(left.0, ExprKind::Column(_));
             return Ok(if computed && self.driver == Driver::Sqlite {
                 Operand::Numeric
@@ -732,31 +739,18 @@ impl Compiler<'_> {
                 self.arithmetic_operand(right, *arithmetic, true)?;
             }
             ExprKind::Function(function, expr) => self.function(*function, expr)?,
-            // PostgreSQL and MySQL average integers and decimals as decimals, and SQLite as floats, so...
-            // every driver averages as a float, which decodes into `f64` on each of them...
-            ExprKind::Aggregate(Aggregate::Avg, expr) => {
-                self.sql.push_str("cast(avg(");
-                self.expr(expr)?;
-                self.sql.push_str(match self.driver {
-                    Driver::Postgres => ") as double precision)",
-                    Driver::MySql | Driver::MariaDb => ") as double)",
-                    Driver::Sqlite => ") as real)",
-                });
-            }
-            ExprKind::Aggregate(Aggregate::SumOrZero, expr) => {
-                self.sql.push_str("coalesce(sum(");
-                self.expr(expr)?;
-                self.sql.push_str("), 0)");
-            }
-            ExprKind::Aggregate(aggregate, expr) => {
-                self.sql.push_str(aggregate.name());
-                self.sql.push_str(match aggregate {
-                    Aggregate::CountDistinct => "(distinct ",
-                    _ => "(",
-                });
-                self.expr(expr)?;
-                self.sql.push(')');
-            }
+            ExprKind::Aggregate(aggregate, expr) => match (&expr.0, aggregate) {
+                (ExprKind::Json(path), Aggregate::Min | Aggregate::Max) if self.driver != Driver::Sqlite => {
+                    self.json_extreme(*aggregate, path)?;
+                }
+                (ExprKind::Json(_), Aggregate::Sum | Aggregate::SumOrZero | Aggregate::Avg)
+                    if self.driver == Driver::Postgres =>
+                {
+                    self.aggregate(*aggregate, &expr.clone().number(NumberType::Decimal))?;
+                }
+                _ => self.aggregate(*aggregate, expr)?,
+            },
+            ExprKind::Number(number, expr) => self.number(*number, |compiler| compiler.expr(expr))?,
             ExprKind::Subquery(query) => self.parenthesized(|compiler| compiler.select(query))?,
             ExprKind::Condition(condition) => {
                 self.parenthesized(|compiler| compiler.condition(condition, Group::Top))?;
@@ -810,6 +804,111 @@ impl Compiler<'_> {
                 })?;
             }
             ExprKind::Raw(raw) => self.raw(raw)?,
+        }
+
+        Ok(())
+    }
+
+    fn aggregate(&mut self, aggregate: Aggregate, expr: &Expr) -> Result<()> {
+        match aggregate {
+            // PostgreSQL and MySQL average integers and decimals as decimals, and SQLite as floats, so...
+            // every driver averages as a float, which decodes into `f64` on each of them...
+            Aggregate::Avg => {
+                self.sql.push_str("cast(avg(");
+                self.expr(expr)?;
+                self.sql.push_str(match self.driver {
+                    Driver::Postgres => ") as double precision)",
+                    Driver::MySql | Driver::MariaDb => ") as double)",
+                    Driver::Sqlite => ") as real)",
+                });
+            }
+            Aggregate::SumOrZero => {
+                self.sql.push_str("coalesce(sum(");
+                self.expr(expr)?;
+                self.sql.push_str("), 0)");
+            }
+            _ => {
+                self.sql.push_str(aggregate.name());
+                self.sql.push_str(match aggregate {
+                    Aggregate::CountDistinct => "(distinct ",
+                    _ => "(",
+                });
+                self.expr(expr)?;
+                self.sql.push(')');
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Read text as a number.
+    fn number(&mut self, number: NumberType, text: impl FnOnce(&mut Self) -> Result<()>) -> Result<()> {
+        match self.driver {
+            Driver::Postgres => {
+                self.parenthesized(text)?;
+                self.sql.push_str(match number {
+                    NumberType::Decimal => "::numeric",
+                    NumberType::Double => "::double precision",
+                });
+            }
+            Driver::MySql | Driver::MariaDb => {
+                self.sql.push_str("cast(");
+                text(self)?;
+                self.sql.push_str(match number {
+                    NumberType::Decimal => " as decimal(65, 30))",
+                    NumberType::Double => " as double)",
+                });
+            }
+            Driver::Sqlite => text(self)?,
+        }
+
+        Ok(())
+    }
+
+    /// The smallest or largest value at a JSON path as text, comparing JSON numbers as numbers and
+    /// other values as text.
+    fn json_extreme(&mut self, aggregate: Aggregate, path: &JsonPath) -> Result<()> {
+        let name = aggregate.name();
+        if self.driver == Driver::MySql {
+            let _ = write!(self.sql, "json_unquote({name}(case when json_type(");
+            self.json_extract(path)?;
+            self.sql.push_str(") <> json_type('null') then ");
+            self.json_extract(path)?;
+            self.sql.push_str(" end))");
+            return Ok(());
+        }
+
+        // MariaDB pads a decimal with zeros...
+        let (before, after) = match self.driver {
+            Driver::Postgres => ("", "::text"),
+            _ => ("trim(trailing '.' from trim(trailing '0' from ", "))"),
+        };
+        let _ = write!(self.sql, "coalesce({before}{name}(");
+        self.number(NumberType::Decimal, |compiler| {
+            compiler.sql.push_str("case when ");
+            compiler.json_is_number(path)?;
+            compiler.sql.push_str(" then ");
+            compiler.json_read(path, false)?;
+            compiler.sql.push_str(" end");
+            Ok(())
+        })?;
+        let _ = write!(self.sql, "){after}, {name}(");
+        self.json_read(path, false)?;
+        self.sql.push_str("))");
+
+        Ok(())
+    }
+
+    /// Check on PostgreSQL or MariaDB that a JSON path holds a number.
+    fn json_is_number(&mut self, path: &JsonPath) -> Result<()> {
+        if self.driver == Driver::Postgres {
+            self.sql.push_str("jsonb_typeof(");
+            self.json_read(path, true)?;
+            self.sql.push_str(") = 'number'");
+        } else {
+            self.sql.push_str("json_type(");
+            self.json_extract(path)?;
+            self.sql.push_str(") in ('INTEGER', 'DOUBLE')");
         }
 
         Ok(())
@@ -1753,6 +1852,21 @@ fn glob_pattern(pattern: &str, escape: Escape) -> String {
 /// A non-null value that isn't text, which PostgreSQL compares with a JSON path as `jsonb`.
 fn is_json_scalar(expr: &Expr) -> bool {
     matches!(&expr.0, ExprKind::Value(value) if !value.is_null() && !matches!(value, Value::Text(_)))
+}
+
+fn is_number(expr: &Expr) -> bool {
+    matches!(
+        expr.0,
+        ExprKind::Value(
+            Value::SmallInteger(_)
+                | Value::Integer(_)
+                | Value::BigInteger(_)
+                | Value::UnsignedInteger(_)
+                | Value::Real(_)
+                | Value::Double(_)
+                | Value::Decimal(_)
+        )
+    )
 }
 
 /// Keys become SQL string literals, so only characters that need no escaping on any driver pass.

@@ -1065,6 +1065,7 @@ async fn execution_contract(definition: ConnectionConfig) -> laravel::Result<()>
         dates_against_the_clock(&app).await?;
         json_paths().await?;
         json_checks().await?;
+        json_aggregates().await?;
         joins_and_unions().await?;
         chunks_and_cursors().await?;
         custom_column_types().await?;
@@ -1660,6 +1661,52 @@ async fn json_paths() -> laravel::Result<()> {
     );
     assert_eq!(unset.clone().filter(col("options->size").eq(5)).count().await?, 2);
     unset.delete().await?;
+
+    Ok(())
+}
+
+async fn json_aggregates() -> laravel::Result<()> {
+    db::table("qb_users")
+        .insert([
+            values! { name: "Ada", email: "ada@aggregates.test", options: json!({ "sold": 9, "rating": 4.5, "released": "2026-01-02" }) },
+            values! { name: "Bo", email: "bo@aggregates.test", options: json!({ "sold": 10, "rating": 3.5, "released": "2025-11-30" }) },
+            values! { name: "Cy", email: "cy@aggregates.test", options: json!({ "sold": 100, "rating": 4, "released": "2025-02-01" }) },
+            values! { name: "Di", email: "di@aggregates.test", options: json!({ "sold": null }) },
+        ])
+        .await?;
+    let products = db::table("qb_users").filter(col("email").like("%@aggregates.test"));
+
+    assert_eq!(products.max::<i64>("options->sold").await?, Some(100));
+    assert_eq!(products.min::<i64>("options->sold").await?, Some(9));
+    assert_eq!(products.sum::<i64>("options->sold").await?, Some(119));
+    assert_eq!(products.max::<f64>("options->rating").await?, Some(4.5));
+    assert_eq!(products.avg("options->rating").await?, Some(4.0));
+    assert_eq!(
+        products.max::<String>("options->released").await?.as_deref(),
+        Some("2026-01-02")
+    );
+
+    let limited = products.clone().order_by("id").limit(3);
+    assert_eq!(limited.max::<i64>("options->sold").await?, Some(100));
+    assert_eq!(limited.avg("options->rating").await?, Some(4.0));
+
+    let most = col("options->sold").max();
+    let popular = products.clone().select([most.clone().alias("most")]);
+    if db::default_connection()?.driver() == Driver::Sqlite {
+        assert_eq!(popular.value::<i64>("most").await?, Some(100));
+    } else {
+        assert_eq!(popular.value::<String>("most").await?.as_deref(), Some("100"));
+    }
+    let names = products
+        .clone()
+        .select(["name"])
+        .group_by(["name"])
+        .having(most.gt(50))
+        .pluck::<String>("name")
+        .await?;
+    assert_eq!(names, ["Cy"]);
+
+    products.delete().await?;
 
     Ok(())
 }

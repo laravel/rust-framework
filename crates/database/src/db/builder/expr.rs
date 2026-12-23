@@ -582,7 +582,10 @@ impl Requalify<'_> {
                 self.expr(left);
                 self.expr(right);
             }
-            ExprKind::Function(_, expr) | ExprKind::Aggregate(_, expr) | ExprKind::JsonLength(expr) => self.expr(expr),
+            ExprKind::Function(_, expr)
+            | ExprKind::Aggregate(_, expr)
+            | ExprKind::Number(_, expr)
+            | ExprKind::JsonLength(expr) => self.expr(expr),
             ExprKind::Subquery(query) => self.select(Arc::make_mut(query)),
             ExprKind::Condition(condition) => self.condition(condition),
             ExprKind::Relevance(search) => self.search(search),
@@ -688,6 +691,8 @@ pub(crate) enum ExprKind {
     Binary(Box<Expr>, Arithmetic, Box<Expr>),
     Function(Function, Box<Expr>),
     Aggregate(Aggregate, Box<Expr>),
+    /// Text from a JSON path, read as a number.
+    Number(NumberType, Box<Expr>),
     Subquery(Arc<Select>),
     Condition(Box<Condition>),
     JsonLength(Box<Expr>),
@@ -735,6 +740,12 @@ impl Function {
             Self::Day => "day",
         }
     }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum NumberType {
+    Decimal,
+    Double,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -796,9 +807,10 @@ impl Expr {
             ExprKind::Binary(left, _, right) | ExprKind::CosineDistance(left, right) => {
                 left.has_subquery() || right.has_subquery()
             }
-            ExprKind::Function(_, expr) | ExprKind::Aggregate(_, expr) | ExprKind::JsonLength(expr) => {
-                expr.has_subquery()
-            }
+            ExprKind::Function(_, expr)
+            | ExprKind::Aggregate(_, expr)
+            | ExprKind::Number(_, expr)
+            | ExprKind::JsonLength(expr) => expr.has_subquery(),
             ExprKind::Condition(condition) => condition.has_subquery(),
             ExprKind::Sequence(conditions) => conditions.iter().any(Condition::has_subquery),
             ExprKind::Column(_)
@@ -1292,6 +1304,10 @@ impl Expr {
 
     fn aggregate(self, aggregate: Aggregate) -> Self {
         Self(ExprKind::Aggregate(aggregate, Box::new(self)))
+    }
+
+    pub(super) fn number(self, number: NumberType) -> Self {
+        Self(ExprKind::Number(number, Box::new(self)))
     }
 
     /// Select this expression under another name, such as
