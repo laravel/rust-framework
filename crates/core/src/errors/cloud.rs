@@ -15,6 +15,7 @@ use crate::config::cloud::ErrorMonitoring;
 use crate::context::{Context, Internals as _, RequestState};
 use crate::error::{Error, Frame};
 use crate::foundation::cloud::Socket;
+use crate::foundation::telemetry::Failure as _;
 
 /// How many events can wait for the socket before new ones are dropped.
 const QUEUE: usize = 1024;
@@ -160,6 +161,8 @@ impl CloudReporter {
         event["user_id"] = Value::Null;
         event["handled"] = error.is_handled().into();
         event["type"] = error.type_name().into();
+        // The status Laravel responds with isn't a code: it's 500 for nearly every error.
+        event["code"] = error.summary().response_status_code.into();
         // Only the error's own message, without the messages of its causes.
         event["message"] = error.chain().next().map(ToString::to_string).unwrap_or_default().into();
         event["trace"] = error.frames().iter().map(|frame| self.frame(frame)).collect();

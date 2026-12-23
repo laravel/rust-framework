@@ -101,7 +101,9 @@ pub fn continue_from_env(span: &tracing::Span) {
 pub struct Summary {
     pub error_type: String,
     pub description: String,
-    /// `db.response.status_code`: the database's or Redis's own code for the error.
+    /// The code that the database, Redis, or an HTTP response gave the error, such as `23505`,
+    /// `WRONGTYPE`, or `404`. Laravel Cloud receives it with the error, and a query's or command's
+    /// own span exports it as `db.response.status_code`.
     pub response_status_code: Option<String>,
 }
 

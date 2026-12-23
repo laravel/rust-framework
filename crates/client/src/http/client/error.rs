@@ -190,7 +190,10 @@ fn summary(error: &(dyn StdError + 'static)) -> Option<crate::foundation::teleme
     use crate::foundation::telemetry::Summary;
 
     let summary = match error.downcast_ref::<Error>()? {
-        Error::Status(response) => Summary::status(response.status().as_u16()),
+        Error::Status(response) => {
+            let status = response.status();
+            Summary::status(status.as_u16()).with_response_status_code(status.as_str())
+        }
         Error::Connection(connection) => Summary::new(connection.kind, connection.kind),
         Error::Decode(_) => Summary::new("decode", "HTTP response decode failed"),
         Error::Invalid(invalid) if invalid.is_stray() => Summary::new("stray", "no fake answers the HTTP request"),

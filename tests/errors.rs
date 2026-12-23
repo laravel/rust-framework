@@ -1657,11 +1657,13 @@ async fn laravel_cloud_receives_reported_errors_with_their_request() {
             "user_id",
             "handled",
             "type",
+            "code",
             "message",
             "trace"
         ]
     );
     assert_eq!(failed["type"], type_name::<std::io::Error>());
+    assert_eq!(failed["code"], json!(null));
     assert_eq!(failed["message"], "charge failed");
     assert_eq!(failed["trace"][0]["file"], "tests/errors.rs", "{failed:#}");
     assert_eq!(failed["trace"][0]["in_app"], true);
@@ -1705,6 +1707,76 @@ async fn laravel_cloud_receives_reported_errors_with_their_request() {
     assert_eq!(recovered["handled"], true);
 
     assert_eq!(logs.report()["fields"]["message"], "charge failed: gateway timed out");
+}
+
+#[tokio::test]
+async fn laravel_cloud_receives_the_status_of_a_failed_http_response_as_the_code() {
+    async fn charge() -> laravel::Result<()> {
+        let _http = laravel::http::client::fake().with("*", 422);
+        laravel::http::client::get("https://payments.test/charges")
+            .ensure_successful()
+            .await?;
+        Ok(())
+    }
+
+    let (app, lines) = monitored("{}");
+    let app = app
+        .with_routing(|routing, _| {
+            routing.routes(|route: &mut Router| {
+                route.get("/charge", charge);
+                route.get("/wrapped", || async {
+                    charge().await.map_err(|error| error.context("charging order 7"))
+                });
+                route.get("/unavailable", || async { Err::<(), _>(laravel::abort(503)) });
+            });
+        })
+        .create();
+    for path in ["/charge", "/wrapped", "/unavailable"] {
+        app.get(path).await.assert_server_error();
+    }
+
+    let codes = received(&lines, 3)
+        .iter()
+        .map(|event| event["code"].clone())
+        .collect::<Vec<_>>();
+    assert_eq!(codes, [json!("422"), json!("422"), json!(null)]);
+}
+
+#[cfg(feature = "database-sqlite")]
+#[tokio::test]
+async fn laravel_cloud_receives_the_code_of_a_database_error() {
+    async fn duplicate() -> laravel::Result<()> {
+        laravel::db::query!("create table orders (number integer primary key)")
+            .statement()
+            .await?;
+        for _ in 0..2 {
+            laravel::db::query!("insert into orders (number) values (482913)")
+                .statement()
+                .await?;
+        }
+        Ok(())
+    }
+
+    let (app, lines) = monitored("{}");
+    let app = app
+        .with_config(|config, _| {
+            config.database.default = "primary".into();
+            config.database.add_connection(
+                "primary",
+                laravel::config::database::ConnectionConfig::new("sqlite::memory:"),
+            );
+        })
+        .with_routing(|routing, _| {
+            routing.routes(|route: &mut Router| {
+                route.post("/orders", duplicate);
+            });
+        })
+        .create();
+    app.post("/orders").await.assert_internal_server_error();
+
+    let event = &received(&lines, 1)[0];
+    // SQLite's extended code for a duplicate primary key...
+    assert_eq!(event["code"], "1555", "{event:#}");
 }
 
 #[tokio::test]
