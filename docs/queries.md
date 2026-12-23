@@ -24,6 +24,8 @@
 - [Inserts](#inserts)
     - [Upserts](#upserts)
 - [Updates](#updates)
+    - [Update or insert](#update-or-insert)
+    - [Updating from another source](#updating-from-another-source)
 - [Deletes](#deletes)
 - [Connections and transactions](#connections-and-transactions)
     - [Pessimistic locking](#pessimistic-locking)
@@ -920,6 +922,11 @@ To update a single field inside a JSON column without overwriting the rest of th
 db::table("users").filter(col("id").eq(1)).update(values! { "options->theme": "dark" }).await?;
 ```
 
+Table-level updates and deletes cannot include joins, `having`, unions, ordering, or limits. If you need to constrain a write using those clauses, filter by a subquery (`col("id").is_in(db::table(..))`) instead. [Model queries](models.md#deleting-models) wrap the query in a subquery for you automatically, so they support joins, ordering, and limits directly.
+
+<a name="update-or-insert"></a>
+### Update or insert
+
 If you want to update an existing record or insert it if no matching record exists, use `update_or_insert`. The first `values!` argument defines the attributes used to locate an existing row, and the second provides the values to update or insert:
 
 ```rust
@@ -932,6 +939,9 @@ db::table("users")
 ```
 
 Because `update_or_insert` checks for a matching row before writing, two concurrent requests may both insert. Prefer [`upsert`](#upserts) when you need atomic conflict handling.
+
+<a name="updating-from-another-source"></a>
+### Updating from another source
 
 Sometimes each row needs a different new value, and those values come from another table or query. For example, a store that processes a day of returns at once needs to add a different quantity to each product's stock. Use `update_from` to update every product in one statement. Pass it the source of the values, the condition that pairs its rows with the table's rows, and the values to set:
 
@@ -960,18 +970,19 @@ If the new values are already in your application, such as the counts from a war
 let ids = vec![1_i64, 2, 3];
 let counts = vec![40_i64, 12, 0];
 
+let source = db::raw!(
+    "unnest(array[{...ids}]::bigint[], array[{...counts}]::bigint[]) \
+     as counted (id, stock)"
+);
+
 db::table("products")
     .update_from(
-        db::raw!(
-            "unnest(array[{...ids}]::bigint[], array[{...counts}]::bigint[]) as counted (id, stock)"
-        ),
+        source,
         col("counted.id").eq(col("products.id")),
         values! { stock: col("counted.stock") },
     )
     .await?;
 ```
-
-Table-level updates and deletes cannot include joins, `having`, unions, ordering, or limits. If you need to constrain a write using those clauses, filter by a subquery (`col("id").is_in(db::table(..))`) instead. [Model queries](models.md#deleting-models) wrap the query in a subquery for you automatically, so they support joins, ordering, and limits directly.
 
 <a name="deletes"></a>
 ## Deletes
@@ -1051,6 +1062,9 @@ db::transaction(async |_| {
 
 Locking queries always run against the primary writer connection. SQLite does not support row-level locks, but because it permits only one writer at a time, you can safely retry contested transactions with [`db::transaction_with_attempts`](database.md#retrying-concurrency-failures).
 
+<a name="skipping-or-failing-on-locked-rows"></a>
+#### Skipping or failing on locked rows
+
 By default, a locking query waits until conflicting locks are released. Call `skip_locked()` to omit rows locked by other transactions, which is useful when multiple workers claim jobs from a shared table, or call `no_wait()` to fail immediately when a row is locked. On MySQL, both methods require MySQL 8.0 or later; on MariaDB, `skip_locked` requires MariaDB 10.6 or later:
 
 ```rust
@@ -1061,6 +1075,9 @@ let next: Option<i64> = db::table("exports")
     .value("id")
     .await?;
 ```
+
+<a name="locking-specific-tables"></a>
+#### Locking specific tables
 
 When a query joins other tables, a lock covers the rows of every table it reads. If you only intend to change one of them, call `lock_only` with that table's name or alias, so other transactions may still lock the rest. For example, this query locks an order but not its customer. On MySQL, `lock_only` requires MySQL 8.0 or later, and MariaDB locks the rows of every table regardless:
 
@@ -1073,6 +1090,9 @@ let status: Option<String> = db::table("orders as o")
     .value("o.status")
     .await?;
 ```
+
+<a name="non-key-updates"></a>
+#### Non-key updates
 
 On PostgreSQL, `lock_for_update` also makes other transactions wait before they insert a row whose foreign key references the locked row, such as a new order for a locked customer. If you won't change the locked row's key or delete the row, use `lock_for_no_key_update` to let those inserts through. MySQL and MariaDB have no such lock, so there it works like `lock_for_update`:
 
