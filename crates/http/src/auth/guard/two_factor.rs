@@ -165,6 +165,9 @@ impl<U: TwoFactorAuthenticatable> TwoFactor<U> {
             return Ok(Some((user, challenge.remember)));
         }
         state.session.forget(CHALLENGE);
+        state
+            .session
+            .flash("status", lang::get!("Your login has expired. Please log in again."));
         Ok(None)
     }
 

@@ -106,9 +106,9 @@ pub async fn challenge(two_factor: TwoFactor<User>, form: Valid<Challenge>) -> l
 
 Use a text field so users can enter a leading zero or paste a recovery code. Declaring `code` as a [`Password`](hashing.md#password-fields) keeps it out of logs and old input. Each code works once. On success, Laravel signs the user in and honors the "remember me" option from the login form.
 
-Display validation errors on the `code` field. Laravel allows five attempts per minute per account, even if the user starts a new login. After ten minutes, the challenge expires and `challenged_user` returns `None`.
+Display validation errors on the `code` field. Laravel allows five attempts per minute per account, even if the user starts a new login. After ten minutes, the challenge expires and `challenged_user` returns `None`. Display the session's `status` message on the login page so users know why they need to log in again.
 
-A login request that expects JSON receives `{"two_factor": true}` instead of a redirect. Submit the code using the same session. An incorrect code returns a `422` response. Too many attempts return a `429`.
+A login request that expects JSON receives `{"two_factor": true}` instead of a redirect. Submit the code using the same session. An incorrect code returns a `422` response. Too many attempts return a `429`. Your handler chooses the response on success. For a JSON client, return JSON instead of the redirect in the example above.
 
 <a name="managing-two-factor-authentication"></a>
 ## Managing two-factor authentication
@@ -136,6 +136,7 @@ When the user chooses to enable two-factor authentication, call `enable` to star
 use laravel::auth::TwoFactor;
 use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
+use serde_json::json;
 
 use crate::models::User;
 
@@ -146,17 +147,21 @@ pub async fn enable(two_factor: TwoFactor<User>) -> laravel::Result<Redirect> {
 }
 
 pub async fn show(user: Authenticated<User>, two_factor: TwoFactor<User>) -> laravel::Result<Page> {
-    let setup = two_factor.pending()?;
+    let setup = match two_factor.pending()? {
+        Some(setup) => Some(json!({ "qrCode": setup.qr_code_svg()?, "key": setup.secret() })),
+        None => None,
+    };
 
     Ok(inertia::render("settings/Security", props! {
-        qrCode => setup.as_ref().map(|setup| setup.qr_code_svg()).transpose()?,
-        setupKey => setup.as_ref().map(|setup| setup.secret()),
+        setup => setup,
         recoveryCodes => user.two_factor.as_ref().map(|credentials| credentials.recovery_codes()),
     }))
 }
 ```
 
-Display the SVG and ask the user to scan it with their authenticator app. If they can't scan it, they can enter the setup key manually. With Inertia, enable [history encryption](inertia.md#history-encryption) and clear the history on logout to keep these values out of reach of the browser's back button.
+When `setup` is present, display the SVG and ask the user to scan it with their authenticator app. If they can't scan it, they can enter the setup key manually. A `null` value for `recoveryCodes` means the user hasn't enabled two-factor authentication. An empty list means they've used their last code.
+
+With Inertia, enable [history encryption](inertia.md#history-encryption) and clear the history on logout to keep these values out of reach of the browser's back button.
 
 <a name="confirming-setup"></a>
 ### Confirming setup
@@ -222,6 +227,7 @@ pub async fn disable(two_factor: TwoFactor<User>) -> laravel::Result<Redirect> {
 To test a login without scanning a QR code, create a user with `TwoFactorCredentials::generate()` and submit the code returned by `current_code`. You may [fake the login event](events.md#testing-events) to check that Laravel waits for the second factor:
 
 ```rust
+use app::models::User;
 use laravel::auth::{TwoFactorCredentials, events::LoggedIn};
 use laravel::event;
 use laravel::model::create;

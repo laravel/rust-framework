@@ -8,6 +8,7 @@ use http::request::Parts;
 use http::{Method, StatusCode};
 
 use super::{Auth, AuthCache, Authenticatable, INTENDED, Registry, RequestGuard, RequestUser};
+use crate::context::{Context, Internals};
 use crate::cookie::EncryptCookies;
 use crate::error::{Error, Result};
 use crate::http::{ChainLayer, Middleware, MiddlewareConfig, MiddlewareGroup, Next, Redirect, Request, Response};
@@ -560,9 +561,9 @@ async fn registry(request: &Request) -> Result<Arc<Registry>> {
 ///
 /// Guests must log in first. Users who need to confirm their password go to the handler marked
 /// [`#[laravel::auth::page(confirm_password)]`](macro@super::page). Its form calls
-/// [`Auth::confirm_password`](super::Auth::confirm_password). For a `GET` request, the session
-/// remembers the page for [`Redirect::intended`]. A request that expects JSON, or an application
-/// without a confirmation page, gets a `423` instead.
+/// [`Auth::confirm_password`](super::Auth::confirm_password). [`Redirect::intended`] returns
+/// to the requested page for a `GET`, or to a form submitted from the same origin. A request
+/// that expects JSON, or an application without a confirmation page, gets a `423` instead.
 ///
 /// ```no_run
 /// # use laravel::routing::Router;
@@ -607,9 +608,8 @@ impl Middleware for RequirePassword {
             return Err(reject_guest(request.parts()));
         }
 
-        let confirmed = request
-            .session()?
-            .get::<std::time::SystemTime>(super::PASSWORD_CONFIRMED_AT);
+        let session = request.session()?;
+        let confirmed = session.get::<std::time::SystemTime>(super::PASSWORD_CONFIRMED_AT);
         if confirmed
             .and_then(|at| crate::clock::system_now().duration_since(at).ok())
             .is_some_and(|age| age < self.within)
@@ -621,7 +621,13 @@ impl Middleware for RequirePassword {
             return Err(crate::abort_with(423, "Password confirmation required."));
         };
 
-        remember_intended(&request);
+        if *request.method() == Method::GET {
+            session.put(INTENDED, request.full_url());
+        } else if let Some(form) = crate::session::same_origin_referer(&Context::expect("RequirePassword")) {
+            session.put(INTENDED, form);
+        } else {
+            session.forget(INTENDED);
+        }
 
         Ok(Response::new(Redirect::to(route_to(page.handler, ())?)))
     }

@@ -528,6 +528,8 @@ pub async fn confirm(auth: Auth<User>, form: Valid<ConfirmPassword>) -> laravel:
 
 If the password is incorrect, Laravel returns a validation error on `password`. On success, Laravel remembers the confirmation in the session. To ask more often, use `RequirePassword::within(15.minutes())` with `laravel::time::ToSpan` in scope.
 
+If the confirmation expires while a user fills out a form, `Redirect::intended` sends them back to the form when the browser supplies a `Referer` from your site. Otherwise, it uses the fallback route you provide. Ask the user to submit the form again. Laravel doesn't repeat the action for them.
+
 In a test, call `app.get("/settings/security").acting_as(&user).password_confirmed().await` to visit the page without submitting the form.
 
 <a name="changing-a-password"></a>
@@ -708,7 +710,9 @@ pub async fn record_last_login(event: Event<LoggedIn<User>>) -> laravel::Result<
 
 A throttled attempt fires `LoginThrottled` instead of `AttemptingLogin` and `LoginFailed`. Its `ip` and `retry_after` fields tell you which client reached the limit and how long they must wait.
 
-When a user needs a second factor, `CredentialsValidated` means their password matched. Wait for `LoggedIn` before recording a successful login. For a [queued listener](events.md#queued-listeners), Laravel stores the user model's key and retrieves the user when the job runs.
+When a user needs a second factor, `CredentialsValidated` means their password matched. Wait for `LoggedIn` before recording a successful login.
+
+For a [queued listener](events.md#queued-listeners), Laravel stores the user model's key and retrieves the user when the job runs. To find out how many recovery codes were left at login, read `event.remaining` on `RecoveryCodeUsed`. The user may have replaced their codes by the time the listener runs.
 
 Laravel [reports](errors.md#reporting-errors) listener errors without interrupting authentication, even when listeners run [after a transaction commits](events.md#database-transactions). If the transaction rolls back, Laravel discards the pending events.
 

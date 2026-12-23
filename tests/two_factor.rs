@@ -524,7 +524,8 @@ async fn challenges_end_after_ten_minutes_or_a_password_change() -> laravel::Res
     app.travel(10.minutes());
     enter(&app, &expired, &code(&app, &two_factor).await)
         .await
-        .assert_redirect_to("http://localhost/login");
+        .assert_redirect_to("http://localhost/login")
+        .assert_session_has("status", "Your login has expired. Please log in again.");
 
     let reset = log_in(&app, false).await;
     app.scope(async || {

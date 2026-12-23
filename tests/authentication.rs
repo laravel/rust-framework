@@ -509,6 +509,9 @@ fn configure(users: &Arc<Users>) -> ApplicationBuilder {
                 route.post("/logout-other-devices", logout_other_devices);
                 route.get("/security", security).middleware(RequirePassword::default());
                 route
+                    .post("/security/update", security)
+                    .middleware(RequirePassword::default());
+                route
                     .get("/delete-account", security)
                     .middleware(RequirePassword::within(15.minutes()));
                 route.get("/dashboard", dashboard).middleware(Authenticate);
@@ -3547,6 +3550,29 @@ async fn sensitive_pages_ask_for_the_password_again_and_come_back() {
         .with_cookies_from(&visited)
         .await
         .assert_redirect_to("http://localhost/confirm-password");
+}
+
+#[tokio::test]
+async fn confirming_a_blocked_write_returns_to_the_form_on_this_site() {
+    let (app, _) = with_taylor().await;
+    for (referer, expected) in [
+        ("http://localhost/security?tab=devices", "/security?tab=devices"),
+        ("https://example.org/security", "/dashboard"),
+    ] {
+        let session = log_in(&app, "secret-password", false).await;
+        let asked = app
+            .post("/security/update")
+            .with_cookies_from(&session)
+            .header("referer", referer)
+            .await;
+        asked.assert_redirect_to("/confirm-password");
+
+        app.post("/confirm-password")
+            .with_cookies_from(&asked)
+            .form(json!({ "password": "secret-password" }))
+            .await
+            .assert_redirect_to(expected);
+    }
 }
 
 #[tokio::test]
