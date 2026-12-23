@@ -10,7 +10,8 @@ use crate::error::{Error, Result};
 use crate::http::{Middleware, Next, Redirect, Request, Response};
 use crate::routing::url::route_to;
 
-/// Middleware that lets through only users the session guard logged in.
+/// Middleware that requires an authenticated user. On `api` routes it accepts a bearer token
+/// when you enable personal access tokens in `with_auth`.
 ///
 /// It sends a guest to the handler marked [`#[laravel::auth::page(login)]`](macro@super::page). For a `GET`
 /// request, the session remembers the page for [`Redirect::intended`]. A request that expects

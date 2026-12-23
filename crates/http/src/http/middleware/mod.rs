@@ -17,6 +17,7 @@ pub use self::cors::HandleCors;
 pub use self::hosts::TrustHosts;
 pub use self::input::{ConvertEmptyStringsToNull, TrimStrings};
 pub use self::limits::{LimitBody, LimitUploads, TimedOut, Timeout};
+pub(crate) use self::pipeline::StatefulGuest;
 pub use self::proxies::InvalidProxy;
 #[doc(hidden)]
 pub use self::proxies::TrustProxies;

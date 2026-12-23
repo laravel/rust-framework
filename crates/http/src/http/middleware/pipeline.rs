@@ -1021,6 +1021,7 @@ pub struct MiddlewareConfig {
     pub global: MiddlewareGroup,
     pub(crate) web: MiddlewareGroup,
     pub(crate) api: MiddlewareGroup,
+    pub(crate) stateful_api: bool,
     #[doc(hidden)]
     pub proxies: TrustProxies,
 }
@@ -1159,6 +1160,77 @@ impl MiddlewareConfig {
     pub fn api(&mut self, configure: impl FnOnce(&mut MiddlewareGroup)) -> &mut Self {
         configure(&mut self.api);
         self
+    }
+
+    /// Let a single-page app use its session on `api` routes. Requests with the session or
+    /// remember cookie run the `web` group's cookie, session, and CSRF middleware first.
+    /// Requests with an `Authorization` header or `Sec-Fetch-Site: cross-site` stay stateless.
+    pub fn stateful_api(&mut self) -> &mut Self {
+        self.stateful_api = true;
+        self
+    }
+
+    pub(crate) fn api_group(&self, excluded: &[TypeId]) -> MiddlewareGroup {
+        let mut group = self.api.without(excluded);
+        if self.stateful_api {
+            group.prepend(StatefulApi::new(&self.web));
+        }
+        group
+    }
+}
+
+/// An API route configured for sessions, on a request that didn't present a session cookie.
+#[derive(Clone, Copy)]
+pub(crate) struct StatefulGuest;
+
+struct StatefulApi(Arc<[Arc<dyn Chained>]>);
+
+impl StatefulApi {
+    fn new(web: &MiddlewareGroup) -> Self {
+        let required = [
+            TypeId::of::<crate::cookie::EncryptCookies>(),
+            TypeId::of::<crate::session::StartSession>(),
+            TypeId::of::<crate::session::PreventRequestForgery>(),
+        ];
+        let chain = required.map(|id| {
+            let Some(ApplyToRouter::Middleware(middleware)) = web
+                .entries
+                .iter()
+                .find(|entry| entry.ids.contains(&id))
+                .map(|entry| &entry.router)
+            else {
+                panic!(
+                    "`stateful_api()` needs EncryptCookies, StartSession, and PreventRequestForgery in the `web` group"
+                );
+            };
+            Arc::clone(middleware)
+        });
+        Self(chain.into())
+    }
+
+    fn uses_session(request: &Request) -> bool {
+        if request.headers().contains_key(http::header::AUTHORIZATION)
+            || request.header("sec-fetch-site") == Some("cross-site")
+        {
+            return false;
+        }
+        let config = request.shared_config();
+        crate::cookie::parse(request.headers())
+            .any(|cookie| cookie.name() == config.session.cookie || cookie.name() == crate::auth::REMEMBER_COOKIE)
+    }
+}
+
+impl Middleware for StatefulApi {
+    async fn handle(&self, mut request: Request, mut next: Next) -> Result<Response> {
+        if Self::uses_session(&request) {
+            // Each route middleware has its own layer. Run the three web middleware in ours...
+            debug_assert_eq!(next.index, next.chain.len());
+            next.chain = Arc::clone(&self.0);
+            next.index = 0;
+        } else {
+            request.extensions_mut().insert(StatefulGuest);
+        }
+        Ok(next.run(request).await)
     }
 }
 

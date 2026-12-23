@@ -392,6 +392,19 @@ impl TestRequest {
         self
     }
 
+    /// Limit the [`acting_as`](Self::acting_as) user to the given token abilities without
+    /// creating a token. Use [`token`](Self::token) to test a real token instead.
+    ///
+    /// # Panics
+    ///
+    /// Panics if you haven't called `acting_as` on this request.
+    #[cfg(feature = "database")]
+    #[track_caller]
+    pub fn with_abilities(mut self, abilities: impl IntoIterator<Item = impl AsRef<str>>) -> Self {
+        crate::auth::PresetAbilities::set(&mut self.extensions, abilities);
+        self
+    }
+
     /// Send the request from a page of the application, in the `Referer` header as a browser
     /// does.
     ///

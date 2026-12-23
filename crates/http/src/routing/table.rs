@@ -737,7 +737,7 @@ fn compile_host<B: BoundaryLayer>(
 fn group_middleware(route: &Route, middleware: &MiddlewareConfig) -> MiddlewareGroup {
     let mut group = match route.group {
         Some(Group::Web) => middleware.web.without(&route.excluded),
-        Some(Group::Api) => middleware.api.without(&route.excluded),
+        Some(Group::Api) => middleware.api_group(&route.excluded),
         None => MiddlewareGroup::new(),
     };
     if route.precognitive {

@@ -136,3 +136,16 @@ pub use laravel_rust_database_macros::schema;
 pub(crate) use self::commands::register as register_commands;
 pub(crate) use self::provider::DatabaseServiceProvider;
 pub(crate) use self::seed::register as register_seed_command;
+
+/// Bind the user ID of a session or personal access token as an integer, UUID, or string.
+pub(crate) fn user_id_value(user_id: &serde_json::Value) -> Value<'_> {
+    match user_id {
+        serde_json::Value::Number(id) if id.is_i64() => Value::BigInteger(id.as_i64()),
+        serde_json::Value::Number(id) if id.is_u64() => Value::UnsignedInteger(id.as_u64()),
+        serde_json::Value::String(id) => match uuid::Uuid::parse_str(id) {
+            Ok(uuid) => Value::Uuid(Some(uuid)),
+            Err(_) => Value::Text(Some(id.as_str().into())),
+        },
+        other => Value::Text(Some(other.to_string().into())),
+    }
+}
