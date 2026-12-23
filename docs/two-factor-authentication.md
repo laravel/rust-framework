@@ -134,6 +134,8 @@ route.middleware(RequirePassword::default()).group(|route| {
 });
 ```
 
+The sections below walk through implementing each of these handlers.
+
 <a name="displaying-the-qr-code"></a>
 ### Displaying the QR code
 
