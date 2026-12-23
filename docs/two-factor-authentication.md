@@ -6,7 +6,7 @@
 - [Managing two-factor authentication](#managing-two-factor-authentication)
     - [Displaying the QR code](#displaying-the-qr-code)
     - [Confirming setup](#confirming-setup)
-    - [Replacing recovery codes](#replacing-recovery-codes)
+    - [Regenerating recovery codes](#regenerating-recovery-codes)
     - [Disabling two-factor authentication](#disabling-two-factor-authentication)
 - [Testing](#testing)
 
@@ -212,8 +212,8 @@ pub async fn confirm(
 
 Once the code matches, Laravel enables two-factor authentication and generates eight recovery codes. Display the codes on the settings page and ask the user to save them somewhere they can access without their phone. If they sign out immediately to test their authenticator, they'll need to wait for the app to generate a new code, since the code used to confirm setup cannot be reused.
 
-<a name="replacing-recovery-codes"></a>
-### Replacing recovery codes
+<a name="regenerating-recovery-codes"></a>
+### Regenerating recovery codes
 
 If the user loses their codes or uses the last one, call `regenerate_recovery_codes`. The new codes replace all previous codes immediately:
 
