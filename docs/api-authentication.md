@@ -94,10 +94,18 @@ use laravel::auth::PersonalAccessToken;
 use laravel::prelude::*;
 use serde_json::{Value, json};
 
+#[laravel::input]
+#[validate(authenticated)]
+pub struct CreateToken {
+    #[validate(required, max_length(255))]
+    name: String,
+}
+
 pub async fn store(
     Authenticated(user): Authenticated<User>,
+    form: Valid<CreateToken>,
 ) -> laravel::Result<Json<Value>> {
-    let token = PersonalAccessToken::create(&user, "Nightly export")
+    let token = PersonalAccessToken::create(&user, &form.name)
         .abilities(["orders:read"])
         .await?;
 
@@ -112,7 +120,7 @@ Awaiting `create` gives you a `NewAccessToken`. Its `token()` method returns the
 
 Laravel stores a SHA-256 hash of the credential. Only `NewAccessToken` gives you the plain text. Ask the user to copy it somewhere safe before leaving the page.
 
-By default, a token has every ability. Since the export only needs to read orders, we gave it the `orders:read` ability. You choose the names of your abilities and [check them](#checking-abilities) on the routes that require them.
+By default, a token has every ability. Here we restricted the token to the `orders:read` ability. You choose the names of your abilities and [check them](#checking-abilities) on the routes that require them.
 
 <a name="token-expiration"></a>
 ### Token expiration
