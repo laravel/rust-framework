@@ -7,8 +7,8 @@ use jiff::Timestamp;
 use super::{Context, Internals as _};
 use crate::config::Config;
 
-/// What a context runs. Empty for a request, and for a job that runs inside the work that dispatched
-/// it, whose errors report as that work.
+/// The command or job that a context runs. Empty for a request, and for a job that runs inside the
+/// work that dispatched it, which counts as part of that work.
 #[derive(Debug, Default)]
 pub struct Running(pub OnceLock<Arc<Execution>>);
 
