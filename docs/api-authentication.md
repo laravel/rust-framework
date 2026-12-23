@@ -215,7 +215,7 @@ When Laravel returns a `401` response, your client can check the `WWW-Authentica
 <a name="checking-abilities"></a>
 ### Checking abilities
 
-For example, a read-only integration might be allowed to list orders without being able to create them. Use `CheckAbilities::all` to require every ability in a list, or `CheckAbilities::any` to accept any one of them:
+When you assign [abilities](#token-abilities) to a token, you can enforce them directly on your routes using the `CheckAbilities` middleware. For example, you might allow a read-only integration to list orders while preventing it from creating new ones. Use `CheckAbilities::all` to require every ability in a list, or `CheckAbilities::any` to require at least one of them:
 
 ```rust
 use laravel::auth::{Authenticate, CheckAbilities};
