@@ -224,7 +224,7 @@ if let Some(credentials) = &user.two_factor {
 }
 ```
 
-In your UI, you should typically only reveal recovery codes right after the user confirms setup (or when they explicitly choose to view or regenerate them) and ask them to save the codes somewhere they can access without their phone. If they sign out immediately to test their authenticator, they'll need to wait for the app to generate a new code, since the code used to confirm setup cannot be reused.
+In your UI, you should typically only reveal recovery codes right after the user confirms setup (or when they explicitly choose to view or regenerate them) and ask them to save the codes somewhere they can access without their phone.
 
 <a name="regenerating-recovery-codes"></a>
 ### Regenerating recovery codes
