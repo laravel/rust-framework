@@ -540,7 +540,15 @@ If the password is incorrect, Laravel returns a validation error on `password`; 
 
 If the confirmation expires while a user is filling out a form, `Redirect::intended` sends them back to the form when the browser includes a `Referer` from your site, or falls back to the route you provide. Laravel doesn't replay the original form submission, so the user will need to submit the form again.
 
-In a test, call `app.get("/settings/security").acting_as(&user).password_confirmed().await` to visit the page without submitting the form.
+In a test, chain `password_confirmed` onto `acting_as` to visit a protected route without submitting the confirmation form first:
+
+```rust
+app.get("/settings/security")
+    .acting_as(&user)
+    .password_confirmed()
+    .await
+    .assert_ok();
+```
 
 <a name="changing-a-password"></a>
 ## Changing a password
@@ -791,3 +799,22 @@ async fn users_can_log_in(app: Application) -> laravel::Result<()> {
 ```
 
 `assert_authenticated` verifies that a user is signed into the session, `assert_authenticated_as(&user)` verifies which user is signed in, and `assert_guest` confirms that no user is authenticated (for example, after submitting an invalid password). Passing `with_cookies_from(&response)` carries the response's session cookie into the next request.
+
+To test a route protected by [`RequirePassword`](#password-confirmation) without submitting the confirmation form first, chain `password_confirmed` onto `acting_as`:
+
+```rust
+#[laravel::test]
+async fn users_can_view_security_settings(
+    app: Application,
+) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+
+    app.get("/settings/security")
+        .acting_as(&user)
+        .password_confirmed()
+        .await
+        .assert_ok();
+
+    Ok(())
+}
+```
