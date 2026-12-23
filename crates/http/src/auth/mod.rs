@@ -289,6 +289,16 @@ pub trait Authenticatable: Clone + Send + Sync + 'static {
 
     /// The token that the user's remember cookies hold, if the user has one.
     fn remember_token(&self) -> Option<&str>;
+
+    /// Whether the current request's personal access token grants `ability` to this user.
+    ///
+    /// For browser sessions, requests without a token, or calls outside a request, this returns
+    /// `true` so policies can check `user.token_can("orders:update")` for both web and API
+    /// requests.
+    #[must_use]
+    fn token_can(&self, ability: impl AsRef<str>) -> bool {
+        guard::user_token_can(self, ability.as_ref())
+    }
 }
 
 /// Finds and updates an application's users, for a guard.

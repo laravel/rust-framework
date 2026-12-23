@@ -821,3 +821,81 @@ async fn throttles_count_each_tokens_user_separately() -> laravel::Result<()> {
 
     Ok(())
 }
+
+#[tokio::test]
+async fn user_token_can_works_in_policies_for_tokens_sessions_and_tests() -> laravel::Result<()> {
+    struct Order {
+        user_id: i64,
+    }
+
+    struct OrderPolicy;
+
+    #[laravel::auth::policy]
+    impl OrderPolicy {
+        pub fn update(user: &User, order: &Order) -> bool {
+            user.id == order.user_id && user.token_can("orders:update")
+        }
+    }
+
+    async fn update_order(auth: Auth<User>, Params(owner_id): Params<i64>) -> laravel::Result<&'static str> {
+        let order = Order { user_id: owner_id };
+        auth.authorize(OrderPolicy::update, &order).await?;
+
+        Ok("updated")
+    }
+
+    let (app, taylor, abigail) = with_users(
+        configure()
+            .with_middleware(|middleware, _| {
+                middleware.stateful_api();
+            })
+            .with_routing(|routing, _| {
+                routing.api(|route| {
+                    route.post("/orders/{owner_id}", update_order).middleware(Authenticate);
+                });
+            }),
+    )
+    .await?;
+
+    let read_only = token_for(&app, &taylor, &["orders:read"]).await?;
+    let writable = token_for(&app, &taylor, &["orders:update"]).await?;
+
+    // Token with ability and matching owner succeeds; missing ability or wrong owner fails...
+    app.post(format!("/api/orders/{}", taylor.id))
+        .token(&writable)
+        .await
+        .assert_ok();
+    app.post(format!("/api/orders/{}", taylor.id))
+        .token(&read_only)
+        .await
+        .assert_forbidden();
+    app.post(format!("/api/orders/{}", abigail.id))
+        .token(&writable)
+        .await
+        .assert_forbidden();
+
+    // Browser session passes user.token_can(..) while still enforcing ownership...
+    let session = log_in_on_the_web(&app, &taylor).await;
+    app.post(format!("/api/orders/{}", taylor.id))
+        .with_cookies_from(&session)
+        .await
+        .assert_ok();
+    app.post(format!("/api/orders/{}", abigail.id))
+        .with_cookies_from(&session)
+        .await
+        .assert_forbidden();
+
+    // Test acting_as with_abilities respects user.token_can(..)...
+    app.post(format!("/api/orders/{}", taylor.id))
+        .acting_as(&taylor)
+        .with_abilities(["orders:read"])
+        .await
+        .assert_forbidden();
+    app.post(format!("/api/orders/{}", taylor.id))
+        .acting_as(&taylor)
+        .with_abilities(["orders:update"])
+        .await
+        .assert_ok();
+
+    Ok(())
+}

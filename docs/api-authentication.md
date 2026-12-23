@@ -231,17 +231,30 @@ route.middleware(Authenticate).group(|route| {
 });
 ```
 
-If the token lacks a required ability, Laravel returns a `403` response. Within a handler that accepts `auth: Auth<User>`, you may also check an individual ability with `auth.token_can(...)` or inspect the current token with `auth.token()`:
+If the token lacks a required ability, Laravel returns a `403` response. You may also check an individual ability directly on the authenticated user with `user.token_can(...)` (or on `Auth<User>` with `auth.token_can(...)`), and inspect the current token with `auth.token()`:
 
 ```rust
-use laravel::auth::Auth;
-
-if auth.token_can("orders:create").await? {
+if user.token_can("orders:create") {
     // ...
 }
 ```
 
-Abilities limit what a token can do on behalf of its owner. You should still use a [policy](authorization.md) to check the user's permissions. For instance, even a token with `orders:read` shouldn't let a user read another store's orders. Requests authenticated by a browser session pass ability checks, so the same policy protects requests from your own frontend.
+Abilities limit what a token can do on behalf of its owner, so you should still use a [policy](authorization.md) to verify the user's own permissions. For requests authenticated by a browser session, `user.token_can(...)` always returns `true`, allowing the same policy to protect both your web UI and your API routes:
+
+```rust
+use laravel::auth::policy;
+
+use crate::models::{Order, User};
+
+pub struct OrderPolicy;
+
+#[policy]
+impl OrderPolicy {
+    pub fn update(user: &User, order: &Order) -> bool {
+        user.id == order.user_id && user.token_can("orders:update")
+    }
+}
+```
 
 <a name="revoking-tokens"></a>
 ## Revoking tokens

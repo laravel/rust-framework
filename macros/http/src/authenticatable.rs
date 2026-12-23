@@ -206,6 +206,17 @@ pub(crate) fn expand(user: DeriveInput) -> syn::Result<TokenStream> {
         }
 
         #[automatically_derived]
+        impl #impl_generics #name #type_generics #where_clause {
+            /// Whether the current request's personal access token grants `ability` to this user.
+            ///
+            /// Returns `true` for browser sessions and calls outside a token-authenticated request.
+            #[must_use]
+            pub fn token_can(&self, ability: impl ::std::convert::AsRef<str>) -> bool {
+                ::laravel::auth::Authenticatable::token_can(self, ability)
+            }
+        }
+
+        #[automatically_derived]
         impl #impl_generics ::laravel::auth::__private::DerivedAuthenticatable for #name #type_generics #where_clause {
             const USERNAME: ::std::option::Option<&'static str> = #username;
             const EMAIL: ::std::option::Option<&'static str> = #email;

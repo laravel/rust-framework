@@ -228,6 +228,45 @@ impl AuthCache {
     }
 }
 
+/// Whether the current request's token allows `ability` for `user`.
+///
+/// Checks the loaded `Auth<U>` in the active request's [`AuthCache`]. When `user` is authenticated
+/// by a personal access token (or `acting_as(..).with_abilities(..)` in a test), returns whether
+/// that token allows `ability`. For browser sessions, other users, or calls outside a request,
+/// returns `true`.
+#[must_use]
+pub(crate) fn user_token_can<U: Authenticatable>(user: &U, ability: &str) -> bool {
+    #[cfg(not(feature = "database"))]
+    {
+        let _ = (user, ability);
+        true
+    }
+    #[cfg(feature = "database")]
+    {
+        let Some(context) = crate::context::Context::current() else {
+            return true;
+        };
+        let auth = {
+            let cache = context.local::<AuthCache>();
+            let guard = cache.lock();
+            guard.get::<Auth<U>>().cloned()
+        };
+        let Some(auth) = auth else {
+            return true;
+        };
+        let loaded = auth.current().user.clone();
+        match loaded {
+            Loaded::Token(loaded_user, token) if loaded_user.auth_id() == user.auth_id() => {
+                token.abilities.allows(ability)
+            }
+            Loaded::Limited(loaded_user, abilities) if loaded_user.auth_id() == user.auth_id() => {
+                abilities.allows(ability)
+            }
+            _ => true,
+        }
+    }
+}
+
 /// The current request's authentication for users of type `U`. Clones share the same state.
 ///
 /// Take `Auth` as a handler or middleware argument on routes in the `web` group:
