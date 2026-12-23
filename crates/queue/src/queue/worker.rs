@@ -14,6 +14,7 @@ use super::job::__Registration;
 use super::payload::{Outcome, Payload, Place, Ran, unix_now};
 use super::{ErasedDriver, ErasedJob, Failed, HEARTBEAT, JobId, JobOptions, JobTimedOut, QueueManager, Reservation};
 use crate::context::{Context, Internals, Values};
+use crate::errors::cloud::{self, Execution};
 use crate::event::emit;
 use crate::foundation::telemetry::untraced;
 use crate::rate_limit::TooManyAttempts;
@@ -69,11 +70,18 @@ impl Worker {
     }
 
     pub(crate) async fn process(&self, job: Reserved) -> Result<Processed> {
+        let context = Context::expect("a queue worker").fresh();
+
+        context.run_work(self.process_in_own_context(job)).await
+    }
+
+    async fn process_in_own_context(&self, job: Reserved) -> Result<Processed> {
         let started = Instant::now();
         let payload = match Payload::decode(job.payload()) {
             Ok(payload) => payload,
             Err(error) => return self.unreadable(&job, error, started).await,
         };
+        self.record_execution(&job, payload.id, payload.name(), payload.cloud_trace_id.clone());
         let options = __Registration::find(&payload.job)
             .map(|registered| registered.options())
             .unwrap_or_default();
@@ -138,6 +146,10 @@ impl Worker {
         let name = field("display_name")
             .or_else(|| field("job"))
             .unwrap_or_else(|| "an unreadable job".to_owned());
+        let id = field("id")
+            .and_then(|id| id.parse().ok())
+            .unwrap_or_else(JobId::generate);
+        self.record_execution(job, id, &name, field("cloud_trace_id"));
 
         let message = error.to_string();
         match job.fail(&error).await? {
@@ -146,9 +158,6 @@ impl Worker {
             }
             failed => {
                 if failed == Failed::Removed {
-                    let id = field("id")
-                        .and_then(|id| id.parse().ok())
-                        .unwrap_or_else(JobId::generate);
                     self.record(job, id, &error).await;
                 }
                 Context::expect("a queue worker").report_rendered(&error);
@@ -161,6 +170,25 @@ impl Worker {
             duration: started.elapsed(),
             error: Some(message),
         })
+    }
+
+    /// Records the job in the current context, for the errors that Laravel Cloud receives.
+    fn record_execution(&self, job: &Reserved, id: JobId, name: &str, trace_id: Option<String>) {
+        let context = Context::expect("a queue worker");
+        if context.config().cloud.error_monitoring.is_none() {
+            return;
+        }
+
+        let _ = context.local::<cloud::Running>().0.set(Arc::new(Execution::Job {
+            trace_id: trace_id.unwrap_or_else(|| crate::str::uuid7().to_string()),
+            started_at: crate::clock::system_timestamp(),
+            name: name.to_owned(),
+            id: id.to_string(),
+            connection: self.connection.clone(),
+            queue: job.queue().to_owned(),
+            attempt: job.attempts(),
+            attempt_id: crate::str::uuid7().to_string(),
+        }));
     }
 
     #[cfg(feature = "database")]

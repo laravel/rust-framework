@@ -22,8 +22,8 @@ const QUEUE: usize = 1024;
 /// How long a dropped reporter waits for its queued events to reach the socket.
 const FLUSH: Duration = Duration::from_secs(2);
 
-/// What a context runs. Empty for a request, and for work that a command runs in a context of its own,
-/// such as a job.
+/// What a context runs. Empty for a request, and for a job that runs inside the work that dispatched
+/// it, whose errors report as that work.
 #[derive(Debug, Default)]
 pub struct Running(pub OnceLock<Arc<Execution>>);
 
@@ -35,6 +35,16 @@ pub enum Execution {
         name: String,
         /// The command line, already redacted.
         line: String,
+    },
+    Job {
+        trace_id: String,
+        started_at: Timestamp,
+        name: String,
+        id: String,
+        connection: String,
+        queue: String,
+        attempt: u32,
+        attempt_id: String,
     },
 }
 
@@ -52,7 +62,36 @@ impl Execution {
     }
 
     pub fn current() -> Option<Arc<Self>> {
-        Context::current()?.local::<Running>().0.get().cloned()
+        Self::of(&Context::current()?)
+    }
+
+    fn of(context: &Context) -> Option<Arc<Self>> {
+        context.local::<Running>().0.get().cloned()
+    }
+
+    fn trace_id(&self) -> &str {
+        match self {
+            Self::Command { trace_id, .. } | Self::Job { trace_id, .. } => trace_id,
+        }
+    }
+}
+
+/// The context that the current one's errors report as: the nearest that is a request or has an
+/// [`Execution`], from the current one through its parents.
+fn reporting() -> Option<Context> {
+    std::iter::successors(Context::current(), Context::parent)
+        .find(|context| context.request().is_some() || Execution::of(context).is_some())
+}
+
+/// The trace ID of what is running, which the jobs it dispatches carry. `None` while Laravel Cloud's
+/// error monitoring is off.
+pub fn trace_id() -> Option<String> {
+    let context = reporting()?;
+    context.config().cloud.error_monitoring.as_ref()?;
+
+    match context.request() {
+        Some(request) => request.cloud_request_id().map(str::to_owned),
+        None => Execution::of(&context).map(|execution| execution.trace_id().to_owned()),
     }
 }
 
@@ -126,7 +165,7 @@ impl CloudReporter {
 
     fn event(&self, error: &Error) -> Value {
         let context = Context::current();
-        let request = context.as_ref().and_then(|context| context.request());
+        let reporting = reporting();
 
         // `_cloud_event` comes first: Laravel Cloud picks events out of the socket by that prefix...
         let mut event = json!({
@@ -135,24 +174,42 @@ impl CloudReporter {
             "timestamp": timestamp(crate::clock::system_timestamp()),
             "laravel_context": context.as_ref().map(|context| context.values().logged.clone()).unwrap_or_default(),
         });
-        if let Some(request) = request {
+        if let Some(request) = reporting.as_ref().and_then(|context| context.request()) {
             event["trace_id"] = request.cloud_request_id().into();
             event["execution_type"] = "request".into();
             event["execution_context"] = self.request_context(request);
-        } else if let Some(execution) = Execution::current() {
+        } else if let Some(execution) = reporting.as_ref().and_then(Execution::of) {
+            event["trace_id"] = execution.trace_id().into();
             match &*execution {
                 Execution::Command {
-                    trace_id,
-                    started_at,
-                    name,
-                    line,
+                    started_at, name, line, ..
                 } => {
-                    event["trace_id"] = trace_id.as_str().into();
                     event["execution_type"] = "command".into();
                     event["execution_context"] = json!({
                         "timestamp": timestamp(*started_at),
                         "name": name,
                         "command": line,
+                    });
+                }
+                Execution::Job {
+                    started_at,
+                    name,
+                    id,
+                    connection,
+                    queue,
+                    attempt,
+                    attempt_id,
+                    ..
+                } => {
+                    event["execution_type"] = "job".into();
+                    event["execution_context"] = json!({
+                        "timestamp": timestamp(*started_at),
+                        "name": name,
+                        "uuid": id,
+                        "connection": connection,
+                        "queue": queue,
+                        "attempt": attempt,
+                        "attempt_id": attempt_id,
                     });
                 }
             }

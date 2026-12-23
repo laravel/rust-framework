@@ -65,6 +65,8 @@ struct State {
     app: Arc<App>,
     cold: OnceLock<Box<ColdState>>,
     request: Option<RequestState>,
+    /// The state of the context that this one was made from with [`Internals::fresh`].
+    parent: Option<Arc<Self>>,
     finish: Finish,
 }
 
@@ -489,6 +491,19 @@ impl RequestState {
 }
 
 impl Context {
+    fn from_state(state: Arc<State>) -> Self {
+        Self {
+            state,
+            finish: None,
+            building: None,
+            locale: None,
+            #[cfg(feature = "database")]
+            transaction: None,
+            #[cfg(feature = "database")]
+            database_defaults: crate::db::defaults::Defaults::default(),
+        }
+    }
+
     /// The context a factory runs in. A transient belongs to the one resolution that builds it, so
     /// it runs in the resolving context, such as a request. A singleton outlives that context, so
     /// it runs in one of its own.
@@ -656,9 +671,13 @@ pub trait Internals: Sized {
     fn set_locale(&self, locale: String);
 
     /// A new context for the same application, in this context's database transaction, so a job
-    /// run now with `dispatch_sync` sees its caller's rows.
+    /// run now with `dispatch_sync` sees its caller's rows. This context is its [`parent`](Self::parent).
     #[must_use]
     fn fresh(&self) -> Self;
+
+    /// The context that this one was made from with [`fresh`](Self::fresh), such as the request
+    /// that ran a job with `dispatch_sync`.
+    fn parent(&self) -> Option<Self>;
 
     /// A new context of the same application, outside any request, as `Application::scope` makes.
     /// The scheduler runs each task in one.
@@ -773,39 +792,23 @@ pub trait Internals: Sized {
 
 impl Internals for Context {
     fn new(app: Arc<App>, request: Option<RequestState>) -> Self {
-        Self {
-            state: Arc::new(State {
-                app,
-                cold: OnceLock::new(),
-                request,
-                finish: Finish::open(),
-            }),
-            finish: None,
-            building: None,
-            locale: None,
-            #[cfg(feature = "database")]
-            transaction: None,
-            #[cfg(feature = "database")]
-            database_defaults: crate::db::defaults::Defaults::default(),
-        }
+        Self::from_state(Arc::new(State {
+            app,
+            cold: OnceLock::new(),
+            request,
+            parent: None,
+            finish: Finish::open(),
+        }))
     }
 
     fn unowned(app: Arc<App>) -> Self {
-        Self {
-            state: Arc::new(State {
-                app,
-                cold: OnceLock::new(),
-                request: None,
-                finish: Finish::unowned(),
-            }),
-            finish: None,
-            building: None,
-            locale: None,
-            #[cfg(feature = "database")]
-            transaction: None,
-            #[cfg(feature = "database")]
-            database_defaults: crate::db::defaults::Defaults::default(),
-        }
+        Self::from_state(Arc::new(State {
+            app,
+            cold: OnceLock::new(),
+            request: None,
+            parent: None,
+            finish: Finish::unowned(),
+        }))
     }
 
     fn with_own_finish(mut self) -> Self {
@@ -857,8 +860,18 @@ impl Internals for Context {
         Self {
             #[cfg(feature = "database")]
             transaction: self.transaction.clone(),
-            ..Self::new(Arc::clone(&self.state.app), None)
+            ..Self::from_state(Arc::new(State {
+                app: Arc::clone(&self.state.app),
+                cold: OnceLock::new(),
+                request: None,
+                parent: Some(Arc::clone(&self.state)),
+                finish: Finish::open(),
+            }))
         }
+    }
+
+    fn parent(&self) -> Option<Self> {
+        self.state.parent.clone().map(Self::from_state)
     }
 
     fn of_application(&self) -> Self {

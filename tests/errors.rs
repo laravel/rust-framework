@@ -1833,6 +1833,244 @@ async fn work_that_a_command_runs_in_a_context_of_its_own_doesnt_report_as_the_c
     assert_eq!(event["execution_type"], json!(null), "{event:#}");
 }
 
+#[cfg(feature = "database-sqlite")]
+mod jobs {
+    use laravel::config::database::ConnectionConfig;
+    use laravel::config::queue::DatabaseQueue;
+    use laravel::db;
+    use laravel::queue::{Queueable, job};
+    use laravel::workflow::workflow;
+
+    use super::*;
+    use crate::support::queue::{create_failed_table, create_table};
+
+    const REQUEST_ID: &str = "0197d1b0-0000-7a1f-9c43-2b6f0e8d4a22";
+    const COMMAND_ID: &str = "0197d1b0-7e5c-7a1f-9c43-2b6f0e8d4a11";
+
+    #[derive(Queueable)]
+    struct ShipOrder;
+
+    #[job(name = "orders.ship", tries = 2, queue = "orders")]
+    impl ShipOrder {
+        async fn handle(self) -> laravel::Result<()> {
+            laravel::report(std::io::Error::other("the courier is slow"));
+            Err(std::io::Error::other("no courier").into())
+        }
+
+        async fn failed(self) -> laravel::Result<()> {
+            PrintLabel.dispatch().on_queue("orders").await?;
+            Err(std::io::Error::other("no refund").into())
+        }
+    }
+
+    #[derive(Queueable)]
+    struct PrintLabel;
+
+    #[job(name = "orders.label")]
+    impl PrintLabel {
+        async fn handle(self) {
+            panic!("the printer jammed");
+        }
+    }
+
+    #[derive(Queueable)]
+    struct Restock;
+
+    #[workflow(name = "orders.restock")]
+    impl Restock {
+        async fn handle(self) -> laravel::Result<()> {
+            Err(std::io::Error::other("no supplier").into())
+        }
+    }
+
+    #[derive(clap::Parser)]
+    #[command(name = "orders:ship")]
+    struct ShipOrders;
+
+    #[laravel::console::command]
+    impl ShipOrders {
+        async fn handle(self) -> laravel::Result<()> {
+            ShipOrder.dispatch_sync().await
+        }
+    }
+
+    async fn shop(directory: &TempDir) -> (Application, Arc<Mutex<Vec<String>>>) {
+        let url = format!("sqlite://{}?mode=rwc", directory.join("shop.sqlite").display());
+        let (app, lines) = monitored("{}");
+        let app = app
+            .with_env("WORKFLOW_STORE", "memory")
+            .with_config(move |config, _| {
+                config.database.default = "primary".into();
+                config
+                    .database
+                    .connections
+                    .insert("primary".into(), ConnectionConfig::new(url));
+                config.queue.add_connection("database", DatabaseQueue::new());
+                config.queue.default = "database".into();
+            })
+            .with_commands(|commands, _| {
+                commands.add::<ShipOrders>();
+            })
+            .with_routing(|routing, _| {
+                routing.routes(|route: &mut Router| {
+                    route.post("/ship", || async { ShipOrder.dispatch().await.map(|_| "queued") });
+                    route.post("/ship-now", || async {
+                        ShipOrder.dispatch_sync().await.map(|()| "shipped")
+                    });
+                });
+            })
+            .create();
+        app.scope(async || {
+            let connection = db::default_connection()?;
+            for table in [
+                create_table(connection.driver()),
+                create_failed_table(connection.driver()),
+            ] {
+                connection.query(table).statement().await?;
+            }
+            Ok::<_, laravel::Error>(())
+        })
+        .await
+        .unwrap();
+
+        (app, lines)
+    }
+
+    /// Each event's message, without where a panic happened, beside `field` of its execution context.
+    fn summary<'a>(events: &'a [serde_json::Value], field: &str) -> Vec<(&'a str, &'a serde_json::Value)> {
+        events
+            .iter()
+            .map(|event| {
+                let message = event["message"].as_str().unwrap().rsplit(": ").next().unwrap();
+                (message, &event["execution_context"][field])
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn laravel_cloud_receives_job_errors_and_panics_with_the_attempt_that_failed() {
+        let directory = TempDir::new("cloud-job-errors");
+        let (app, lines) = shop(&directory).await;
+
+        app.post("/ship")
+            .header("cloud-request-id", REQUEST_ID)
+            .await
+            .assert_ok();
+        app.command("queue:work --queue=orders --stop-when-empty")
+            .await
+            .assert_successful();
+
+        let events = received(&lines, 5);
+        assert_eq!(
+            summary(&events, "attempt"),
+            [
+                ("the courier is slow", &json!(1)),
+                ("the courier is slow", &json!(2)),
+                ("no refund", &json!(2)),
+                ("no courier", &json!(2)),
+                ("the printer jammed", &json!(1)),
+            ]
+        );
+        for event in &events {
+            assert_eq!(event["execution_type"], "job", "{event:#}");
+            // The label's job, which the other job dispatched, belongs to the request too...
+            assert_eq!(event["trace_id"], REQUEST_ID, "{event:#}");
+        }
+
+        let failed = &events[3]["execution_context"];
+        let id = failed["uuid"].as_str().unwrap();
+        let started = failed["timestamp"].as_str().unwrap();
+        let attempt_id = failed["attempt_id"].as_str().unwrap();
+        assert_eq!(
+            *failed,
+            json!({
+                "timestamp": started,
+                "name": "orders.ship",
+                "uuid": id,
+                "connection": "database",
+                "queue": "orders",
+                "attempt": 2,
+                "attempt_id": attempt_id,
+            })
+        );
+        assert_eq!(attempt_id.len(), 36, "{failed:#}");
+        assert_eq!(events[1]["execution_context"]["attempt_id"], attempt_id);
+        assert_eq!(events[2]["execution_context"]["attempt_id"], attempt_id);
+        assert_ne!(events[0]["execution_context"]["attempt_id"], attempt_id);
+        assert!(started <= events[3]["timestamp"].as_str().unwrap(), "{failed:#}");
+        app.command("queue:failed").await.assert_output_contains(id);
+        assert_eq!(events[4]["execution_context"]["name"], "orders.label");
+    }
+
+    #[tokio::test]
+    async fn a_job_that_runs_inside_a_request_or_command_reports_to_laravel_cloud_as_it() {
+        let directory = TempDir::new("cloud-sync-job-errors");
+        let (app, lines) = shop(&directory).await;
+
+        app.post("/ship-now")
+            .header("cloud-request-id", REQUEST_ID)
+            .await
+            .assert_internal_server_error();
+        app.command("orders:ship").await.assert_failed();
+
+        let events = received(&lines, 6);
+        for (events, execution_type, trace_id) in [
+            (&events[..3], "request", REQUEST_ID),
+            (&events[3..], "command", COMMAND_ID),
+        ] {
+            assert_eq!(
+                events.iter().map(|event| &event["message"]).collect::<Vec<_>>(),
+                ["the courier is slow", "no refund", "no courier"]
+            );
+            for event in events {
+                assert_eq!(event["execution_type"], execution_type, "{event:#}");
+                assert_eq!(event["trace_id"], trace_id, "{event:#}");
+            }
+        }
+        assert_eq!(events[0]["execution_context"]["url"], "http://localhost/ship-now");
+        assert_eq!(events[3]["execution_context"]["name"], "orders:ship");
+    }
+
+    #[tokio::test]
+    async fn a_failed_workflow_and_an_unreadable_job_report_to_laravel_cloud_as_jobs() {
+        let directory = TempDir::new("cloud-framework-job-errors");
+        let (app, lines) = shop(&directory).await;
+        app.scope(async || {
+            Restock.start().await?;
+            db::default_connection()?
+                .query("UPDATE jobs SET queue = 'default'")
+                .statement()
+                .await?;
+            Ok::<_, laravel::Error>(())
+        })
+        .await
+        .unwrap();
+        app.command("queue:work --stop-when-empty").await.assert_successful();
+
+        app.scope(async || {
+            PrintLabel.dispatch().await?;
+            db::default_connection()?
+                .query("UPDATE jobs SET payload = json_remove(payload, '$.version')")
+                .statement()
+                .await
+        })
+        .await
+        .unwrap();
+        app.command("queue:work --stop-when-empty").await.assert_successful();
+
+        let events = received(&lines, 2);
+        assert_eq!(events[0]["message"], "no supplier");
+        assert_eq!(events[0]["execution_context"]["name"], "workflow orders.restock");
+        assert_eq!(events[1]["execution_context"]["name"], "orders.label");
+        for event in &events {
+            assert_eq!(event["execution_type"], "job", "{event:#}");
+            // Nothing that Laravel Cloud traces dispatched the job, so it starts a trace of its own...
+            let trace_id = event["trace_id"].as_str().unwrap();
+            assert!(trace_id.len() == 36 && trace_id != COMMAND_ID, "{event:#}");
+        }
+    }
+}
+
 #[tokio::test]
 async fn laravel_cloud_stops_errors_it_receives_from_being_logged() {
     let (app, lines) = monitored_app("{}");
