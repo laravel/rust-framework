@@ -675,8 +675,8 @@ pub trait Internals: Sized {
     #[must_use]
     fn fresh(&self) -> Self;
 
-    /// The context that this one was made from with [`fresh`](Self::fresh), such as the request
-    /// that ran a job with `dispatch_sync`.
+    /// The context that this one was made from with [`fresh`](Self::fresh), such as the worker's for
+    /// a queued job, or the caller's for a job run with `dispatch_sync`.
     fn parent(&self) -> Option<Self>;
 
     /// A new context of the same application, outside any request, as `Application::scope` makes.
