@@ -1,6 +1,8 @@
 //! `laravel::context`, which the `laravel-rust` package documents.
 
 mod body;
+#[doc(hidden)]
+pub mod execution;
 mod finish;
 mod locals;
 mod once;

@@ -9,8 +9,8 @@ use tracing::Instrument;
 
 use crate::Result;
 use crate::container::{self, BoxedCall, Callback, CallbackResult, Requirement};
+use crate::context::execution::{self, Execution};
 use crate::context::{App, Context, Internals};
-use crate::errors::cloud::{self, Execution};
 use crate::errors::panic;
 use crate::foundation::Host;
 use crate::time::ExactDuration;
@@ -221,7 +221,7 @@ impl Tick {
         let context = Context::new(Arc::clone(app), None);
         // The tick's own context doesn't know the command that hosts it...
         if let Some(execution) = execution {
-            let _ = context.local::<cloud::Running>().0.set(Arc::clone(execution));
+            let _ = context.local::<execution::Running>().0.set(Arc::clone(execution));
         }
         let span = self.span();
 

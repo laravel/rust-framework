@@ -128,7 +128,7 @@ impl Payload {
             batch: None,
             #[cfg(feature = "opentelemetry")]
             trace: crate::foundation::telemetry::job_trace(&tracing::Span::current()),
-            cloud_trace_id: crate::errors::cloud::trace_id(),
+            cloud_trace_id: crate::context::execution::trace_id(),
             dispatched: job.dispatched,
         }
     }

@@ -13,8 +13,8 @@ use super::events::{JobFailed, JobInfo, JobOutcome, JobProcessed};
 use super::job::__Registration;
 use super::payload::{Outcome, Payload, Place, Ran, unix_now};
 use super::{ErasedDriver, ErasedJob, Failed, HEARTBEAT, JobId, JobOptions, JobTimedOut, QueueManager, Reservation};
+use crate::context::execution::{self, Execution};
 use crate::context::{Context, Internals, Values};
-use crate::errors::cloud::{self, Execution};
 use crate::event::emit;
 use crate::foundation::telemetry::untraced;
 use crate::rate_limit::TooManyAttempts;
@@ -179,7 +179,7 @@ impl Worker {
             return;
         }
 
-        let _ = context.local::<cloud::Running>().0.set(Arc::new(Execution::Job {
+        let _ = context.local::<execution::Running>().0.set(Arc::new(Execution::Job {
             trace_id: trace_id.unwrap_or_else(|| crate::str::uuid7().to_string()),
             started_at: crate::clock::system_timestamp(),
             name: name.to_owned(),

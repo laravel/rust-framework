@@ -9,9 +9,9 @@ use futures_util::future::BoxFuture;
 use indexmap::IndexMap;
 use tracing::Instrument;
 
+use crate::context::execution::{self, Execution};
 use crate::context::{Context, Internals};
 use crate::error::Result;
-use crate::errors::cloud::{self, Execution};
 use crate::errors::panic::catch_quietly;
 use crate::time::{Span, ToSpan};
 
@@ -275,7 +275,7 @@ fn record(context: &Context, root: &clap::Command, matches: &clap::ArgMatches) {
     {
         let line = arguments::command_line(root, matches, &monitoring.redact_command_input_fields);
         let execution = Execution::command(config, name.to_owned(), line);
-        let _ = context.local::<cloud::Running>().0.set(Arc::new(execution));
+        let _ = context.local::<execution::Running>().0.set(Arc::new(execution));
     }
 }
 
