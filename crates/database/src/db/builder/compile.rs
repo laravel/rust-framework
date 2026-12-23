@@ -66,6 +66,8 @@ pub(crate) enum Statement<'a> {
     },
     Update {
         query: &'a Select,
+        /// The rows that `update_from` pairs with the table's rows, and the condition that pairs them.
+        from: Option<(&'a Source, &'a Condition)>,
         values: &'a Values,
         returning: bool,
     },
@@ -121,9 +123,10 @@ pub(crate) fn compile(driver: Driver, statement: Statement<'_>) -> Result<Sql> {
         Statement::InsertSelect { table, columns, source } => compiler.insert_select(table, columns, source)?,
         Statement::Update {
             query,
+            from,
             values,
             returning,
-        } => compiler.update(query, values, returning)?,
+        } => compiler.update(query, from, values, returning)?,
         Statement::Delete(query) => compiler.delete(query)?,
         Statement::Truncate(table) => compiler.truncate(table)?,
     }
@@ -228,7 +231,7 @@ impl Compiler<'_> {
         }
         self.order_by(&query.order_by, union.is_some())?;
         self.limit_offset(query.limit, query.offset);
-        if let Some(lock) = query.lock {
+        if let Some(lock) = &query.lock {
             self.lock(lock);
         }
 
@@ -344,18 +347,31 @@ impl Compiler<'_> {
         }
     }
 
-    /// MySQL takes `skip locked` and `nowait` only after `for share`, which MySQL 5.7 lacks, so a
-    /// plain shared lock keeps `lock in share mode`.
-    fn lock(&mut self, lock: Lock) {
+    /// MySQL takes `of`, `skip locked`, and `nowait` only after `for share`, which MySQL 5.7 lacks,
+    /// so a plain shared lock keeps `lock in share mode`.
+    ///
+    /// A driver that lacks the lock a query asks for takes the next stronger one: `for update` in
+    /// place of `for no key update`, and every table's rows in place of some tables' on MariaDB.
+    fn lock(&mut self, lock: &Lock) {
         if self.driver == Driver::Sqlite {
             return;
         }
-        self.sql.push_str(match (self.driver, lock.strength, lock.wait) {
-            (_, Strength::Update, _) => " for update",
-            (Driver::Postgres, Strength::Share, _)
-            | (Driver::MySql, Strength::Share, Wait::Fail | Wait::SkipLocked) => " for share",
-            (_, Strength::Share, _) => " lock in share mode",
+        let tables: &[String] = match self.driver {
+            Driver::MariaDb => &[],
+            _ => &lock.tables,
+        };
+        let plain = lock.wait == Wait::Block && tables.is_empty();
+        self.sql.push_str(match (self.driver, lock.strength) {
+            (Driver::Postgres, Strength::NoKeyUpdate) => " for no key update",
+            (_, Strength::Update | Strength::NoKeyUpdate) => " for update",
+            (Driver::Postgres, Strength::Share) => " for share",
+            (Driver::MySql, Strength::Share) if !plain => " for share",
+            (_, Strength::Share) => " lock in share mode",
         });
+        for (index, table) in tables.iter().enumerate() {
+            self.sql.push_str(if index == 0 { " of " } else { ", " });
+            self.identifier(table);
+        }
         self.sql.push_str(match lock.wait {
             Wait::Block => "",
             Wait::Fail => " nowait",
@@ -1264,7 +1280,10 @@ impl Compiler<'_> {
 
     /// `column = value`. Writes to keys of one JSON column combine into one assignment, because a
     /// column can only be assigned once.
-    fn assignments(&mut self, values: &Values) -> Result<()> {
+    ///
+    /// `table` qualifies the columns of an update that reads other rows too, whose columns may have
+    /// the same names. Only MySQL and MariaDB accept it on the column an assignment sets.
+    fn assignments(&mut self, values: &Values, table: &[String]) -> Result<()> {
         let mut json_columns: Vec<&str> = Vec::new();
         let mut assigned = 0;
         for (target, value) in &values.0 {
@@ -1280,7 +1299,14 @@ impl Compiler<'_> {
             };
             self.separator(assigned, ", ");
             assigned += 1;
-            self.identifier(name);
+            let column = ColumnRef {
+                qualifiers: table.to_vec(),
+                name: ColumnName::Named(name.to_owned()),
+            };
+            match self.driver {
+                Driver::MySql | Driver::MariaDb => self.column_name(&column),
+                Driver::Postgres | Driver::Sqlite => self.identifier(name),
+            }
             self.sql.push_str(" = ");
             if let Target::Column(_) = target {
                 self.expr(value)?;
@@ -1295,16 +1321,16 @@ impl Compiler<'_> {
                     _ => None,
                 })
                 .collect();
-            self.json_write(name, 0, &writes)?;
+            self.json_write(&column, 0, &writes)?;
         }
 
         Ok(())
     }
 
-    /// The document that the first `depth` keys of every write lead to in the JSON column `name`,
+    /// The document that the first `depth` keys of every write lead to in the JSON column `column`,
     /// with the writes in it. Each nested document is set whole, because the databases' JSON
     /// functions don't create a missing parent.
-    fn json_write(&mut self, name: &str, depth: usize, writes: &[(&[JsonKey], &Expr)]) -> Result<()> {
+    fn json_write(&mut self, column: &ColumnRef, depth: usize, writes: &[(&[JsonKey], &Expr)]) -> Result<()> {
         // A write to the whole document replaces the writes before it...
         let whole = writes.iter().rposition(|(json, _)| json.len() == depth);
         let nested = &writes[whole.map_or(0, |index| index + 1)..];
@@ -1321,7 +1347,7 @@ impl Compiler<'_> {
         self.sql.push_str(&set.repeat(children.len()));
         match whole {
             Some(index) => self.json_value(writes[index].1)?,
-            None => self.json_container(name, &nested[0].0[..depth], &nested[0].0[depth])?,
+            None => self.json_container(column, &nested[0].0[..depth], &nested[0].0[depth])?,
         }
         for child in &children {
             let key = &child[0].0[depth..=depth];
@@ -1332,7 +1358,7 @@ impl Compiler<'_> {
                 self.json_path(key)?;
             }
             self.sql.push_str(", ");
-            self.json_write(name, depth + 1, child)?;
+            self.json_write(column, depth + 1, child)?;
             self.sql.push(')');
         }
 
@@ -1341,7 +1367,7 @@ impl Compiler<'_> {
 
     /// The object or array at `json` that holds `next`, or an empty one when the path is missing
     /// or holds a JSON null.
-    fn json_container(&mut self, name: &str, json: &[JsonKey], next: &JsonKey) -> Result<()> {
+    fn json_container(&mut self, column: &ColumnRef, json: &[JsonKey], next: &JsonKey) -> Result<()> {
         let empty = match next {
             JsonKey::Key(_) => "{}",
             JsonKey::Index(_) => "[]",
@@ -1349,25 +1375,25 @@ impl Compiler<'_> {
         match self.driver {
             Driver::Postgres => {
                 self.sql.push_str("coalesce(nullif(");
-                self.identifier(name);
+                self.column_name(column);
                 self.sql.push_str("::jsonb #> ");
                 self.postgres_json_path(json)?;
                 let _ = write!(self.sql, ", 'null'::jsonb), '{empty}'::jsonb)");
             }
             Driver::Sqlite => {
                 self.sql.push_str("coalesce(nullif(");
-                self.identifier(name);
+                self.column_name(column);
                 self.sql.push_str(" -> ");
                 self.json_path(json)?;
                 let _ = write!(self.sql, ", 'null'), '{empty}')");
             }
             Driver::MySql | Driver::MariaDb => {
                 self.sql.push_str("case when json_type(json_extract(");
-                self.identifier(name);
+                self.column_name(column);
                 self.sql.push_str(", ");
                 self.json_path(json)?;
                 self.sql.push_str(")) <> json_type('null') then json_extract(");
-                self.identifier(name);
+                self.column_name(column);
                 self.sql.push_str(", ");
                 self.json_path(json)?;
                 let _ = write!(self.sql, ") else json_extract('{empty}', '$') end");
@@ -1541,7 +1567,7 @@ impl Compiler<'_> {
                 }
                 let prev = self.embed_as_query;
                 self.embed_as_query = false;
-                let outcome = self.assignments(updates);
+                let outcome = self.assignments(updates, &[]);
                 self.embed_as_query = prev;
                 outcome?;
             }
@@ -1646,20 +1672,49 @@ impl Compiler<'_> {
         self.select(source)
     }
 
-    fn update(&mut self, query: &Select, values: &Values, returning: bool) -> Result<()> {
+    /// An update that reads `from` too joins it to the table on MySQL and MariaDB, and lists it after
+    /// the assignments on PostgreSQL and SQLite.
+    fn update(
+        &mut self,
+        query: &Select,
+        from: Option<(&Source, &Condition)>,
+        values: &Values,
+        returning: bool,
+    ) -> Result<()> {
         single_table("update", query)?;
         if values.0.is_empty() {
             return Err(crate::error::fail("`update` needs at least one column"));
         }
         self.sql.push_str("update ");
         self.table("update", &query.from, true)?;
+        let joins = matches!(self.driver, Driver::MySql | Driver::MariaDb);
+        if let Some((source, on)) = from
+            && joins
+        {
+            self.sql.push_str(" inner join ");
+            self.source(source)?;
+            self.sql.push_str(" on ");
+            self.condition(on, Group::Top)?;
+        }
         self.sql.push_str(" set ");
+        let table: Vec<String> = from
+            .and_then(|_| query.from.qualifier())
+            .map(|name| name.split('.').map(str::to_owned).collect())
+            .unwrap_or_default();
         let prev = self.embed_as_query;
         self.embed_as_query = false;
-        let outcome = self.assignments(values);
+        let outcome = self.assignments(values, &table);
         self.embed_as_query = prev;
         outcome?;
-        self.filter(" where ", &query.filter)?;
+        match from {
+            Some((source, on)) if !joins => {
+                self.sql.push_str(" from ");
+                self.source(source)?;
+                let conditions: Vec<Condition> = std::iter::once(on).chain(&query.filter).cloned().collect();
+                self.filter(" where ", &conditions)?;
+            }
+            _ => self.filter(" where ", &query.filter)?,
+        }
         if returning {
             if !matches!(self.driver, Driver::Postgres | Driver::Sqlite) {
                 return Err(crate::error::fail(format!(

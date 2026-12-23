@@ -586,6 +586,29 @@ fn locks_follow_each_dialect_and_sqlite_omits_them() {
         "select * from `accounts` where `id` = ? lock in share mode skip locked",
         &[value(1_i64)],
     );
+    assert_sql(
+        &accounts(postgres())
+            .lock_for_no_key_update()
+            .lock_only(["accounts"])
+            .no_wait(),
+        r#"select * from "accounts" where "id" = $1 for no key update of "accounts" nowait"#,
+        &[value(1_i64)],
+    );
+    assert_sql(
+        &accounts(mysql()).lock_for_no_key_update(),
+        "select * from `accounts` where `id` = ? for update",
+        &[value(1_i64)],
+    );
+    assert_sql(
+        &accounts(mysql()).shared_lock().lock_only(["accounts", "users"]),
+        "select * from `accounts` where `id` = ? for share of `accounts`, `users`",
+        &[value(1_i64)],
+    );
+    assert_sql(
+        &accounts(mariadb()).shared_lock().lock_only(["accounts"]),
+        "select * from `accounts` where `id` = ? lock in share mode",
+        &[value(1_i64)],
+    );
     assert_error(
         &db::union([accounts(postgres()), db::table("accounts")]).lock_for_update(),
         "a query with a `union` can't lock rows",
