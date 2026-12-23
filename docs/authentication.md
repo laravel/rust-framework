@@ -672,25 +672,26 @@ You may want to record when a user logs in or notify them when they reset their 
 
 | Event | Dispatched when |
 | --- | --- |
-| `Registered<U>` | Your registration handler dispatches this event after creating an account. |
-| `LoginThrottled` | A password check exceeds the login limit. |
 | `AttemptingLogin` | `attempt` is about to check the credentials. |
 | `CredentialsValidated<U>` | `attempt` or `validate` finds the credentials valid, before the user is logged in. |
-| `LoginFailed<U>` | `attempt` fails because the credentials are wrong. |
-| `LoggedIn<U>` | `login` or `attempt` logs a user in, or a "remember me" cookie logs them back in. |
-| `UserAuthenticated<U>` | A request loads its user from a session or personal access token, or `login` or `attempt` logs a user in. |
-| `LoggedOut<U>` | `logout` logs a user out. |
 | `CurrentDeviceLoggedOut<U>` | `logout_current_device` logs a user out, or a session stops logging its user in because they changed their password elsewhere. |
+| `EmailVerified<U>` | `EmailVerification::verify` verifies a previously unverified address. |
+| `LoggedIn<U>` | `login` or `attempt` logs a user in, or a "remember me" cookie logs them back in. |
+| `LoggedOut<U>` | `logout` logs a user out. |
+| `LoginFailed<U>` | `attempt` fails because the credentials are wrong. |
+| `LoginThrottled` | A password check exceeds the login limit. |
 | `OtherDevicesLoggedOut<U>` | `logout_other_devices` or `update_password` signs the user out on other devices. |
+| `PasswordReset<U>` | `Passwords::reset` resets a password using a valid token. |
+| `PasswordResetLinkSent<U>` | Laravel queues the reset email or your custom sender succeeds. |
 | `PasswordUpdated<U>` | `update_password` changes the password. |
-| `TwoFactorChallenged<U>` | A login requires a second factor. |
-| `TwoFactorFailed<U>` | The user enters an invalid code during login. |
-| `TwoFactorEnabled<U>`, `TwoFactorDisabled<U>` | The user confirms setup or removes their authenticator. |
 | `RecoveryCodesGenerated<U>` | Laravel generates recovery codes during setup or replaces the set. |
 | `RecoveryCodeUsed<U>` | A recovery code completes a login. `remaining` tells you how many codes are left. |
-| `PasswordResetLinkSent<U>` | Laravel queues the reset email or your custom sender succeeds. |
-| `PasswordReset<U>` | `Passwords::reset` resets a password using a valid token. |
-| `EmailVerified<U>` | `EmailVerification::verify` verifies a previously unverified address. |
+| `Registered<U>` | Your registration handler dispatches this event after creating an account. |
+| `TwoFactorChallenged<U>` | A login requires a second factor. |
+| `TwoFactorDisabled<U>` | The user removes their authenticator. |
+| `TwoFactorEnabled<U>` | The user confirms two-factor setup. |
+| `TwoFactorFailed<U>` | The user enters an invalid code during login. |
+| `UserAuthenticated<U>` | A request loads its user from a session or personal access token, or `login` or `attempt` logs a user in. |
 
 For example, if you've added a `last_login_at` column to your `users` table and `User` model, you may define a [listener](events.md#defining-listeners) in `src/listeners/` to update it each time a user logs in:
 
