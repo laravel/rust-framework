@@ -1598,6 +1598,20 @@ async fn json_paths() -> laravel::Result<()> {
     assert_eq!(users().filter(col("options->size").is_in([3, 4])).count().await?, 1);
     assert_eq!(json_user.value::<String>("options->tags[0]").await?, Some("a".into()));
 
+    let other = json!({ "theme": "dark" });
+    for (condition, matches) in [
+        (col("options").eq(&options), 1),
+        (col("options").ne(&options), 0),
+        (col("options").is_in([&other, &options]), 1),
+        (col("options").is_not_in([&other, &options]), 0),
+    ] {
+        assert_eq!(
+            json_user.clone().filter(condition.clone()).count().await?,
+            matches,
+            "{condition:?}"
+        );
+    }
+
     json_user
         .update(values! {
             "options->theme": "dark",

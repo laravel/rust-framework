@@ -207,6 +207,8 @@ enum Operand {
     Jsonb,
     /// MySQL extracts JSON booleans as the text `true` and `false`.
     BooleanText,
+    /// MySQL compares a JSON column with bound text as a JSON string, so a JSON value needs a cast.
+    CastJson,
     /// SQLite binds a decimal as text, which only a column's own type converts to a number.
     Numeric,
 }
@@ -668,10 +670,10 @@ impl Compiler<'_> {
         let Expr(ExprKind::Json(path)) = left else {
             self.expr(left)?;
             let computed = !matches!(left.0, ExprKind::Column(_));
-            return Ok(if computed && self.driver == Driver::Sqlite {
-                Operand::Numeric
-            } else {
-                Operand::Plain
+            return Ok(match self.driver {
+                Driver::MySql => Operand::CastJson,
+                Driver::Sqlite if computed => Operand::Numeric,
+                Driver::Postgres | Driver::MariaDb | Driver::Sqlite => Operand::Plain,
             });
         };
         let operand = match self.driver {
@@ -689,6 +691,11 @@ impl Compiler<'_> {
             (ExprKind::Value(value), Operand::Jsonb) => self.bind(Value::Json(Some(value.to_encoded_json()?))),
             (ExprKind::Value(Value::Boolean(Some(value))), Operand::BooleanText) => {
                 self.bind(Value::Text(Some(if *value { "true" } else { "false" }.into())));
+            }
+            (ExprKind::Value(value @ Value::Json(Some(_))), Operand::CastJson) => {
+                self.sql.push_str("cast(");
+                self.bind(value.clone());
+                self.sql.push_str(" as json)");
             }
             (ExprKind::Value(value @ Value::Decimal(Some(_))), Operand::Numeric) => {
                 self.sql.push_str("cast(");
