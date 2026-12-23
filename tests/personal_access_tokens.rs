@@ -1,3 +1,5 @@
+use std::sync::LazyLock;
+
 use laravel::auth::{
     Abilities, Auth, Authenticatable, Authenticate, Authenticated, CheckAbilities, Passwords, PersonalAccessToken,
     RememberToken,
@@ -9,6 +11,7 @@ use laravel::http::middleware::Throttle;
 use laravel::http::{Json, NoContent};
 use laravel::model::{self, create, model};
 use laravel::rate_limit::Limit;
+use laravel::str::random;
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 use laravel::time::{Timestamp, ToSpan};
@@ -18,6 +21,8 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 laravel::auth::tokens_table!();
+
+static TAYLOR_PASSWORD: LazyLock<String> = LazyLock::new(|| random(24));
 
 #[model]
 #[derive(Authenticatable)]
@@ -91,7 +96,7 @@ async fn can_cancel(auth: Auth<User>) -> laravel::Result<String> {
 }
 
 async fn change_password(auth: Auth<User>) -> laravel::Result<Json<Value>> {
-    let password = Password::from("new-password");
+    let password = Password::from(random(24));
     auth.update_password(&password).await?;
 
     Ok(Json(json!({
@@ -146,7 +151,6 @@ fn configure_on(connection: ConnectionConfig) -> ApplicationBuilder {
         })
 }
 
-/// An application with Taylor and Abigail, whose passwords are `secret-password`.
 async fn with_users(builder: ApplicationBuilder) -> laravel::Result<(Application, User, User)> {
     let app = builder.create();
     app.travel_to("2026-11-15T09:00:00Z".parse::<Timestamp>().unwrap());
@@ -166,12 +170,12 @@ async fn with_users(builder: ApplicationBuilder) -> laravel::Result<(Application
 
             let taylor = create!(User {
                 email: "taylor@laravel.com",
-                password: "secret-password"
+                password: TAYLOR_PASSWORD.as_str()
             })
             .await?;
             let abigail = create!(User {
                 email: "abigail@laravel.com",
-                password: "secret-password"
+                password: random(24)
             })
             .await?;
 
@@ -251,7 +255,7 @@ async fn mobile_apps_exchange_credentials_for_a_token_and_revoke_it_to_log_out()
         .assert_invalid(&["email"]);
     let response = app
         .post("/api/tokens")
-        .json(json!({ "email": "taylor@laravel.com", "password": "secret-password" }))
+        .json(json!({ "email": "taylor@laravel.com", "password": TAYLOR_PASSWORD.as_str() }))
         .await;
     let token = response.assert_ok().json()["token"].as_str().unwrap().to_owned();
     assert!(
@@ -384,7 +388,7 @@ async fn browser_logout_and_password_resets_leave_personal_access_tokens_valid()
                 async { Ok(()) }
             })
             .await?;
-        passwords.reset(email, &link, &Password::from("new-password")).await?;
+        passwords.reset(email, &link, &Password::from(random(24))).await?;
         Ok(NoContent)
     }
 
@@ -631,7 +635,7 @@ fn stateful() -> ApplicationBuilder {
 async fn log_in_on_the_web(app: &Application) -> TestResponse {
     let response = app
         .post("/login")
-        .json(json!({ "email": "taylor@laravel.com", "password": "secret-password" }))
+        .json(json!({ "email": "taylor@laravel.com", "password": TAYLOR_PASSWORD.as_str() }))
         .await;
     response.assert_no_content();
     response
