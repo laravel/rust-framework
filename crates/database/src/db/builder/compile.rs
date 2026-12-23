@@ -1327,9 +1327,9 @@ impl Compiler<'_> {
                     match &value.0 {
                         ExprKind::Value(value) => self.bind(Value::Json(Some(value.to_encoded_json()?))),
                         _ => {
-                            self.sql.push_str("to_jsonb(");
+                            self.sql.push_str("coalesce(to_jsonb(");
                             self.expr(value)?;
-                            self.sql.push(')');
+                            self.sql.push_str("), 'null'::jsonb)");
                         }
                     }
                     self.sql.push(')');

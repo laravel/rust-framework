@@ -1,7 +1,8 @@
 use crate::support::on_each_database;
 use laravel::config::database::ConnectionConfig;
-use laravel::db::{self, col, values};
+use laravel::db::{self, Json, col, values};
 use laravel::testing::prelude::*;
+use serde_json::{Value, json};
 
 fn app(connection: ConnectionConfig) -> Application {
     Application::configure()
@@ -293,8 +294,45 @@ async fn a_locked_aggregate_locks_the_rows_it_reads(app: Application) -> laravel
     .await
 }
 
+async fn a_null_expression_at_a_json_path_keeps_the_document(app: Application) -> laravel::Result<()> {
+    app.scope(async || {
+        db::default_connection()?
+            .schema()
+            .create("profiles", |table| {
+                table.id();
+                table.string("nickname").nullable();
+                table.json("options");
+            })
+            .await?;
+        let options = || Json(json!({ "theme": "dark", "nickname": "old" }));
+        db::table("profiles")
+            .insert([
+                values! { nickname: None::<String>, options: options() },
+                values! { nickname: "Jess", options: options() },
+            ])
+            .await?;
+
+        db::table("profiles")
+            .update(values! { "options->nickname": col("nickname"), "options->size": 5 })
+            .await?;
+
+        let documents: Vec<Json<Value>> = db::table("profiles").order_by("id").pluck("options").await?;
+        assert_eq!(
+            documents,
+            [
+                Json(json!({ "theme": "dark", "nickname": null, "size": 5 })),
+                Json(json!({ "theme": "dark", "nickname": "Jess", "size": 5 })),
+            ]
+        );
+
+        Ok(())
+    })
+    .await
+}
+
 on_each_database! {
     a_locked_aggregate_keeps_the_lock_on_derived_queries => "laravel_writes_locked_aggregate",
     upserts_read_the_tables_alias => "laravel_writes_upsert_alias",
     a_locked_aggregate_locks_the_rows_it_reads => "laravel_writes_locked_aggregate_rows",
+    a_null_expression_at_a_json_path_keeps_the_document => "laravel_writes_json_null",
 }
