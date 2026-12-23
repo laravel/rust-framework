@@ -4,6 +4,7 @@
 - [Getting started](#getting-started)
     - [The tokens table](#the-tokens-table)
 - [Issuing tokens](#issuing-tokens)
+    - [Token abilities](#token-abilities)
     - [Token expiration](#token-expiration)
 - [Protecting routes](#protecting-routes)
     - [Checking abilities](#checking-abilities)
@@ -105,9 +106,7 @@ pub async fn store(
     Authenticated(user): Authenticated<User>,
     form: Valid<CreateToken>,
 ) -> laravel::Result<Json<Value>> {
-    let token = PersonalAccessToken::create(&user, &form.name)
-        .abilities(["orders:read"])
-        .await?;
+    let token = PersonalAccessToken::create(&user, &form.name).await?;
 
     Ok(Json(json!({
         "id": token.token().id,
@@ -118,9 +117,22 @@ pub async fn store(
 
 Awaiting `create` gives you a `NewAccessToken`. Its `token()` method returns the stored `PersonalAccessToken`. Here we return its ID so the settings page can [revoke the token](#revoking-tokens) even if the user gives two tokens the same name.
 
-Laravel stores a SHA-256 hash of the credential. Only `NewAccessToken` gives you the plain text. Ask the user to copy it somewhere safe before leaving the page.
+Laravel stores a SHA-256 hash of the credential. Only `NewAccessToken` gives you the plain text, so display it to the user immediately after creating the token and ask them to store it somewhere safe.
 
-By default, a token has every ability. Here we restricted the token to the `orders:read` ability. You choose the names of your abilities and [check them](#checking-abilities) on the routes that require them.
+<a name="token-abilities"></a>
+### Token abilities
+
+By default, a personal access token is granted every ability. If you want to restrict what a token is allowed to do (similar to OAuth scopes), chain `.abilities(...)` when creating it:
+
+```rust
+use laravel::auth::PersonalAccessToken;
+
+let token = PersonalAccessToken::create(&user, &form.name)
+    .abilities(["orders:read"])
+    .await?;
+```
+
+You choose the names of your abilities and [check them](#checking-abilities) on the routes or inside the handlers that require them.
 
 <a name="token-expiration"></a>
 ### Token expiration
