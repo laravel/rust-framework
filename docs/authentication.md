@@ -18,6 +18,7 @@
 - [Logging out](#logging-out)
     - [Logging out the current device](#logging-out-the-current-device)
     - [Logging out other devices](#logging-out-other-devices)
+- [Confirming the password](#confirming-the-password)
 - [Changing a password](#changing-a-password)
 - [Stateless authentication](#request-guards)
     - [Fallback guards](#fallback-guards)
@@ -129,6 +130,8 @@ The attribute doesn't change the handler, so you route it and link to it as usua
 | `#[laravel::auth::page(reset_password)]` | The form that sets a new password | The link in [password reset emails](passwords.md#sending-reset-links) |
 | `#[laravel::auth::page(verification_notice)]` | The page that asks the user to verify their email | [`RequireVerifiedEmail`](verification.md#requiring-a-verified-email), for users who haven't |
 | `#[laravel::auth::page(verify_email)]` | The handler that verifies the email | The link in [verification emails](verification.md#sending-verification-links) |
+| `#[laravel::auth::page(two_factor_challenge)]` | The form that asks for a code | `attempt` and `login` for users with [two-factor authentication](two-factor-authentication.md) |
+| `#[laravel::auth::page(confirm_password)]` | The form that asks for the current password | [`RequirePassword`](#confirming-the-password) |
 
 <a name="logging-users-in"></a>
 ## Logging users in
@@ -175,7 +178,7 @@ Laravel hashes passwords using Bcrypt. When you raise `BCRYPT_ROUNDS`, `attempt`
 <a name="throttling-login-attempts"></a>
 ### Throttling login attempts
 
-To limit how often someone can guess a user's password, call `throttle` on the login attempt. For example, this handler allows five attempts per minute for each email address from the same [client network](middleware.md#trusting-proxies). Laravel counts attempts by IPv4 address or IPv6 `/64` network:
+To slow down password guessing, `attempt` and `validate` allow five attempts per minute for each login from the same [client network](middleware.md#trusting-proxies). Laravel counts attempts by IPv4 address or IPv6 `/64` network. To change the limit on your login form, call `throttle`:
 
 ```rust
 use laravel::auth::Auth;
@@ -185,16 +188,18 @@ use laravel::rate_limit::Limit;
 pub async fn login(auth: Auth<User>, form: Valid<Login>) -> laravel::Result<Redirect> {
     auth.attempt(&form.email, &form.password)
         .remember(form.remember)
-        .throttle(Limit::per_minute(5))
+        .throttle(Limit::per_minute(3))
         .await?;
 
     Ok(Redirect::intended(dashboard::show, ()))
 }
 ```
 
-Laravel counts each attempt before checking the password and clears the count when the user logs in. If the user reaches the limit, the next attempt returns a validation error on the login field telling them how many seconds to wait. In this example, the user gets one attempt back every 12 seconds.
+Laravel counts each attempt before checking the password and clears the count when the password matches. If the user reaches the limit, the next attempt returns a validation error on the login field telling them how many seconds to wait. In this example, the user gets one attempt back every 20 seconds.
 
-The limit ignores case, accents, and surrounding whitespace in the email address or username. If you'd like to choose your own key or return a `429` response instead, check out the rate limiting guide's section on [clearing attempts](rate-limiting.md#clearing-attempts).
+The limit ignores case, accents, and surrounding whitespace in the email address or username. If you run several servers, use a [shared cache](rate-limiting.md#cache-configuration) so they all enforce the same limit.
+
+If the user has enabled [two-factor authentication](two-factor-authentication.md), Laravel redirects them to your challenge page before signing them in. You can keep the same login handler. The code has its own limit, so starting a new login doesn't give the user more guesses.
 
 <a name="remembering-users"></a>
 ### Remembering users
@@ -279,6 +284,8 @@ On PostgreSQL and SQLite, text comparisons are case-sensitive, so `Taylor@exampl
 ### Handling a failed login yourself
 
 If you want to handle a failed login yourself, call `validate` before `login`. The `validate` method checks the email and password and returns `Option<User>` without signing the user in.
+
+If your application supports [two-factor authentication](two-factor-authentication.md), use `attempt` instead. `validate` returns `None` for users who need a second factor so a password alone can't authorize a request.
 
 For example, suppose your `users` table has a nullable `suspended_at` column. This handler for the `Login` form [above](#attempting-a-login) logs failed attempts and informs suspended users why their account is locked:
 
@@ -444,7 +451,7 @@ auth.logout_current_device().await?;
 <a name="logging-out-other-devices"></a>
 ### Logging out other devices
 
-To sign a user out of their other active sessions without logging out their current device, confirm their current password and pass it to `update_password`:
+If a user forgets to sign out on a shared computer, they can sign out of their other sessions from the device they're using. Ask for their current password and pass it to `logout_other_devices`:
 
 ```rust
 use laravel::auth::Auth;
@@ -454,7 +461,7 @@ use laravel::prelude::*;
 #[laravel::input]
 #[validate(authenticated)]
 pub struct LogoutOtherDevices {
-    #[validate(required, current_password)]
+    #[validate(required)]
     password: Password,
 }
 
@@ -462,13 +469,66 @@ pub async fn logout_other_devices(
     auth: Auth<User>,
     Valid(form): Valid<LogoutOtherDevices>,
 ) -> laravel::Result<Redirect> {
-    auth.update_password(&form.password).await?;
+    auth.logout_other_devices(&form.password).await?;
 
     Ok(Redirect::back().with("status", "You're logged out on your other devices."))
 }
 ```
 
-Under the hood, Laravel stores a signed fingerprint of the user's password hash in each session and "remember me" cookie and verifies it on every request. Because Bcrypt generates a new random salt every time it hashes a password, calling `update_password` produces a different stored hash even for the same password. Laravel refreshes the fingerprint on the current device (keeping it signed in), while every other device's session and "remember me" cookie fails the fingerprint check on its next request and is automatically logged out.
+If the password is incorrect, Laravel returns a validation error on `password`. Otherwise, Laravel invalidates the user's other sessions and "remember me" cookies. This doesn't revoke [personal access tokens](api-authentication.md).
+
+<a name="confirming-the-password"></a>
+## Confirming the password
+
+Before showing a user's recovery codes or letting them delete their account, you may want to ask for their password again. Attach `RequirePassword` to the routes you want to protect in `src/routes/web.rs`. Keep the confirmation form outside that group:
+
+```rust
+use laravel::auth::{Authenticate, RequirePassword};
+use laravel::http::middleware::Throttle;
+
+route.middleware(Authenticate).group(|route| {
+    route.get("/confirm-password", password::show);
+    route.post("/confirm-password", password::confirm).middleware(Throttle::per_minute(5));
+});
+
+route.get("/settings/security", security::show).middleware(RequirePassword::default());
+```
+
+`RequirePassword` sends guests to the login page. If a signed-in user hasn't confirmed their password in the last three hours, Laravel redirects them to the handler marked `#[laravel::auth::page(confirm_password)]`. Requests expecting JSON receive a `423` response instead.
+
+In `src/http/handlers/password.rs`, display a form with a `password` field. When the user submits it, call `confirm_password` and redirect them to the page they originally requested:
+
+```rust
+use laravel::auth::Auth;
+use laravel::hash::Password;
+use laravel::inertia::{self, Page, props};
+use laravel::prelude::*;
+
+use crate::http::handlers::dashboard;
+use crate::models::User;
+
+#[laravel::auth::page(confirm_password)]
+pub async fn show() -> Page {
+    inertia::render("auth/ConfirmPassword", props! {})
+}
+
+#[laravel::input]
+#[validate(authenticated)]
+pub struct ConfirmPassword {
+    #[validate(required)]
+    password: Password,
+}
+
+pub async fn confirm(auth: Auth<User>, form: Valid<ConfirmPassword>) -> laravel::Result<Redirect> {
+    auth.confirm_password(&form.password).await?;
+
+    Ok(Redirect::intended(dashboard::show, ()))
+}
+```
+
+If the password is incorrect, Laravel returns a validation error on `password`. On success, Laravel remembers the confirmation in the session. To ask more often, use `RequirePassword::within(15.minutes())` with `laravel::time::ToSpan` in scope.
+
+In a test, call `app.get("/settings/security").acting_as(&user).password_confirmed().await` to visit the page without submitting the form.
 
 <a name="changing-a-password"></a>
 ## Changing a password
@@ -604,7 +664,7 @@ You may want to record when a user logs in or notify them when they reset their 
 | Event | Dispatched when |
 | --- | --- |
 | `Registered<U>` | Your registration handler dispatches this event after creating an account. |
-| `LoginThrottled` | The login attempt exceeds the limit set by `throttle`. |
+| `LoginThrottled` | A password check exceeds the login limit. |
 | `AttemptingLogin` | `attempt` is about to check the credentials. |
 | `CredentialsValidated<U>` | `attempt` or `validate` finds the credentials valid, before the user is logged in. |
 | `LoginFailed<U>` | `attempt` fails because the credentials are wrong. |
@@ -612,7 +672,13 @@ You may want to record when a user logs in or notify them when they reset their 
 | `UserAuthenticated<U>` | A request loads its user from a session or personal access token, or `login` or `attempt` logs a user in. |
 | `LoggedOut<U>` | `logout` logs a user out. |
 | `CurrentDeviceLoggedOut<U>` | `logout_current_device` logs a user out, or a session stops logging its user in because they changed their password elsewhere. |
-| `OtherDevicesLoggedOut<U>` | `update_password` logs a user out of their other devices. |
+| `OtherDevicesLoggedOut<U>` | `logout_other_devices` or `update_password` signs the user out on other devices. |
+| `PasswordUpdated<U>` | `update_password` changes the password. |
+| `TwoFactorChallenged<U>` | A login requires a second factor. |
+| `TwoFactorFailed<U>` | The user enters an invalid code during login. |
+| `TwoFactorEnabled<U>`, `TwoFactorDisabled<U>` | The user confirms setup or removes their authenticator. |
+| `RecoveryCodesGenerated<U>` | Laravel generates recovery codes during setup or replaces the set. |
+| `RecoveryCodeUsed<U>` | A recovery code completes a login. `remaining` tells you how many codes are left. |
 | `PasswordResetLinkSent<U>` | Laravel queues the reset email or your custom sender succeeds. |
 | `PasswordReset<U>` | `Passwords::reset` resets a password using a valid token. |
 | `EmailVerified<U>` | `EmailVerification::verify` verifies a previously unverified address. |
@@ -641,6 +707,8 @@ pub async fn record_last_login(event: Event<LoggedIn<User>>) -> laravel::Result<
 `AttemptingLogin`, `LoginFailed`, and `LoginThrottled` include `event.login`, the email address or other login the user entered, but never the password. On `LoginFailed`, `event.user` contains the matching user or `None` if the provider found no match.
 
 A throttled attempt fires `LoginThrottled` instead of `AttemptingLogin` and `LoginFailed`. Its `ip` and `retry_after` fields tell you which client reached the limit and how long they must wait.
+
+When a user needs a second factor, `CredentialsValidated` means their password matched. Wait for `LoggedIn` before recording a successful login. For a [queued listener](events.md#queued-listeners), Laravel stores the user model's key and retrieves the user when the job runs.
 
 Laravel [reports](errors.md#reporting-errors) listener errors without interrupting authentication, even when listeners run [after a transaction commits](events.md#database-transactions). If the transaction rolls back, Laravel discards the pending events.
 

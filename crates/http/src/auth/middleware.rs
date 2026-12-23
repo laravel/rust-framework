@@ -141,6 +141,18 @@ fn built_registry(parts: &Parts) -> Option<Arc<Registry>> {
     super::services(&parts.extensions).ok()?.built::<Registry>()
 }
 
+pub(crate) fn render_challenge(error: &Error, request: &Request, _: StatusCode) -> Option<axum::response::Response> {
+    error.downcast_ref::<super::TwoFactorRequired>()?;
+    if request.expects_json() {
+        return Some(axum::response::IntoResponse::into_response(axum::Json(
+            serde_json::json!({"two_factor": true}),
+        )));
+    }
+    let page = built_registry(request.parts())?.pages.two_factor_challenge?;
+    let redirect = route_to(page.handler, ()).map(Redirect::to);
+    Some(crate::http::IntoResponse::into_response(redirect).into_http())
+}
+
 /// Marks a redirect that [`redirect_guest`] built for an unauthenticated request, so broadcast
 /// channel authorization can turn it into a `403 Forbidden`.
 #[derive(Clone, Copy)]
@@ -541,4 +553,78 @@ async fn registry(request: &Request) -> Result<Arc<Registry>> {
     super::services(&request.parts().extensions)?
         .resolve::<Registry>()
         .await
+}
+/// Middleware that asks the logged-in user for their password again before a sensitive page, such
+/// as their two-factor authentication settings, unless they entered it in the last three hours.
+///
+/// It sends a user who hasn't to the handler marked
+/// [`#[laravel::auth::page(confirm_password)]`](macro@super::page), whose form calls
+/// [`Auth::confirm_password`](super::Auth::confirm_password). For a `GET` request, the session
+/// remembers the page for [`Redirect::intended`]. A request that expects JSON, or an application
+/// without a confirmation page, gets a `423` instead. A guest gets what [`Authenticate`] gives
+/// them.
+///
+/// ```no_run
+/// # use laravel::routing::Router;
+/// # use laravel::time::ToSpan;
+/// # async fn show() {}
+/// # async fn destroy() {}
+/// use laravel::auth::{Authenticate, RequirePassword};
+///
+/// # fn routes(route: &mut Router) {
+/// route.middleware(Authenticate).middleware(RequirePassword::default()).group(|route| {
+///     route.get("/settings/two-factor", show);
+/// });
+/// route.delete("/account", destroy).middleware(Authenticate).middleware(RequirePassword::within(15.minutes()));
+/// # }
+/// ```
+#[derive(Debug, Clone, Copy)]
+pub struct RequirePassword {
+    within: std::time::Duration,
+}
+
+impl Default for RequirePassword {
+    /// Lets through users who confirmed their password in the last three hours.
+    fn default() -> Self {
+        Self {
+            within: std::time::Duration::from_secs(3 * 60 * 60),
+        }
+    }
+}
+
+impl RequirePassword {
+    /// Lets through users who confirmed their password within `span`, such as `15.minutes()`.
+    #[must_use]
+    pub fn within(span: impl Into<jiff::ZonedDateTimeArithmetic>) -> Self {
+        Self {
+            within: crate::clock::exact_duration(span),
+        }
+    }
+}
+
+impl Middleware for RequirePassword {
+    async fn handle(&self, request: Request, next: Next) -> Result<Response> {
+        let registry = registry(&request).await?;
+        if !registry.guard()?.authenticated(&request).await? {
+            return Err(reject_guest(request.parts()));
+        }
+
+        let confirmed = request
+            .session()?
+            .get::<std::time::SystemTime>(super::PASSWORD_CONFIRMED_AT);
+        if confirmed
+            .and_then(|at| crate::clock::system_now().duration_since(at).ok())
+            .is_some_and(|age| age < self.within)
+        {
+            return Ok(next.run(request).await);
+        }
+
+        let Some(page) = registry.pages.confirm_password.filter(|_| !request.expects_json()) else {
+            return Err(crate::abort_with(423, "Password confirmation required."));
+        };
+
+        remember_intended(&request);
+
+        Ok(Response::new(Redirect::to(route_to(page.handler, ())?)))
+    }
 }

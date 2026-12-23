@@ -311,12 +311,12 @@ fn schedule(schedule: &mut Schedule) {
 <a name="mobile-apps"></a>
 ## Authenticating mobile apps
 
-Instead of asking users to copy a token to their phone, you may let them sign in with their email address and password. First, register a [rate-limited](rate-limiting.md) login route in `src/routes/api.rs`, outside the routes protected by `Authenticate`:
+Instead of asking users to copy a token to their phone, you may let them sign in with their email address and password. For users with [two-factor authentication](two-factor-authentication.md), issue the token from the signed-in user's settings page instead. `validate` returns `None` for those users.
+
+Register a login route in `src/routes/api.rs`, outside the routes protected by `Authenticate`. Laravel [limits password attempts](authentication.md#throttling-login-attempts) for you:
 
 ```rust
-use laravel::http::middleware::Throttle;
-
-route.post("/tokens", tokens::store).middleware(Throttle::per_minute(5));
+route.post("/tokens", tokens::store);
 ```
 
 In your `tokens::store` handler, use `validate` to check the credentials without starting a session. The app should also send a name the user will recognize on their settings page, such as "Taylor's iPhone":

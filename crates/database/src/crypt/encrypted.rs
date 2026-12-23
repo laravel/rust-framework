@@ -218,6 +218,7 @@ macro_rules! encrypted_as_json {
 }
 
 encrypted_as_json! {
+    [] laravel_core::auth::TwoFactorCredentials;
     [T: Serialize + DeserializeOwned + Clone + Send + Sync + 'static] Vec<T>;
     [
         K: Serialize + DeserializeOwned + Clone + Eq + Hash + Send + Sync + 'static,

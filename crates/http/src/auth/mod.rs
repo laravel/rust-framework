@@ -1,6 +1,5 @@
 //! `laravel::auth`, which the `laravel-rust` package documents.
 
-pub mod events;
 mod guard;
 mod middleware;
 #[doc(hidden)]
@@ -23,14 +22,18 @@ use jiff::ZonedDateTimeArithmetic;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-pub use self::guard::{Auth, Authenticated, PendingAttempt, PendingLogin};
+pub use self::guard::{
+    Auth, Authenticated, PendingAttempt, PendingLogin, PendingTwoFactor, TwoFactor, TwoFactorRequired,
+};
 #[doc(hidden)]
 pub use self::guard::{AuthCache, RequestUser};
 use self::guard::{ErasedGuestUser, ErasedRequestUser};
 #[doc(hidden)]
 pub use self::middleware::unauthenticated;
-pub use self::middleware::{Authenticate, AuthenticateVia, RedirectIfAuthenticated, RequireVerifiedEmail};
-pub(crate) use self::middleware::{GuestRejected, redirect_guest};
+pub use self::middleware::{
+    Authenticate, AuthenticateVia, RedirectIfAuthenticated, RequirePassword, RequireVerifiedEmail,
+};
+pub(crate) use self::middleware::{GuestRejected, redirect_guest, render_challenge};
 #[doc(hidden)]
 pub use self::pages::Pages;
 #[doc(hidden)]
@@ -55,7 +58,23 @@ use crate::http::Request;
 use crate::http::identity::Identify;
 use crate::routing::{HandlerId, RouteHandler};
 pub use crate::session::USER_ID_KEY;
-pub use laravel_core::auth::RememberToken;
+pub use laravel_core::auth::{RememberToken, TwoFactorCredentials, events};
+
+#[doc(hidden)]
+pub const PASSWORD_CONFIRMED_AT: &str = "auth.password_confirmed_at";
+
+/// A user who can pair an authenticator app. Deriving `Authenticatable` implements this
+/// trait for users with a `two_factor` field or one marked `#[auth(two_factor)]`.
+pub trait TwoFactorAuthenticatable: Authenticatable {
+    /// The username or email address to display in the authenticator app.
+    fn two_factor_account(&self) -> &str;
+
+    /// Whether the user has confirmed setup.
+    fn has_two_factor(&self) -> bool {
+        self.two_factor().is_some()
+    }
+}
+
 /// Derives [`Authenticatable`](trait@Authenticatable) from a user's `id`, `password`, and
 /// `remember_token` fields. The trait's docs describe the field types and `#[auth(..)]` markers.
 pub use laravel_rust_http_macros::Authenticatable;
@@ -275,6 +294,14 @@ pub trait Authenticatable: Clone + Send + Sync + 'static {
     /// trait yourself for a user who logs in by another field, set it to that field's name.
     const LOGIN_FIELD: &'static str = "email";
 
+    /// The field holding the encrypted credentials, or `None` for user types without two-factor authentication.
+    const TWO_FACTOR_FIELD: Option<&'static str> = None;
+
+    /// The user's confirmed credentials. Returning `Some` requires a code at login.
+    fn two_factor(&self) -> Option<&TwoFactorCredentials> {
+        None
+    }
+
     /// The ID that [`UserProvider::find`] finds the user by.
     fn auth_id(&self) -> Self::Id;
 
@@ -424,6 +451,26 @@ pub trait UserProvider: Send + Sync + 'static {
     ///
     /// Fails when the token can't be stored.
     fn update_remember_token(&self, user: &Self::User, token: &str) -> impl Future<Output = Result<()>> + Send;
+
+    /// Replaces credentials only if they still match `user` and returns the updated user.
+    /// Compare and write atomically so two requests can't use the same code. When removing
+    /// credentials, store `token` as the new remember token in the same write.
+    ///
+    /// # Errors
+    ///
+    /// Return `Ok(None)` for a conflicting write. Fails if storage fails or the provider
+    /// doesn't support two-factor authentication.
+    fn update_two_factor(
+        &self,
+        _user: &Self::User,
+        _credentials: Option<&TwoFactorCredentials>,
+        _token: Option<&str>,
+    ) -> impl Future<Output = Result<Option<Self::User>>> + Send {
+        std::future::ready(Err(crate::error::fail(format!(
+            "implement `update_two_factor` in `impl UserProvider for {}`",
+            type_name::<Self>()
+        ))))
+    }
 
     /// Records that the user has verified their email address, such as by setting
     /// `email_verified_at` to the current time. [`EmailVerification::verify`] calls it for a user
@@ -678,7 +725,12 @@ impl AuthConfigInternals for AuthConfig {
         }
 
         let verifies_emails = self.guard.as_ref().is_some_and(|guard| guard.verifies_emails());
-        let problems = self.marks.pages.check_verification(verifies_emails);
+        let mut problems = self.marks.pages.check_verification(verifies_emails);
+        if self.guard.as_ref().is_some_and(|guard| guard.supports_two_factor())
+            && self.marks.pages.two_factor_challenge.is_none()
+        {
+            problems.push("the session guard's users support two-factor authentication: mark the challenge page with `#[laravel::auth::page(two_factor_challenge)]`".to_owned());
+        }
 
         let registry = Registry {
             guard: self.guard,
@@ -850,6 +902,7 @@ pub(crate) trait ErasedGuard: Any + Send + Sync {
 
     /// Whether the user type derives [`MustVerifyEmail`].
     fn verifies_emails(&self) -> bool;
+    fn supports_two_factor(&self) -> bool;
 
     /// The column that holds the users' IDs.
     #[cfg_attr(
@@ -946,6 +999,12 @@ pub trait Provider<U: Authenticatable>: Send + Sync {
     fn find_by_email<'a>(&'a self, email: &'a str) -> BoxFuture<'a, Result<Option<U>>>;
     fn update_password<'a>(&'a self, user: &'a U, password: &'a PasswordHash) -> BoxFuture<'a, Result<()>>;
     fn update_remember_token<'a>(&'a self, user: &'a U, token: &'a str) -> BoxFuture<'a, Result<()>>;
+    fn update_two_factor<'a>(
+        &'a self,
+        user: &'a U,
+        credentials: Option<&'a TwoFactorCredentials>,
+        token: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<Option<U>>>;
     fn mark_email_as_verified<'a>(&'a self, user: &'a U) -> BoxFuture<'a, Result<()>>;
 }
 
@@ -968,6 +1027,15 @@ impl<P: UserProvider> Provider<P::User> for P {
 
     fn update_remember_token<'a>(&'a self, user: &'a P::User, token: &'a str) -> BoxFuture<'a, Result<()>> {
         Box::pin(UserProvider::update_remember_token(self, user, token))
+    }
+
+    fn update_two_factor<'a>(
+        &'a self,
+        user: &'a P::User,
+        credentials: Option<&'a TwoFactorCredentials>,
+        token: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<Option<P::User>>> {
+        Box::pin(UserProvider::update_two_factor(self, user, credentials, token))
     }
 
     fn mark_email_as_verified<'a>(&'a self, user: &'a P::User) -> BoxFuture<'a, Result<()>> {

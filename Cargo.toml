@@ -79,6 +79,11 @@ path = "tests/model_users.rs"
 required-features = ["database-sqlite"]
 
 [[test]]
+name = "two_factor"
+path = "tests/two_factor.rs"
+required-features = ["database-sqlite"]
+
+[[test]]
 name = "testing_attribute"
 path = "tests/testing_attribute.rs"
 
@@ -332,6 +337,7 @@ opentelemetry = { version = "0.33", default-features = false, features = ["trace
 opentelemetry-otlp = { version = "0.33", default-features = false, features = ["trace", "http-proto", "reqwest-blocking-client", "internal-logs"] }
 opentelemetry_sdk = { version = "0.33", default-features = false, features = ["trace", "internal-logs"] }
 percent-encoding = "2"
+qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 pluralizer = "0.6"
 proc-macro2 = "1"
 quote = "1"

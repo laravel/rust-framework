@@ -8,12 +8,13 @@ use std::sync::Arc;
 
 use super::query::{__query, key_is, query_of};
 use super::write::key_of;
-use super::{Changes, Model, save};
+use super::{Changes, FillValue, Model, save};
 use crate::Result;
 use crate::auth::__private::DerivedAuthenticatable;
-use crate::auth::{Authenticatable, UserProvider};
+use crate::auth::{Authenticatable, TwoFactorCredentials, UserProvider};
 use crate::container::Container;
-use crate::db::{Builder, Source, col};
+use crate::crypt::Encrypted;
+use crate::db::{Builder, Source, Values, col};
 use crate::hash::PasswordHash;
 
 /// The [`UserProvider`] for a model that derives [`Authenticatable`](trait@Authenticatable).
@@ -88,7 +89,7 @@ where
     type User = M;
 
     async fn find(&self, id: &M::Key) -> Result<Option<M>> {
-        __query::<M>().find(id.clone()).await
+        __query::<M>().use_write_connection().find(id.clone()).await
     }
 
     async fn find_for_login(&self, login: &str) -> Result<Option<M>> {
@@ -136,6 +137,39 @@ where
         Ok(())
     }
 
+    async fn update_two_factor(
+        &self,
+        user: &M,
+        credentials: Option<&TwoFactorCredentials>,
+        token: Option<&str>,
+    ) -> Result<Option<M>> {
+        let column = M::META
+            .columns
+            .iter()
+            .find(|column| Some(column.field) == M::TWO_FACTOR_FIELD)
+            .ok_or_else(|| crate::error::fail(format!("`{}` needs a two-factor column", M::META.name)))?;
+        let encrypted = FillValue::<Option<Encrypted<TwoFactorCredentials>>>::fill(credentials).await?;
+        let values = if let Some(token) = token {
+            let mut updated = user.clone();
+            updated.set_remember_token(token.to_owned());
+            Changes::between(user.clone(), updated).values()
+        } else {
+            Values::new()
+        };
+
+        let changed = Builder::<()>::new(query_of(user).on, Source::from(M::META.table))
+            .filter(key_is::<M>(key_of(user)))
+            .filter(col(column.name).eq((column.value)(user)))
+            .update(values.set(column.name, encrypted))
+            .await?;
+        if changed == 0 {
+            return Ok(None);
+        }
+
+        let updated = self.find(&user.auth_id()).await?;
+        Ok(updated.filter(|fresh| fresh.auth_password() == user.auth_password() && fresh.two_factor() == credentials))
+    }
+
     async fn mark_email_as_verified(&self, user: &M) -> Result<()> {
         let Some(verify) = crate::auth::verify_of::<M>() else {
             return Err(crate::error::fail(format!(
@@ -167,6 +201,7 @@ async fn find_by_field<M: Model>(field: &str, kind: &str, value: &str) -> Result
     };
 
     __query::<M>()
+        .use_write_connection()
         .filter(col(format!("{}.{}", M::META.table, column.name)).eq(value.to_owned()))
         .first()
         .await

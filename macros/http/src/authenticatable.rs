@@ -13,16 +13,18 @@ enum Role {
     Id,
     Password,
     RememberToken,
+    TwoFactor,
     Username,
     Email,
     EmailVerifiedAt,
 }
 
 impl Role {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::Id,
         Self::Password,
         Self::RememberToken,
+        Self::TwoFactor,
         Self::Username,
         Self::Email,
         Self::EmailVerifiedAt,
@@ -33,6 +35,7 @@ impl Role {
             Self::Id => "id",
             Self::Password => "password",
             Self::RememberToken => "remember_token",
+            Self::TwoFactor => "two_factor",
             Self::Username => "username",
             Self::Email => "email",
             Self::EmailVerifiedAt => "email_verified_at",
@@ -45,6 +48,7 @@ impl Role {
             Self::Id => ("the user's ID", "the ID field"),
             Self::Password => ("the user's password hash", "the hash field"),
             Self::RememberToken => ("the user's remember token", "the token field"),
+            Self::TwoFactor => ("the user's two-factor credentials", "the credentials field"),
             Self::Username => ("the user's username", "the username field"),
             Self::Email => ("the user's email address", "the address field"),
             Self::EmailVerifiedAt => ("when the user verified their email", "the field"),
@@ -185,12 +189,39 @@ pub(crate) fn expand(user: DeriveInput) -> syn::Result<TokenStream> {
     };
     let (impl_generics, type_generics, where_clause) = user.generics.split_for_impl();
 
+    let mut credentials = quote!();
+    let mut two_factor = quote!();
+    if let Some(field) = fields.find(Role::TwoFactor) {
+        let field = field_name(field);
+        let column = field.unraw().to_string();
+        let account = field_name(match fields.marked(Role::Username) {
+            Some(username) => username,
+            None => fields.require(Role::Email)?,
+        });
+        credentials = quote! {
+            const TWO_FACTOR_FIELD: Option<&'static str> = Some(#column);
+
+            fn two_factor(&self) -> Option<&::laravel::auth::TwoFactorCredentials> {
+                self.#field.as_deref()
+            }
+        };
+        two_factor = quote! {
+            #[automatically_derived]
+            impl #impl_generics ::laravel::auth::TwoFactorAuthenticatable for #name #type_generics #where_clause {
+                fn two_factor_account(&self) -> &str { &self.#account }
+            }
+        };
+    }
+
     Ok(quote! {
+        #two_factor
+
         #[automatically_derived]
         impl #impl_generics ::laravel::auth::Authenticatable for #name #type_generics #where_clause {
             type Id = #id_type;
 
             #login_field
+            #credentials
 
             fn auth_id(&self) -> #id_type {
                 ::std::clone::Clone::clone(&self.#id)

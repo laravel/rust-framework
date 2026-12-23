@@ -69,6 +69,7 @@ laravel-rust-macros.workspace = true
 laravel-rust-http-macros.workspace = true
 num-bigint.workspace = true
 percent-encoding.workspace = true
+qrcode.workspace = true
 redis = { workspace = true, optional = true }
 regex.workspace = true
 reqwest.workspace = true
