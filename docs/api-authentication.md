@@ -378,7 +378,9 @@ The app may now discard its copy of the token. Calling `auth.logout()` ends a br
 <a name="single-page-apps"></a>
 ## Authenticating single-page apps
 
-If your single-page app already signs users in through a `web` route, you may use that session on your `api` routes too. Call `stateful_api` in the `with_middleware` closure in `src/app.rs`. You don't need to enable tokens or create the tokens table if only your own frontend uses the API:
+If you are building a single-page app, such as a Next.js, Nuxt.js, React, or Vue frontend, that communicates with a Laravel API, you don't need personal access tokens. Instead, you may authenticate your frontend using Laravel's built-in cookie-based session authentication, which provides [CSRF protection](csrf.md) and keeps authentication credentials out of browser storage.
+
+To allow your frontend's session cookies to authenticate requests to `src/routes/api.rs`, call `stateful_api` in the `with_middleware` closure in `src/app.rs`. If only your own frontend calls the API, you don't need to enable `auth.tokens()` or create the `personal_access_tokens` table:
 
 ```rust
 Application::configure()
@@ -387,9 +389,7 @@ Application::configure()
     })
 ```
 
-Laravel runs the `web` group's cookie encryption, session, and [CSRF protection](csrf.md) middleware when the browser sends your session or remember cookie. Requests marked `Sec-Fetch-Site: cross-site` never use the session. If the request includes an `Authorization` header, Laravel ignores the cookies, even when the token is invalid or expired.
-
-Use your usual [login route](authentication.md#attempting-a-login) and protect your API routes with `Authenticate`. If the session expires, a protected API route returns a `401`. A `403` with `X-CSRF-Error: token-mismatch` means the client should refresh its CSRF token.
+Sign users in through your usual [login route](authentication.md#attempting-a-login) and protect your API routes with `Authenticate`. If a user's session expires, protected API routes return a `401` response so your frontend can redirect them to your login page.
 
 <a name="sharing-the-session"></a>
 ### Sharing a session across subdomains
