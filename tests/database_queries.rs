@@ -1528,7 +1528,7 @@ async fn postgres_inet_columns_hold_ip_addresses() -> laravel::Result<()> {
         .create("inet_logins", |table| {
             table.temporary();
             table.id();
-            table.raw_column("ip", "inet").nullable();
+            table.ip_address("ip").nullable();
         })
         .await?;
     let logins = || connection.table("inet_logins");

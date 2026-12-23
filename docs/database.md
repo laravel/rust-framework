@@ -600,7 +600,7 @@ db::query!("UPDATE orders SET payment_method = {method} WHERE id = {id}")
     .await?;
 ```
 
-For UUIDs and ULIDs, use `laravel::str::Uuid` and `laravel::str::Ulid`. A `Uuid` binds as a native UUID on PostgreSQL and as text on other databases, and a `Ulid` always binds as text. Store an `IpAddr` in the schema builder's `ip_address` column, or in a native `inet` column on PostgreSQL:
+For UUIDs and ULIDs, use `laravel::str::Uuid` and `laravel::str::Ulid`. A `Uuid` binds as a native UUID on PostgreSQL and as text on other databases, and a `Ulid` always binds as text. Use `IpAddr` to read and write `ip_address` columns, whether your database stores them as `inet` or text:
 
 ```rust
 use std::net::IpAddr;

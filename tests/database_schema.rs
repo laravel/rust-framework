@@ -191,7 +191,7 @@ fn column_types_compile_for_postgres() {
     assert_eq!(
         sql(&postgres().schema().create("types", types)),
         [
-            r#"create table "types" ("a" serial not null primary key, "b" smallint not null, "c" smallint not null, "d" integer not null, "e" bigint not null, "f" float(53) not null, "g" double precision not null, "h" char(2) not null, "i" text not null, "j" text not null, "k" text not null, "l" varchar(255) check ("l" in (E'x', E'y')) not null, "m" jsonb not null, "n" date not null, "o" timestamp(3) without time zone not null, "p" timestamp(6) without time zone not null, "q" time(6) without time zone not null, "r" time(6) with time zone not null, "s" timestamp(6) with time zone not null, "t" integer not null, "u" bytea not null, "v" bytea not null, "w" uuid not null, "x" varchar(26) not null, "y" varchar(45) not null, "z" varchar(17) not null, "aa" uuid not null, "ab" bytea not null, "taggable_type" varchar(255) not null, "taggable_id" bigint not null, "remember_token" varchar(100) null)"#,
+            r#"create table "types" ("a" serial not null primary key, "b" smallint not null, "c" smallint not null, "d" integer not null, "e" bigint not null, "f" float(53) not null, "g" double precision not null, "h" char(2) not null, "i" text not null, "j" text not null, "k" text not null, "l" varchar(255) check ("l" in (E'x', E'y')) not null, "m" jsonb not null, "n" date not null, "o" timestamp(3) without time zone not null, "p" timestamp(6) without time zone not null, "q" time(6) without time zone not null, "r" time(6) with time zone not null, "s" timestamp(6) with time zone not null, "t" integer not null, "u" bytea not null, "v" bytea not null, "w" uuid not null, "x" varchar(26) not null, "y" inet not null, "z" varchar(17) not null, "aa" uuid not null, "ab" bytea not null, "taggable_type" varchar(255) not null, "taggable_id" bigint not null, "remember_token" varchar(100) null)"#,
             r#"create index "types_taggable_type_taggable_id_index" on "types" ("taggable_type", "taggable_id")"#,
         ]
     );
@@ -1593,6 +1593,7 @@ async fn column_values_round_trip(db: Connection) -> laravel::Result<()> {
             table.time_tz("closes_at");
             table.uuid("token");
             table.ip_address("ip");
+            table.string("legacy_ip").length(45);
             table.mac_address("mac");
         })
         .await?;
@@ -1610,6 +1611,7 @@ async fn column_values_round_trip(db: Connection) -> laravel::Result<()> {
             closes_at: closes_at,
             token: "67e55044-10b1-426f-9247-bb680e5fe0c8".parse::<uuid::Uuid>()?,
             ip: "192.168.1.1".parse::<IpAddr>()?,
+            legacy_ip: "2001:db8::1",
             mac: "00:1b:44:11:3a:b7",
         })
         .await?;
@@ -1630,7 +1632,10 @@ async fn column_values_round_trip(db: Connection) -> laravel::Result<()> {
         Some("67e55044-10b1-426f-9247-bb680e5fe0c8")
     );
     assert_eq!(row().value::<IpAddr>("ip").await?, Some("192.168.1.1".parse()?));
-    assert_eq!(row().value::<String>("ip").await?.as_deref(), Some("192.168.1.1"));
+    assert_eq!(row().value::<IpAddr>("legacy_ip").await?, Some("2001:db8::1".parse()?));
+    if db.driver() != Driver::Postgres {
+        assert_eq!(row().value::<String>("ip").await?.as_deref(), Some("192.168.1.1"));
+    }
     assert_eq!(
         row().value::<String>("mac").await?.as_deref(),
         Some("00:1b:44:11:3a:b7")
