@@ -263,39 +263,38 @@ pub async fn disable(two_factor: TwoFactor<User>) -> laravel::Result<Redirect> {
 <a name="testing"></a>
 ## Testing
 
-To test a login without scanning a QR code, create a user with `TwoFactorCredentials::generate()` and submit the code returned by `current_code`. You may [fake the login event](events.md#testing-events) to check that Laravel waits for the second factor:
+To test logging in with two-factor authentication without scanning a QR code, create a user with `TwoFactorCredentials::generate()` and submit the code returned by `current_code`:
 
 ```rust
 use app::models::User;
-use laravel::auth::{TwoFactorCredentials, events::LoggedIn};
-use laravel::event;
+use laravel::auth::TwoFactorCredentials;
 use laravel::model::create;
 use laravel::testing::prelude::*;
 
 #[laravel::test]
 async fn a_login_requires_both_factors(app: Application) -> laravel::Result<()> {
     let credentials = TwoFactorCredentials::generate()?;
+
     let user = create!(User::factory() {
         password: "password",
         two_factor: &credentials,
     })
     .await?;
-    let events = event::fake().only::<LoggedIn<User>>();
 
-    let response = app.post("/login")
+    let response = app
+        .post("/login")
         .form([("email", user.email.as_str()), ("password", "password")])
         .await;
 
-    response.assert_redirect_to("/two-factor-challenge").assert_guest();
-    events.assert_not_dispatched::<LoggedIn<User>>();
+    response
+        .assert_redirect_to("/two-factor-challenge")
+        .assert_guest();
 
     app.post("/two-factor-challenge")
         .with_cookies_from(&response)
         .form([("code", credentials.current_code())])
         .await
         .assert_authenticated_as(&user);
-
-    events.assert_dispatched_times::<LoggedIn<User>>(1);
 
     Ok(())
 }
