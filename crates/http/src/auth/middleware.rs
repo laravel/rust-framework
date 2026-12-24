@@ -128,11 +128,12 @@ pub(super) fn reject_guest(parts: &Parts) -> Error {
 pub(super) fn reject_guest_without_scopes(parts: &Parts, scopes: &[String]) -> Error {
     #[cfg(feature = "database")]
     if parts.extensions.get::<super::ErasedGuestUser>().is_none()
-        && built_registry(parts).is_some_and(|registry| registry.accepts_tokens(&parts.extensions))
+        && let Some(registry) = built_registry(parts)
+        && registry.token_resource(parts).is_some()
     {
         let error = crate::http::request::bearer_token(&parts.headers).map(|_| "invalid_token");
 
-        return unauthenticated().with_header(http::header::WWW_AUTHENTICATE, super::tokens::challenge(error, scopes));
+        return unauthenticated().with_header(http::header::WWW_AUTHENTICATE, registry.challenge(parts, error, scopes));
     }
 
     #[cfg(not(feature = "database"))]

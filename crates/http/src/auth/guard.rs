@@ -73,6 +73,21 @@ impl<U: Authenticatable> ErasedGuard for Definition<U> {
         Box::pin(async move { Auth::<U>::of(request.parts()).await?.scopes().await })
     }
 
+    #[cfg(feature = "database")]
+    fn issued_token<'a>(
+        &'a self,
+        parts: &'a Parts,
+    ) -> BoxFuture<'a, Result<Option<Arc<dyn std::any::Any + Send + Sync>>>> {
+        Box::pin(async move {
+            let auth = Auth::<U>::of(parts).await?;
+            auth.user().await?;
+            Ok(match &auth.current().user {
+                Loaded::Limited(_, _, token) => token.clone(),
+                _ => None,
+            })
+        })
+    }
+
     fn user_type(&self) -> &'static str {
         std::any::type_name::<U>()
     }
@@ -257,7 +272,7 @@ pub(crate) fn user_token_can<U: Authenticatable>(user: &U, scope: &str) -> bool 
         let loaded = auth.current().user.clone();
         match loaded {
             Loaded::Token(loaded_user, token) if loaded_user.auth_id() == user.auth_id() => token.scopes.allows(scope),
-            Loaded::Limited(loaded_user, scopes) if loaded_user.auth_id() == user.auth_id() => scopes.allows(scope),
+            Loaded::Limited(loaded_user, scopes, _) if loaded_user.auth_id() == user.auth_id() => scopes.allows(scope),
             _ => true,
         }
     }
@@ -313,7 +328,7 @@ enum Guard<U: Authenticatable> {
     /// A route with a session and a session guard for `U`.
     Session(Stateful<U>),
     #[cfg(feature = "database")]
-    Bearer(LazyProvider<U>, Option<tokens::Bearer>),
+    Bearer(LazyProvider<U>, Option<tokens::Presented>),
     /// A route with a request guard or `acting_as`, plus the session guard's provider when `U` is
     /// the session guard's user type.
     Request(Option<LazyProvider<U>>),
@@ -364,8 +379,10 @@ enum Loaded<U> {
     User(Arc<U>),
     #[cfg(feature = "database")]
     Token(Arc<U>, Arc<PersonalAccessToken>),
+    /// A user whose scopes something other than a personal access token limits, with the token when
+    /// a [`BearerTokens`](tokens::BearerTokens) issuer accepted one.
     #[cfg(feature = "database")]
-    Limited(Arc<U>, Arc<Scopes>),
+    Limited(Arc<U>, Arc<Scopes>, Option<Arc<dyn std::any::Any + Send + Sync>>),
 }
 
 /// Whether a login and password are valid. An invalid check holds the user that the login belongs
@@ -526,10 +543,10 @@ impl<U: Authenticatable> Auth<U> {
             (definition, _) if preset.is_some() => Guard::Request(definition.map(lazy_provider)),
             (None, _) => return Err(super::no_session_guard::<U>()),
             #[cfg(feature = "database")]
-            (Some(definition), None) if registry.accepts_tokens(extensions) => {
-                let bearer = crate::http::request::bearer_token(&parts.headers).and_then(tokens::Bearer::parse);
-                Guard::Bearer(lazy_provider(definition), bearer)
-            }
+            (Some(definition), None) if let Some(resource) = registry.token_resource(parts) => Guard::Bearer(
+                lazy_provider(definition),
+                crate::http::request::bearer_token(&parts.headers).map(|token| registry.presented(token, resource)),
+            ),
             (Some(definition), None) if extensions.get::<super::middleware::StatefulGuest>().is_some() => {
                 Guard::Request(Some(lazy_provider(definition)))
             }
@@ -539,7 +556,7 @@ impl<U: Authenticatable> Auth<U> {
         let user = match preset {
             #[cfg(feature = "database")]
             Some(user) if let Some(scopes) = extensions.get::<Scopes>() => {
-                Loaded::Limited(Arc::new(user), Arc::new(scopes.clone()))
+                Loaded::Limited(Arc::new(user), Arc::new(scopes.clone()), None)
             }
             Some(user) => Loaded::User(Arc::new(user)),
             None if guest => Loaded::Guest,
@@ -570,7 +587,7 @@ impl<U: Authenticatable> Auth<U> {
             Loaded::Guest => return Ok(None),
             Loaded::User(user) => return Ok(Some(U::clone(&user))),
             #[cfg(feature = "database")]
-            Loaded::Token(user, _) | Loaded::Limited(user, _) => return Ok(Some(U::clone(&user))),
+            Loaded::Token(user, _) | Loaded::Limited(user, ..) => return Ok(Some(U::clone(&user))),
         }
 
         let user = self.load().await?;
@@ -612,7 +629,7 @@ impl<U: Authenticatable> Auth<U> {
         self.user().await?;
         Ok(match &self.current().user {
             Loaded::Token(_, token) => Some(token.scopes.clone()),
-            Loaded::Limited(_, scopes) => Some((**scopes).clone()),
+            Loaded::Limited(_, scopes, _) => Some((**scopes).clone()),
             Loaded::User(_) => Some(Scopes::All),
             Loaded::Guest | Loaded::NotYet => None,
         })
@@ -875,7 +892,7 @@ impl<U: Authenticatable> Auth<U> {
             #[cfg(feature = "database")]
             Loaded::Token(_, token) => Loaded::Token(updated, Arc::clone(token)),
             #[cfg(feature = "database")]
-            Loaded::Limited(_, abilities) => Loaded::Limited(updated, Arc::clone(abilities)),
+            Loaded::Limited(_, scopes, token) => Loaded::Limited(updated, Arc::clone(scopes), token.clone()),
             _ => Loaded::User(updated),
         };
         self.set_user(loaded);
@@ -965,12 +982,18 @@ impl<U: Authenticatable> Auth<U> {
             #[cfg(feature = "database")]
             Guard::Bearer(_, None) => return Ok(None),
             #[cfg(feature = "database")]
-            Guard::Bearer(provider, Some(bearer)) => {
+            Guard::Bearer(provider, Some(presented)) => {
                 let provider = provider.resolve().await?;
-                let Some((user, token)) = tokens::authenticate(&*provider, bearer).await? else {
+                let Some((user, accepted)) = presented.authenticate(&*provider).await? else {
                     return Ok(None);
                 };
-                self.set_user(Loaded::Token(Arc::new(user.clone()), Arc::new(token)));
+                let loaded = Arc::new(user.clone());
+                self.set_user(match accepted {
+                    tokens::Accepted::Personal(token) => Loaded::Token(loaded, Arc::new(token)),
+                    tokens::Accepted::Issued(issued) => {
+                        Loaded::Limited(loaded, Arc::new(issued.scopes), Some(issued.token))
+                    }
+                });
                 emit(UserAuthenticated { user: user.clone() }).await;
                 return Ok(Some(user));
             }

@@ -136,6 +136,7 @@ jobs:
             --test future_depth \
             --test relation_cycles \
             --test model_users \
+            --test oauth \
             --test feature_names \
             -- --include-ignored \
             --skip redis::cluster_connections_route_concurrent_commands_across_nodes \

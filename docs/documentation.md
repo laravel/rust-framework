@@ -66,6 +66,7 @@
     - [Email Verification](verification.md)
     - [Encryption](encryption.md)
     - [Hashing](hashing.md)
+    - [OAuth Server](oauth.md)
     - [Resetting Passwords](passwords.md)
     - [Social Login](social-login.md)
 - ## AI

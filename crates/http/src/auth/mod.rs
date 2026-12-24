@@ -38,7 +38,9 @@ pub use self::pages::{__Page, __PageKind};
 pub use self::policy::{Ability, Access, Authorizable, Decision};
 #[cfg(feature = "database")]
 #[doc(hidden)]
-pub use self::tokens::{Credential, TokenInsert, TokenStore, limit_scopes};
+pub use self::tokens::{
+    BearerTokens, Credential, IssuedToken, TokenInsert, TokenResource, TokenStore, limit_scopes, parse_id,
+};
 #[cfg(feature = "database")]
 pub use self::tokens::{NewAccessToken, PendingAccessToken, PersonalAccessToken, RequireScopes, Scopes, TokenConfig};
 #[doc(hidden)]
@@ -564,6 +566,8 @@ pub struct AuthConfig {
     guard: Option<Arc<dyn ErasedGuard>>,
     #[cfg(feature = "database")]
     tokens: Option<TokenConfig>,
+    #[cfg(feature = "database")]
+    issuer: Option<Arc<dyn BearerTokens>>,
     marks: pages::Marks,
     remember_for: Option<Duration>,
 }
@@ -661,6 +665,10 @@ impl AuthConfig {
 
 /// Framework-only helpers on [`AuthConfig`].
 pub trait AuthConfigInternals {
+    /// Accepts another issuer's bearer tokens wherever personal access tokens work.
+    #[cfg(feature = "database")]
+    fn accept_tokens_from(&mut self, issuer: Arc<dyn BearerTokens>);
+
     /// Builds the registry, along with any problems with the verification pages.
     ///
     /// # Errors
@@ -670,6 +678,11 @@ pub trait AuthConfigInternals {
 }
 
 impl AuthConfigInternals for AuthConfig {
+    #[cfg(feature = "database")]
+    fn accept_tokens_from(&mut self, issuer: Arc<dyn BearerTokens>) {
+        self.issuer = Some(issuer);
+    }
+
     fn finish(self) -> std::result::Result<(Registry, Vec<String>), Vec<String>> {
         if !self.marks.conflicts.is_empty() {
             return Err(self.marks.conflicts);
@@ -679,6 +692,13 @@ impl AuthConfigInternals for AuthConfig {
             return Err(vec!["personal access tokens need a user provider: register `auth.session::<Users>()` alongside `auth.tokens()`".into()]);
         }
 
+        #[cfg(feature = "database")]
+        if self.issuer.is_some() && self.guard.is_none() {
+            return Err(vec![
+                "OAuth needs a user provider: register `auth.session::<Users>()` in `with_auth`".into(),
+            ]);
+        }
+
         let verifies_emails = self.guard.as_ref().is_some_and(|guard| guard.verifies_emails());
         let problems = self.marks.pages.check_verification(verifies_emails);
 
@@ -686,6 +706,8 @@ impl AuthConfigInternals for AuthConfig {
             guard: self.guard,
             #[cfg(feature = "database")]
             tokens: self.tokens,
+            #[cfg(feature = "database")]
+            issuer: self.issuer,
             pages: self.marks.pages,
             remember_for: self.remember_for.unwrap_or(guard::DEFAULT_REMEMBER_LIFETIME),
         };
@@ -709,6 +731,8 @@ pub struct Registry {
     guard: Option<Arc<dyn ErasedGuard>>,
     #[cfg(feature = "database")]
     tokens: Option<TokenConfig>,
+    #[cfg(feature = "database")]
+    issuer: Option<Arc<dyn BearerTokens>>,
     pub pages: Pages,
     remember_for: Duration,
 }
@@ -758,13 +782,16 @@ impl Registry {
         Ok(config)
     }
 
+    /// What a bearer token must be for to authenticate this request, or `None` when the route
+    /// doesn't accept tokens.
     #[cfg(feature = "database")]
-    fn accepts_tokens(&self, extensions: &http::Extensions) -> bool {
+    fn token_resource(&self, parts: &http::request::Parts) -> Option<TokenResource> {
         use crate::routing::{CurrentRoute, Group};
         use crate::session::Session;
-        if self.tokens.is_none() {
-            return false;
+        if self.tokens.is_none() && self.issuer.is_none() {
+            return None;
         }
+        let extensions = &parts.extensions;
         let group = extensions.get::<CurrentRoute>().map(CurrentRoute::group).or_else(|| {
             crate::context::Context::with_current(|context| {
                 let route = context.request()?.current_route()?;
@@ -773,17 +800,44 @@ impl Registry {
             .flatten()
         });
         match group {
-            Some(Some(Group::Api)) => true,
-            Some(None) => extensions.get::<Session>().is_none(),
+            Some(Some(Group::Api)) => Some(TokenResource::Api),
+            Some(None) if extensions.get::<Session>().is_none() => {
+                let uri = extensions
+                    .get::<axum::extract::OriginalUri>()
+                    .map_or(&parts.uri, |original| &original.0);
+                Some(TokenResource::Route(uri.path().to_owned()))
+            }
             // Global middleware run before the route is known, and a user they load from a token would stay...
             // logged in on a `web` route...
-            Some(Some(Group::Web)) | None => false,
+            Some(None | Some(Group::Web)) | None => None,
         }
+    }
+
+    #[cfg(feature = "database")]
+    fn presented(&self, token: &str, resource: TokenResource) -> tokens::Presented {
+        tokens::Presented {
+            personal: self.tokens.as_ref().and_then(|_| tokens::Bearer::parse(token)),
+            issuer: self
+                .issuer
+                .as_ref()
+                .map(|issuer| (Arc::clone(issuer), token.to_owned(), resource)),
+        }
+    }
+
+    /// The `Bearer` challenge for a request to a route that needs `scopes`.
+    #[cfg(feature = "database")]
+    fn challenge(&self, parts: &http::request::Parts, error: Option<&str>, scopes: &[String]) -> String {
+        let parameter = self
+            .issuer
+            .as_ref()
+            .and_then(|issuer| issuer.challenge(&self.token_resource(parts)?, scopes));
+
+        tokens::challenge(error, parameter, scopes)
     }
 
     fn request_guard(&self, request: &Request) -> Option<&Arc<dyn ErasedGuard>> {
         #[cfg(feature = "database")]
-        if self.accepts_tokens(&request.parts().extensions) {
+        if self.token_resource(request.parts()).is_some() {
             return self.guard.as_ref();
         }
         request.extension::<crate::session::Session>()?;
@@ -848,6 +902,13 @@ pub(crate) trait ErasedGuard: Any + Send + Sync {
     #[cfg(feature = "database")]
     fn scopes<'a>(&'a self, request: &'a Request) -> BoxFuture<'a, Result<Option<Scopes>>>;
 
+    /// The record of the token that a [`BearerTokens`] issuer accepted for this request.
+    #[cfg(feature = "database")]
+    fn issued_token<'a>(
+        &'a self,
+        parts: &'a http::request::Parts,
+    ) -> BoxFuture<'a, Result<Option<Arc<dyn Any + Send + Sync>>>>;
+
     /// The name of the guard's user type.
     fn user_type(&self) -> &'static str;
 
@@ -903,6 +964,26 @@ pub async fn user_id(request: &Request) -> Result<Option<(serde_json::Value, &'s
     let guard = registry.guard()?;
 
     Ok(guard.user_id(request).await?.map(|id| (id, guard.id_column())))
+}
+
+/// The record of type `T` of the token that a [`BearerTokens`] issuer accepted for this request, or
+/// `None` when something else authenticated the request.
+///
+/// # Errors
+///
+/// Fails when there's no session guard, or the user can't be loaded.
+#[cfg(feature = "database")]
+pub async fn issued_token<T: Send + Sync + 'static>(parts: &http::request::Parts) -> Result<Option<Arc<T>>> {
+    let registry = services(&parts.extensions)?.resolve::<Registry>().await?;
+    if parts.extensions.get::<ErasedRequestUser>().is_some() || registry.token_resource(parts).is_none() {
+        return Ok(None);
+    }
+
+    Ok(registry
+        .guard()?
+        .issued_token(parts)
+        .await?
+        .and_then(|token| token.downcast().ok()))
 }
 
 /// Returns `Ok(true)` when the request has a logged-in user, for `#[validate(authenticated)]`. A

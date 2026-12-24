@@ -88,6 +88,7 @@ const LAYERS: &[(&str, &[&[&str]])] = &[
     ("schedule", &[&["process"], &["schedule"]]),
     ("search", &[&["search"]]),
     ("ai", &[&["ai"]]),
+    ("oauth", &[&["oauth"]]),
     ("workflow", &[&["workflow"]]),
 ];
 

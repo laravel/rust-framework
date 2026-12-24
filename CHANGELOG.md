@@ -2,6 +2,10 @@
 
 ## [Unreleased](https://github.com/laravel/rust-framework/compare/v0.5.0...0.x)
 
+### OAuth server
+
+Enable the `oauth` feature and call `app.oauth()` to let [other apps act for your users](docs/oauth.md) with their approval. Apps such as Claude register themselves, users approve them on a page you can replace, and `Authenticate` and `RequireScopes` accept their tokens. Use `Grant` to list and disconnect a user's apps.
+
 ### Laravel Cloud error monitoring
 
 When you turn on error monitoring for an environment on [Laravel Cloud](https://laravel.com/cloud), Laravel now [sends server errors and panics](docs/errors.md#reporting-errors) to the environment's Issues page with their stack traces, even when `APP_DEBUG=false`. Reports from requests also include the URL, route, and headers, with sensitive headers such as `Authorization` and `Cookie` redacted. Reports from commands include the command line, with options such as `--password` and `--token` redacted. [#1369](https://github.com/laravel/rust-framework/pull/1369), [#1372](https://github.com/laravel/rust-framework/pull/1372)

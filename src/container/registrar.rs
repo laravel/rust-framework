@@ -77,6 +77,8 @@ pub struct Registrar {
     pub(crate) search: crate::search::Drivers,
     #[cfg(feature = "ai")]
     pub(crate) ai: crate::ai::Drivers,
+    #[cfg(feature = "oauth")]
+    pub(crate) oauth: Option<crate::oauth::OAuthConfig>,
     pub(crate) routing: Routing,
     pub(crate) middleware: MiddlewareConfig,
     #[cfg(feature = "reverb")]
@@ -120,6 +122,8 @@ impl Registrar {
             search: crate::search::Drivers::default(),
             #[cfg(feature = "ai")]
             ai: crate::ai::Drivers::default(),
+            #[cfg(feature = "oauth")]
+            oauth: None,
             routing: Routing::default(),
             middleware: MiddlewareConfig::default(),
             #[cfg(feature = "reverb")]
@@ -282,6 +286,27 @@ impl Registrar {
     #[cfg(feature = "ai")]
     pub const fn ai(&mut self) -> &mut crate::ai::Drivers {
         &mut self.ai
+    }
+
+    /// Turns on the OAuth server and returns its settings, to offer scopes and choose the page where
+    /// users approve apps. See [`OAuthConfig`](crate::oauth::OAuthConfig).
+    ///
+    /// ```
+    /// use laravel::{container::Registrar, foundation::ServiceProvider};
+    ///
+    /// struct Orders;
+    ///
+    /// impl ServiceProvider for Orders {
+    ///     fn register(&self, app: &mut Registrar) {
+    ///         app.oauth()
+    ///             .scope("orders:read", "View your orders")
+    ///             .scope("orders:create", "Place orders for you");
+    ///     }
+    /// }
+    /// ```
+    #[cfg(feature = "oauth")]
+    pub fn oauth(&mut self) -> &mut crate::oauth::OAuthConfig {
+        self.oauth.get_or_insert_default()
     }
 
     /// Returns the workflow store drivers, to register a named store that keeps workflow runs. The

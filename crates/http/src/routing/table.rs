@@ -184,6 +184,12 @@ pub struct RouteTable {
     handlers: HashMap<HandlerId, Vec<usize>>,
     /// For each name that a template's `route("..")` accepts, the handlers it can mean.
     names: HashMap<&'static str, Vec<HandlerId>>,
+    ungrouped: matchit::Router<()>,
+}
+
+/// Whether a route in no group handles `path`.
+pub fn is_ungrouped(table: &RouteTable, path: &str) -> bool {
+    table.ungrouped.at(path).is_ok()
 }
 
 impl RouteTable {
@@ -608,6 +614,12 @@ fn partition(files: RouteFiles, middleware: &MiddlewareConfig) -> (RouteTable, I
 
     for (order, route) in files.routes.into_iter().enumerate() {
         table.record(&route, middleware);
+        if route.group.is_none() {
+            for path in super::pattern::paths(&route.uri).unwrap_or_default() {
+                // Another method's route may have the same path, and `check` reports invalid ones...
+                let _ = table.ungrouped.insert(path, ());
+            }
+        }
         domains
             .entry(route.domain.clone())
             .or_default()
