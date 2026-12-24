@@ -371,7 +371,10 @@ async fn scopes_limit_what_a_token_may_do() -> laravel::Result<()> {
         .token(&reader)
         .await
         .assert_forbidden()
-        .assert_header_missing("www-authenticate")
+        .assert_header(
+            "www-authenticate",
+            r#"Bearer error="insufficient_scope", scope="orders:create orders:admin""#,
+        )
         .assert_see("Invalid scope provided.");
     app.get("/api/orders").token(&admin).await.assert_forbidden();
     app.post("/api/orders").token(&admin).await.assert_ok();
@@ -380,6 +383,104 @@ async fn scopes_limit_what_a_token_may_do() -> laravel::Result<()> {
 
     app.get("/api/can-cancel").token(&reader).await.assert_see("false");
     app.get("/api/can-cancel").token(&admin).await.assert_see("true");
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn routes_without_a_group_or_session_accept_tokens() -> laravel::Result<()> {
+    let (app, taylor, _) = with_users(configure().with_routing(|routing, _| {
+        routing.routes(|route| {
+            route.post("/rpc/user", me).middleware(Authenticate);
+            route
+                .post("/rpc/orders", me)
+                .middleware(RequireScopes::all(["orders:read", "orders:create"]));
+            route
+                .post("/rpc/quoted", me)
+                .middleware(RequireScopes::all(["orders:read", r#"say "hi""#]));
+        });
+    }))
+    .await?;
+    let admin = token_for(&app, &taylor, &["orders:read", "orders:create"]).await?;
+    let reader = token_for(&app, &taylor, &["orders:read"]).await?;
+
+    app.post("/rpc/user")
+        .token(&reader)
+        .await
+        .assert_ok()
+        .assert_see(&taylor.email)
+        .assert_header_missing("set-cookie");
+    app.post("/rpc/user")
+        .await
+        .assert_unauthorized()
+        .assert_header("www-authenticate", "Bearer");
+    app.post("/rpc/orders").token(&admin).await.assert_ok();
+    app.post("/rpc/orders")
+        .token(&reader)
+        .await
+        .assert_forbidden()
+        .assert_header(
+            "www-authenticate",
+            r#"Bearer error="insufficient_scope", scope="orders:read orders:create""#,
+        );
+    app.post("/rpc/orders")
+        .await
+        .assert_unauthorized()
+        .assert_header("www-authenticate", r#"Bearer scope="orders:read orders:create""#);
+    app.post("/rpc/orders")
+        .token("invalid")
+        .await
+        .assert_unauthorized()
+        .assert_header(
+            "www-authenticate",
+            r#"Bearer error="invalid_token", scope="orders:read orders:create""#,
+        );
+    app.post("/rpc/quoted")
+        .await
+        .assert_unauthorized()
+        .assert_header("www-authenticate", "Bearer");
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_request_guards_scopes_limit_its_user() -> laravel::Result<()> {
+    struct ApiKeys;
+
+    impl laravel::auth::RequestGuard for ApiKeys {
+        type User = User;
+
+        async fn user(&self, request: &mut Request) -> laravel::Result<Option<User>> {
+            let scopes: Scopes = ["orders:read"].into_iter().collect();
+            request.extensions_mut().insert(scopes);
+
+            User::find(1).await
+        }
+    }
+
+    let (app, ..) = with_users(
+        configure()
+            .with_services(|services| {
+                services.instance(ApiKeys);
+            })
+            .with_routing(|routing, _| {
+                routing.api(|route| {
+                    route.middleware(Authenticate::via::<ApiKeys>()).group(|route| {
+                        route.get("/keys/can-cancel", can_cancel);
+                        route
+                            .post("/keys/orders", || async { "created" })
+                            .middleware(RequireScopes::all(["orders:create"]));
+                    });
+                });
+            }),
+    )
+    .await?;
+
+    app.post("/api/keys/orders")
+        .await
+        .assert_forbidden()
+        .assert_header_missing("www-authenticate");
+    app.get("/api/keys/can-cancel").await.assert_see("false");
 
     Ok(())
 }

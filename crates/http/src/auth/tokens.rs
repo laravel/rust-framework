@@ -17,27 +17,24 @@ use crate::http::{Middleware, Next, Request, Response};
 use crate::str::try_random;
 use crate::time::Timestamp;
 
-#[derive(Debug, Clone)]
-pub struct PresetScopes(pub Scopes);
-
-impl PresetScopes {
-    /// Limit the scopes of the test user on this request.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the test hasn't set a user with `acting_as`.
-    #[track_caller]
-    pub fn set(extensions: &mut http::Extensions, scopes: impl IntoIterator<Item = impl AsRef<str>>) {
-        assert!(
-            extensions.get::<super::ErasedRequestUser>().is_some(),
-            "`with_scopes` limits the `acting_as` user: call `acting_as(&user)` first"
-        );
-        extensions.insert(Self(names(scopes).collect()));
-    }
+/// Limit the scopes of the test user on this request.
+///
+/// # Panics
+///
+/// Panics if the test hasn't set a user with `acting_as`.
+#[track_caller]
+pub fn limit_scopes(extensions: &mut http::Extensions, scopes: impl IntoIterator<Item = impl AsRef<str>>) {
+    assert!(
+        extensions.get::<super::ErasedRequestUser>().is_some(),
+        "`with_scopes` limits the `acting_as` user: call `acting_as(&user)` first"
+    );
+    extensions.insert(names(scopes).collect::<Scopes>());
 }
 
-/// Require token scopes in addition to the user's normal permissions. Guests get a `401` on API
-/// routes. A token without the required scopes gets a `403`. Sessions have every scope.
+/// Require token scopes in addition to the user's normal permissions. Guests get a `401` on routes
+/// that accept tokens. A token without the required scopes gets a `403`. Sessions have every scope.
+/// Both responses name the required scopes in their `WWW-Authenticate` challenge, so a client knows
+/// what to ask for.
 ///
 /// ```no_run
 /// # use laravel::routing::Router;
@@ -75,10 +72,10 @@ fn names(scopes: impl IntoIterator<Item = impl AsRef<str>>) -> impl Iterator<Ite
 
 impl Middleware for RequireScopes {
     async fn handle(&self, request: Request, next: Next) -> Result<Response> {
-        let scopes = if request.extension::<super::ErasedRequestUser>().is_some() {
-            request
-                .extension::<PresetScopes>()
-                .map_or(Scopes::All, |preset| preset.0.clone())
+        let (Requirement::All(required) | Requirement::Any(required)) = &self.0;
+        let guarded = request.extension::<super::ErasedRequestUser>().is_some();
+        let scopes = if guarded {
+            request.extension::<Scopes>().cloned().unwrap_or(Scopes::All)
         } else {
             let registry = super::services(&request.parts().extensions)?
                 .resolve::<Registry>()
@@ -87,17 +84,47 @@ impl Middleware for RequireScopes {
                 .guard()?
                 .scopes(&request)
                 .await?
-                .ok_or_else(|| super::middleware::reject_guest(request.parts()))?
+                .ok_or_else(|| super::middleware::reject_guest_without_scopes(request.parts(), required))?
         };
         let allowed = match &self.0 {
             Requirement::All(required) => required.iter().all(|scope| scopes.allows(scope)),
             Requirement::Any(required) => required.iter().any(|scope| scopes.allows(scope)),
         };
         if !allowed {
-            return Err(crate::abort_with(403, "Invalid scope provided."));
+            let error = crate::abort_with(403, "Invalid scope provided.");
+            if guarded {
+                return Err(error);
+            }
+            return Err(error.with_header(
+                http::header::WWW_AUTHENTICATE,
+                challenge(Some("insufficient_scope"), required),
+            ));
         }
         Ok(next.run(request).await)
     }
+}
+
+/// A `Bearer` challenge with an error code and the scopes that the route needs. The scopes are
+/// separated by spaces inside a quoted string, so it names none when one can't be written there.
+pub(super) fn challenge(error: Option<&str>, scopes: &[String]) -> String {
+    let nameable = |scope: &String| {
+        !scope.is_empty()
+            && scope
+                .bytes()
+                .all(|byte| byte.is_ascii_graphic() && !matches!(byte, b'"' | b'\\'))
+    };
+    let mut parameters = Vec::new();
+    if let Some(error) = error {
+        parameters.push(format!(r#"error="{error}""#));
+    }
+    if !scopes.is_empty() && scopes.iter().all(nameable) {
+        parameters.push(format!(r#"scope="{}""#, scopes.join(" ")));
+    }
+    if parameters.is_empty() {
+        return "Bearer".to_owned();
+    }
+
+    format!("Bearer {}", parameters.join(", "))
 }
 
 /// The settings of personal access tokens, which [`AuthConfig::tokens`](super::AuthConfig::tokens)

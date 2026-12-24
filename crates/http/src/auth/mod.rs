@@ -38,7 +38,7 @@ pub use self::pages::{__Page, __PageKind};
 pub use self::policy::{Ability, Access, Authorizable, Decision};
 #[cfg(feature = "database")]
 #[doc(hidden)]
-pub use self::tokens::{Credential, PresetScopes, TokenInsert, TokenStore};
+pub use self::tokens::{Credential, TokenInsert, TokenStore, limit_scopes};
 #[cfg(feature = "database")]
 pub use self::tokens::{NewAccessToken, PendingAccessToken, PersonalAccessToken, RequireScopes, Scopes, TokenConfig};
 #[doc(hidden)]
@@ -543,8 +543,9 @@ pub trait RequestGuard: Send + Sync + 'static {
 
     /// The user the request authenticates as, or `None` when it doesn't authenticate anyone.
     ///
-    /// Add verified credentials such as token scopes to [`Request::extensions_mut`] only when
-    /// returning `Some`. A fallback guard may authenticate a different user after `None`.
+    /// To limit the user to a credential's scopes, insert its [`Scopes`] into
+    /// [`Request::extensions_mut`]. Add scopes and other verified credentials only when returning
+    /// `Some`. A fallback guard may authenticate a different user after `None`.
     ///
     /// # Errors
     ///
@@ -596,8 +597,9 @@ impl AuthConfig {
         self
     }
 
-    /// Accept personal access tokens for the session guard's users on routes in the `api` group.
-    /// Call [`TokenConfig::prefix`] on the returned settings to give new tokens a recognizable prefix.
+    /// Accept personal access tokens for the session guard's users on routes in the `api` group, and
+    /// on routes that have neither a group nor a session. Call [`TokenConfig::prefix`] on the
+    /// returned settings to give new tokens a recognizable prefix.
     #[cfg(feature = "database")]
     pub fn tokens(&mut self) -> &mut TokenConfig {
         self.tokens.get_or_insert_with(TokenConfig::default)
@@ -759,23 +761,24 @@ impl Registry {
     #[cfg(feature = "database")]
     fn accepts_tokens(&self, extensions: &http::Extensions) -> bool {
         use crate::routing::{CurrentRoute, Group};
+        use crate::session::Session;
         if self.tokens.is_none() {
             return false;
         }
-        let group = extensions
-            .get::<CurrentRoute>()
-            .and_then(CurrentRoute::group)
-            .or_else(|| {
-                crate::context::Context::with_current(|context| {
-                    context
-                        .request()?
-                        .current_route()?
-                        .downcast_ref::<CurrentRoute>()?
-                        .group()
-                })
-                .flatten()
-            });
-        group == Some(Group::Api)
+        let group = extensions.get::<CurrentRoute>().map(CurrentRoute::group).or_else(|| {
+            crate::context::Context::with_current(|context| {
+                let route = context.request()?.current_route()?;
+                Some(route.downcast_ref::<CurrentRoute>()?.group())
+            })
+            .flatten()
+        });
+        match group {
+            Some(Some(Group::Api)) => true,
+            Some(None) => extensions.get::<Session>().is_none(),
+            // Global middleware run before the route is known, and a user they load from a token would stay...
+            // logged in on a `web` route...
+            Some(Some(Group::Web)) | None => false,
+        }
     }
 
     fn request_guard(&self, request: &Request) -> Option<&Arc<dyn ErasedGuard>> {

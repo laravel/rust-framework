@@ -16,7 +16,7 @@ use super::events::{
 };
 use super::{Ability, Authenticatable, ErasedGuard, Provider, Registry, ResolveProvider, SESSION_KEY};
 #[cfg(feature = "database")]
-use super::{PersonalAccessToken, PresetScopes, Scopes, tokens};
+use super::{PersonalAccessToken, Scopes, tokens};
 use crate::container::Services;
 use crate::context::Internals;
 use crate::cookie::{Cookie, EncryptCookies, QueuedCookies, Removal};
@@ -538,8 +538,8 @@ impl<U: Authenticatable> Auth<U> {
 
         let user = match preset {
             #[cfg(feature = "database")]
-            Some(user) if let Some(scopes) = extensions.get::<PresetScopes>() => {
-                Loaded::Limited(Arc::new(user), Arc::new(scopes.0.clone()))
+            Some(user) if let Some(scopes) = extensions.get::<Scopes>() => {
+                Loaded::Limited(Arc::new(user), Arc::new(scopes.clone()))
             }
             Some(user) => Loaded::User(Arc::new(user)),
             None if guest => Loaded::Guest,
@@ -977,7 +977,8 @@ impl<U: Authenticatable> Auth<U> {
             Guard::Stateless(_) => {
                 return Err(crate::error::fail(
                     "can't authenticate the user: this route has no request guard and no session; add \
-                     `Authenticate::via::<G>()` to the route, or move it to the `web` group",
+                     `Authenticate::via::<G>()` to the route, turn on personal access tokens with \
+                     `auth.tokens()`, or move the route to the `web` group",
                 ));
             }
         };

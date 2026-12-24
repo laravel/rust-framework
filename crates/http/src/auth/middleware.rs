@@ -71,9 +71,9 @@ impl Middleware for StatefulApi {
 }
 
 /// Middleware that requires an authenticated user. When you enable personal access tokens in
-/// `with_auth`, it accepts bearer tokens on `api` routes and sends a `WWW-Authenticate: Bearer`
-/// challenge to guests. If the client sent a rejected bearer token, the challenge includes
-/// `error="invalid_token"`.
+/// `with_auth`, it accepts bearer tokens on `api` routes, and on routes that have neither a group nor
+/// a session. There it sends a `WWW-Authenticate: Bearer` challenge to guests. If the client sent a
+/// rejected bearer token, the challenge includes `error="invalid_token"`.
 ///
 /// It sends a guest to the handler marked [`#[laravel::auth::page(login)]`](macro@super::page). For a `GET`
 /// request, the session remembers the page for [`Redirect::intended`]. A request that expects
@@ -119,20 +119,23 @@ pub fn unauthenticated() -> Error {
 /// A request guard supplies its own challenge, even when the application also accepts personal access tokens.
 #[track_caller]
 pub(super) fn reject_guest(parts: &Parts) -> Error {
+    reject_guest_without_scopes(parts, &[])
+}
+
+/// Rejects a guest on a route that needs `scopes`, which the challenge names.
+#[track_caller]
+pub(super) fn reject_guest_without_scopes(parts: &Parts, scopes: &[String]) -> Error {
     #[cfg(feature = "database")]
     if parts.extensions.get::<super::ErasedGuestUser>().is_none()
         && built_registry(parts).is_some_and(|registry| registry.accepts_tokens(&parts.extensions))
     {
-        let challenge = match crate::http::request::bearer_token(&parts.headers) {
-            Some(_) => r#"Bearer error="invalid_token""#,
-            None => "Bearer",
-        };
+        let error = crate::http::request::bearer_token(&parts.headers).map(|_| "invalid_token");
 
-        return unauthenticated().with_header(http::header::WWW_AUTHENTICATE, challenge);
+        return unauthenticated().with_header(http::header::WWW_AUTHENTICATE, super::tokens::challenge(error, scopes));
     }
 
     #[cfg(not(feature = "database"))]
-    let _ = parts;
+    let _ = (parts, scopes);
 
     unauthenticated()
 }
