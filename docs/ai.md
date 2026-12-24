@@ -644,8 +644,10 @@ When an agent needs per-invocation state, dynamic instructions, or custom loop h
 use laravel::ai::{self, Agent};
 use laravel::prelude::*;
 
+use crate::models::User;
+
 pub struct BillingAgent {
-    pub account_id: i64,
+    pub user: User,
 }
 
 #[ai::agent(
@@ -656,7 +658,7 @@ pub struct BillingAgent {
 )]
 impl Agent for BillingAgent {
     fn instructions(&self) -> String {
-        format!("You assist account #{} with invoices and refunds.", self.account_id)
+        format!("You help {} with invoices and refunds.", self.user.name)
     }
 }
 ```
@@ -685,7 +687,7 @@ use laravel::ai::Agent;
 
 use crate::ai::agents::BillingAgent;
 
-let response = BillingAgent { account_id: 42 }
+let response = BillingAgent { user }
     .prompt("Why was my invoice higher this month?")
     .model("claude-opus-5-5")
     .max_steps(5)
@@ -699,7 +701,7 @@ use laravel::ai::{Agent, Attachment};
 
 use crate::ai::agents::BillingAgent;
 
-let response = BillingAgent { account_id: 42 }
+let response = BillingAgent { user }
     .prompt("Review the line items on this invoice.")
     .attach(Attachment::from_storage("invoices/2026-04.pdf"))
     .await?;
@@ -710,7 +712,7 @@ let response = BillingAgent { account_id: 42 }
 `Response<T>` holds the parsed `output` (`String` for plain-text agents, or your [structured output](#structured-output) type) alongside the raw final-step `text`, any model `reasoning`, `citations` collected from web search tools, and the `provider` and `model` that answered:
 
 ```rust
-let response = BillingAgent { account_id: 42 }
+let response = BillingAgent { user }
     .prompt("Why was my invoice higher this month?")
     .await?;
 
@@ -1664,8 +1666,10 @@ When blanket approval is too strict, pass a predicate with `approve = predicate`
 
 ```rust
 use laravel::ai::{self, Approval};
+use laravel::prelude::*;
 
 use crate::models::Order;
+use crate::policies::order::OrderPolicy;
 
 /// Issue a refund for an order.
 #[ai::tool(approve = requires_confirmation)]
@@ -1674,14 +1678,9 @@ async fn issue_refund(
     order_id: u64,
     amount: u64,
 ) -> laravel::Result<String> {
-    let order = Order::query()
-        .filter(Order::account_id.eq(agent.account_id))
-        .find_or_fail(order_id as i64)
-        .await?;
+    let order = Order::find_or_fail(order_id).await?;
 
-    if amount > order.refundable_amount {
-        return Err(laravel::abort_with(422, "The refund is more than the order allows."));
-    }
+    agent.user.authorize(OrderPolicy::refund, &order).await?;
 
     // Process the refund...
 
@@ -1702,7 +1701,7 @@ fn requires_confirmation(
 }
 ```
 
-Approval asks someone to confirm a tool call, but it doesn't check whether they're allowed to make it. Anyone who can submit the decisions can run the tool, so enforce permissions and limits inside the tool itself. For example, `issue_refund` only finds orders that belong to the agent's account, and it refuses to refund more than the order allows. If a particular person must sign off, such as a finance manager, collect the decision on a route that only they can use. To learn more, check out the section on [combining approvals with workflows](#combining-approvals-with-workflows).
+Approving a tool call doesn't check that the user is allowed to perform the action, so authorize the action inside the tool, as you would in a route handler. In this example, the `refund` method of `OrderPolicy` decides whether the user may refund the order. To learn more about writing policies, check out the [authorization guide](authorization.md#writing-policies).
 
 You can also override a tool's approval setting per agent in `fn tools(&self)` using `.without_approval()` or `.require_approval(...)`:
 
@@ -1720,7 +1719,7 @@ fn tools(&self) -> Tools<Self> {
 When a gated tool is called, `prompt().await` pauses cleanly without executing the tool, sets `response.is_awaiting_approval()` to `true`, and populates `response.pending_approvals`. Each `PendingApproval` gives you the tool call's `id`, `tool` name, proposed `arguments`, and optional `reason`:
 
 ```rust
-let response = BillingAgent { account_id: user.account_id }
+let response = BillingAgent { user: user.clone() }
     .for_user(&user)
     .prompt("Refund $120 on order #99.")
     .await?;
@@ -1741,7 +1740,7 @@ let decisions = Decisions::new()
     .with("call_abc", Decision::approve())
     .with("call_def", Decision::reject("The invoice must be retained."));
 
-let response = BillingAgent { account_id: user.account_id }
+let response = BillingAgent { user: user.clone() }
     .for_user(&user)
     .resume(conversation_id)
     .approvals(decisions)
@@ -1762,14 +1761,14 @@ let decisions = Decisions::approve("call_abc")
     .reject_remaining("Not approved.");
 ```
 
-Laravel runs the tool with the edited arguments without calling the tool's `approve` predicate again. Accept edits only from reviewers you trust to choose the arguments.
+Laravel runs the tool with the edited arguments without calling the tool's `approve` predicate again.
 
 For single-call or bulk cases, `Decisions::approve(id)`, `Decisions::approve_all()`, `Decisions::reject(id, reason)`, and `Decisions::reject_all(reason)` provide concise shorthands.
 
 If you aren't using database conversations, store `paused.messages` yourself (for example, in the session or cache) and pass them back to `resume_approvals`:
 
 ```rust
-let final_response = BillingAgent { account_id: user.account_id }
+let final_response = BillingAgent { user }
     .resume_approvals(paused.messages, decisions)
     .await?;
 ```
@@ -1781,7 +1780,7 @@ During [streaming](#streaming), a pause emits a `tool_approval_request` event on
 <a name="complete-approval-flow"></a>
 ### Complete approval flow
 
-In a web application, a single chat endpoint can handle both new user messages and approval decisions for an existing conversation, so users can confirm the actions they asked the agent to take. The handler below loads the authenticated user's conversation, submits either the new message or the user's approval decisions, and returns the updated state to your frontend:
+In a web application, a single chat endpoint can handle both new user messages and approval decisions for an existing conversation. The handler below loads the authenticated user's conversation, submits either the new message or the user's approval decisions, and returns the updated state to your frontend:
 
 ```rust
 use std::collections::HashMap;
@@ -1789,39 +1788,16 @@ use std::collections::HashMap;
 use laravel::ai::{Agent, Decision, Decisions};
 use laravel::auth::Authenticated;
 use laravel::prelude::*;
-use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::ai::BillingAgent;
 use crate::models::User;
 
-#[derive(Serialize, Deserialize, Enum)]
-#[serde(rename_all = "snake_case")]
-pub enum Action {
-    Approve,
-    Reject,
-}
-
-#[laravel::input]
-pub struct Confirmation {
-    pub action: Action,
-    pub reason: Option<String>,
-}
-
-impl From<Confirmation> for Decision {
-    fn from(confirmation: Confirmation) -> Self {
-        match confirmation.action {
-            Action::Approve => Decision::approve(),
-            Action::Reject => Decision::reject(confirmation.reason.unwrap_or_default()),
-        }
-    }
-}
-
 #[laravel::input]
 #[validate(authenticated)]
 pub struct ChatInput {
     pub message: Option<String>,
-    pub decisions: Option<HashMap<String, Confirmation>>,
+    pub decisions: Option<HashMap<String, bool>>,
 }
 
 pub async fn chat(
@@ -1829,14 +1805,17 @@ pub async fn chat(
     Params(conversation_id): Params<String>,
     Valid(input): Valid<ChatInput>,
 ) -> laravel::Result<Json<serde_json::Value>> {
-    let agent = BillingAgent { account_id: user.account_id }
+    let agent = BillingAgent { user: user.clone() }
         .for_user(&user)
         .resume(conversation_id);
 
     let response = if let Some(decisions) = input.decisions {
         let decisions: Decisions = decisions
             .into_iter()
-            .map(|(id, confirmation)| (id, confirmation.into()))
+            .map(|(id, approved)| match approved {
+                true => (id, Decision::approve()),
+                false => (id, Decision::reject("The user declined.")),
+            })
             .collect();
 
         agent.approvals(decisions).await?
@@ -1855,23 +1834,16 @@ pub async fn chat(
 }
 ```
 
-When the response status is `awaiting_approval`, your frontend renders the pending calls in `approvals` and posts the user's choices back to the same endpoint keyed by tool call ID:
+When the response status is `awaiting_approval`, your frontend renders the pending calls in `approvals` and posts the user's choices back to the same endpoint, with `true` or `false` for each tool call ID:
 
 ```json
 {
     "decisions": {
-        "call_abc": {
-            "action": "approve"
-        },
-        "call_def": {
-            "action": "reject",
-            "reason": "The invoice must be retained."
-        }
+        "call_abc": true,
+        "call_def": false
     }
 }
 ```
-
-The input's `Action` enum lists only `Approve` and `Reject`, because `Decision` also has an `edit` action that would let the browser replace the tool's arguments. Accept edits only on routes for trusted reviewers.
 
 <a name="combining-approvals-with-workflows"></a>
 ### Combining approvals with workflows
@@ -1884,10 +1856,11 @@ use laravel::queue::Queueable;
 use laravel::workflow::{Run, workflow};
 
 use crate::ai::BillingAgent;
+use crate::models::User;
 
 #[derive(Queueable)]
 pub struct ProcessRefund {
-    pub account_id: i64,
+    pub user: User,
     pub order_id: u64,
 }
 
@@ -1897,7 +1870,7 @@ impl ProcessRefund {
         let paused = run
             .step(
                 "draft refund",
-                BillingAgent { account_id: self.account_id }
+                BillingAgent { user: self.user.clone() }
                     .prompt(format!("Refund order #{}", self.order_id)),
             )
             .await?;
@@ -1915,7 +1888,7 @@ impl ProcessRefund {
 
             run.step(
                 "finish refund",
-                BillingAgent { account_id: self.account_id }
+                BillingAgent { user: self.user.clone() }
                     .resume_approvals(paused.messages, decisions),
             )
             .await?;
