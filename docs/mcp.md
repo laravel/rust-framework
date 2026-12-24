@@ -34,7 +34,7 @@ A server is a module. Its `#[mcp::server]` function configures it, and it owns e
 Enable the `mcp` feature:
 
 ```toml
-laravel-rust = { version = "0.1", features = ["mcp"] }
+laravel-rust = { version = "0.5", features = ["mcp"] }
 ```
 
 <a name="defining-servers"></a>
@@ -111,15 +111,49 @@ use laravel::mcp::Servers;
 <a name="authentication"></a>
 ### Authentication
 
-Add a guard to the route `servers.web` returns. API tokens are supported. OAuth isn't.
+Clients such as Claude log in with OAuth. Turn on Laravel's [OAuth server](oauth.md) with the `oauth` feature, and add `RequireScopes` to the route `servers.web` returns:
+
+```rust
+use laravel::auth::RequireScopes;
+
+.with_services(|app| {
+    app.oauth()
+        .scope("weather:read", "Read weather reports")
+        .scope("weather:import", "Import weather reports");
+
+    Servers::new(app)
+        .web("/mcp/weather", weather::server)
+        .middleware(RequireScopes::any(["weather:read", "weather:import"]));
+})
+```
+
+That's all a client needs. It calls the server, learns from the `401` response where to log in and which scopes to ask for, and sends the user to approve it. The token it gets works only for this server. Users paste your server's URL into their client, with nothing else to configure.
+
+The middleware decides who may call the server. To limit one tool, check the scope with [`when`](#conditional-tools), and the tool is hidden from clients without it:
+
+```rust
+use laravel::oauth::AccessToken;
+
+/// Imports weather reports.
+#[mcp::tool(when = can_import)]
+pub async fn import(
+    files: Vec<String>,
+    Authenticated(user): Authenticated<User>,
+    token: Option<AccessToken>, // the app that is calling, such as Claude
+) -> laravel::Result<String> { /* ... */ }
+
+async fn can_import(auth: Auth<User>) -> laravel::Result<bool> {
+    auth.token_can("weather:import").await
+}
+```
+
+The same middleware accepts [personal access tokens](api-authentication.md), for a client whose user pastes a token into its settings. For your own credentials, use a [request guard](authentication.md#request-guards):
 
 ```rust
 servers
     .web("/mcp/weather", weather::server)
-    .middleware(Authenticate::via::<ApiTokens>());
+    .middleware(Authenticate::via::<ApiKeys>());
 ```
-
-A `401` response carries `WWW-Authenticate: Bearer realm="mcp"`. Tools take `Auth<User>` and `Authenticated<User>` as route handlers do.
 
 <a name="tools"></a>
 ## Tools
@@ -127,7 +161,7 @@ A `401` response carries `WWW-Authenticate: Bearer realm="mcp"`. Tools take `Aut
 <a name="tool-input"></a>
 ### Input
 
-A tool's plain parameters become its input. Their doc comments describe them, and `#[validate(..)]` and `#[serde(..)]` work as they do on a form's fields. An `Option` is optional, and an enum that derives `JsonSchema` and [`Enum`](validation.md) limits the argument to its variants. Extractors, such as `Inject<T>`, `Section<T>`, `Auth<User>`, `Authenticated<User>`, `Progress`, and `mcp::Request`, and an `Option` of one, aren't part of the input. Take owned types, such as `String` instead of `&str`. Mark any other extractor, such as your own or a type alias, with `#[extract]`:
+A tool's plain parameters become its input. Their doc comments describe them, and `#[validate(..)]` and `#[serde(..)]` work as they do on a form's fields. An `Option` is optional, and an enum that derives `JsonSchema` and [`Enum`](validation.md) limits the argument to its variants. Extractors, such as `Inject<T>`, `Section<T>`, `Auth<User>`, `Authenticated<User>`, `AccessToken`, `Progress`, and `mcp::Request`, and an `Option` of one, aren't part of the input. Take owned types, such as `String` instead of `&str`. Mark any other extractor, such as your own or a type alias, with `#[extract]`:
 
 ```rust
 #[mcp::tool]
@@ -359,4 +393,4 @@ async fn reports_the_weather(app: Application) {
 }
 ```
 
-`acting_as(&user)`, `header(name, value)`, and `with_client_capabilities(..)` set up the caller. `tools()`, `prompts()`, `resources()`, and `skills()` gather every page. Responses also have `assert_structured_json`, `assert_sent_progress`, `assert_sent_notification`, `assert_error_code`, `assert_listed`, and `assert_renders`.
+`acting_as(&user)`, `with_scopes([..])`, `header(name, value)`, and `with_client_capabilities(..)` set up the caller. `tools()`, `prompts()`, `resources()`, and `skills()` gather every page. Responses also have `assert_structured_json`, `assert_sent_progress`, `assert_sent_notification`, `assert_error_code`, `assert_listed`, and `assert_renders`.

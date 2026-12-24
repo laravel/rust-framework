@@ -1,18 +1,22 @@
 //! The `mcp` configuration section.
 
-use crate::config::Section;
+use crate::config::{__Builtin, Config, Section};
 
 /// Who may call the application's MCP servers.
 ///
 /// [`Mcp::from_env`] reads the section from the environment. Needs the `mcp` feature.
 ///
 /// ```
-/// use laravel::config::Env;
 /// use laravel::config::mcp::Mcp;
+/// use laravel::config::{self, Env};
 ///
-/// let mcp = Mcp::from_env(&Env::from_iter([("MCP_ALLOWED_ORIGINS", "https://claude.ai, https://chatgpt.com")]));
-///
-/// assert_eq!(mcp.allowed_origins, ["https://claude.ai", "https://chatgpt.com"]);
+/// #[config::section]
+/// fn mcp(env: &Env) -> Mcp {
+///     Mcp {
+///         allowed_origins: vec!["https://claude.ai".into()],
+///         ..Mcp::from_env(env)
+///     }
+/// }
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Section)]
 pub struct Mcp {
@@ -25,4 +29,10 @@ pub struct Mcp {
     /// A `*` allows any host.
     #[env("MCP_ALLOWED_HOSTS", separator = ",")]
     pub allowed_hosts: Vec<String>,
+}
+
+impl __Builtin for Mcp {
+    fn __assign(self, config: &mut Config) {
+        config.set(self);
+    }
 }

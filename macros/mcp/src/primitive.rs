@@ -73,11 +73,12 @@ enum Parameter {
     Extractor(Type),
 }
 
-const EXTRACTORS: [&str; 9] = [
+const EXTRACTORS: [&str; 10] = [
     "Inject",
     "Section",
     "Auth",
     "Authenticated",
+    "AccessToken",
     "Progress",
     "Request",
     "Session",

@@ -1181,3 +1181,99 @@ fn scopes_that_would_grant_too_much_or_belong_to_openid_are_refused() {
         assert!(refused.is_err(), "{name}");
     }
 }
+
+#[cfg(feature = "mcp")]
+mod shop {
+    use laravel::auth::{Auth, Authenticated};
+    use laravel::mcp::{self, Server};
+    use laravel::oauth::AccessToken;
+
+    use super::User;
+
+    /// Manage a shop's orders.
+    #[mcp::server]
+    pub fn server(_: &mut Server) {}
+
+    /// Lists the user's orders.
+    #[mcp::tool]
+    pub async fn list_orders(
+        Authenticated(user): Authenticated<User>,
+        token: Option<AccessToken>,
+    ) -> laravel::Result<String> {
+        let client = match token {
+            Some(token) => token.client().await?.name,
+            None => "nobody".to_owned(),
+        };
+
+        Ok(format!("{} through {client}", user.email))
+    }
+
+    /// Places an order.
+    #[mcp::tool(when = can_create)]
+    pub async fn place_order() -> &'static str {
+        "Placed."
+    }
+
+    async fn can_create(auth: Auth<User>) -> laravel::Result<bool> {
+        auth.token_can("orders:create").await
+    }
+}
+
+#[cfg(feature = "mcp")]
+#[tokio::test]
+async fn an_mcp_client_logs_in_and_calls_the_tools_its_scopes_allow() -> laravel::Result<()> {
+    let (app, taylor, _) = start(configure().with_services(|app| {
+        laravel::mcp::Servers::new(app)
+            .web("/mcp/shop", shop::server)
+            .middleware(RequireScopes::any(["orders:read", "orders:create"]));
+    }))
+    .await?;
+    app.scope(async || {
+        let _oauth = oauth::fake().client(CLAUDE, claude());
+        let send = |method: Method, token: Option<&IssuedTokens>, message: Value| {
+            let request = app
+                .request(method, "/mcp/shop")
+                .json(message)
+                .header("accept", "application/json, text/event-stream")
+                .header("mcp-protocol-version", "2025-06-18");
+            match token {
+                Some(token) => request.token(token.plain_text()),
+                None => request,
+            }
+        };
+        let call = |name: &str| json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": name, "arguments": {} } });
+
+        for method in [Method::POST, Method::GET, Method::DELETE] {
+            send(method, None, call("list-orders")).await.assert_unauthorized().assert_header(
+                "www-authenticate",
+                r#"Bearer resource_metadata="https://acme.test/.well-known/oauth-protected-resource/mcp/shop", scope="orders:read orders:create""#,
+            );
+        }
+
+        let request = oauth::authorize(CLAUDE).scopes(["orders:read"]);
+        let elsewhere = request.approve(&app, &taylor).await?;
+        send(Method::POST, Some(&elsewhere), call("list-orders")).await.assert_unauthorized();
+
+        let reader = request.resource("/mcp/shop").approve(&app, &taylor).await?;
+        let orders = send(Method::POST, Some(&reader), call("list-orders")).await;
+        assert_eq!(
+            orders.json()["result"]["content"][0]["text"],
+            format!("{} through Claude", taylor.email)
+        );
+        let refused = send(Method::POST, Some(&reader), call("place-order")).await;
+        assert_eq!(refused.json()["error"]["code"], -32602);
+
+        let server = app.mcp(shop::server).acting_as(&taylor);
+        server
+            .clone()
+            .with_scopes(["orders:read"])
+            .tools()
+            .await
+            .assert_registered(shop::list_orders)
+            .assert_not_registered(shop::place_order);
+        server.tool(shop::place_order, json!({})).await.assert_see("Placed.");
+
+        Ok(())
+    })
+    .await
+}

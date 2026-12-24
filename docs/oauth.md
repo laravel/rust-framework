@@ -135,7 +135,7 @@ An app needs to know nothing but the route's URL. When it calls the route withou
 WWW-Authenticate: Bearer resource_metadata="https://example.com/.well-known/oauth-protected-resource/rpc/orders", scope="orders:read orders:create"
 ```
 
-From there, the app finds your server, registers, and sends the user to approve it.
+From there, the app finds your server, registers, and sends the user to approve it. [MCP servers](mcp.md#authentication) are such routes, so MCP clients log in without any setup.
 
 <a name="the-calling-app"></a>
 ### Finding out which app is calling

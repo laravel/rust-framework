@@ -65,6 +65,20 @@ impl TestMcp {
         self
     }
 
+    /// Limits the [`acting_as`](Self::acting_as) user to these token scopes, as a client that was
+    /// granted only them.
+    ///
+    /// # Panics
+    ///
+    /// Panics if you haven't called `acting_as` first.
+    #[cfg(feature = "database")]
+    #[must_use]
+    #[track_caller]
+    pub fn with_scopes(mut self, scopes: impl IntoIterator<Item = impl AsRef<str>>) -> Self {
+        crate::auth::limit_scopes(&mut self.extensions, scopes);
+        self
+    }
+
     /// Sends `name: value` with each request, as an HTTP client would.
     ///
     /// # Panics
