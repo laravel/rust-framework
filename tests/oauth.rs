@@ -1064,6 +1064,38 @@ async fn an_application_can_show_its_own_page_and_change_the_api_prefix() -> lar
 }
 
 #[tokio::test]
+async fn the_approval_page_speaks_the_applications_language() -> laravel::Result<()> {
+    let root = support::TempDir::with_files(
+        "oauth-lang",
+        &[(
+            "lang/es.json",
+            r#"{
+                ":client wants to use your :app account": ":client quiere usar tu cuenta de :app",
+                "View your orders": "Ver tus pedidos",
+                "This app comes from :host. Its name isn't verified.": "Esta app viene de :host."
+            }"#,
+        )],
+    );
+    let builder = configure()
+        .for_testing(&*root)
+        .with_config(|config, _| config.app.locale = "es".into());
+    let (app, taylor, _) = start(builder).await?;
+    app.scope(async || {
+        let _oauth = oauth::fake().client(CLAUDE, claude());
+
+        app.get(oauth::authorize(CLAUDE).scopes(["orders:read"]).url())
+            .acting_as(&taylor)
+            .await
+            .assert_see("Claude quiere usar tu cuenta de Acme")
+            .assert_see("Ver tus pedidos")
+            .assert_see("Esta app viene de claude.ai.");
+
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
 async fn browsers_can_call_the_endpoints_from_any_origin() -> laravel::Result<()> {
     let (app, ..) = start(configure()).await?;
     for path in [

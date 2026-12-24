@@ -16,6 +16,7 @@ use crate::db;
 use crate::error::{Error, Result, abort_with, fail};
 use crate::event::emit;
 use crate::http::{Middleware, Next, Redirect, Request, Response};
+use crate::lang;
 
 pub(super) const PATH: &str = "/oauth/authorize";
 pub(super) const APPROVE: &str = "/oauth/authorize/approve";
@@ -53,7 +54,8 @@ pub struct Consent {
     pub scopes: Vec<ConsentScope>,
     /// What the app wants to use, such as `/api` or `/mcp/orders`.
     pub resource: String,
-    /// What the user should know before they approve the app. Always show these.
+    /// What the user should know before they approve the app, in the current language. Always show
+    /// these.
     pub warnings: Vec<String>,
     /// Where the page posts to approve the app.
     pub approve_url: String,
@@ -83,7 +85,8 @@ pub struct ConsentClient {
 pub struct ConsentScope {
     /// The scope, such as `orders:read`.
     pub name: String,
-    /// The description from [`OAuthConfig::scope`](super::OAuthConfig::scope).
+    /// The description from [`OAuthConfig::scope`](super::OAuthConfig::scope), in the current
+    /// language.
     pub description: String,
 }
 
@@ -304,15 +307,14 @@ impl Authorization {
         let mut warnings = Vec::new();
         if self.client.registration != Registration::App {
             warnings.push(match document_host(&self.client) {
-                Some(host) => format!("This app comes from {host}. Its name isn't verified."),
-                None => "This app registered itself. Its name isn't verified.".to_owned(),
+                Some(host) => lang::get!("This app comes from :host. Its name isn't verified.", host = host),
+                None => lang::get!("This app registered itself. Its name isn't verified."),
             });
         }
         if loopback {
-            warnings.push(
+            warnings.push(lang::get!(
                 "This app runs on your computer. Approve it only if you just started connecting it yourself."
-                    .to_owned(),
-            );
+            ));
         }
 
         Consent {
@@ -335,7 +337,7 @@ impl Authorization {
                 .filter(|(name, _)| self.scopes.contains(name))
                 .map(|(name, description)| ConsentScope {
                     name: name.clone(),
-                    description: description.clone(),
+                    description: lang::translate(description).into_owned(),
                 })
                 .collect(),
             resource: server.path_of(&self.resource).to_owned(),

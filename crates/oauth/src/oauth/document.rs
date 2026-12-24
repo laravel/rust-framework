@@ -110,7 +110,10 @@ async fn fetch(id: &str) -> std::result::Result<(Value, u64), String> {
             .stream()
             .await
             .map_err(|error| {
-                tracing::info!(client = id, %error, "An OAuth client's metadata document couldn't be fetched");
+                crate::foundation::telemetry::logging(
+                    &error,
+                    || tracing::info!(client = id, %error, "An OAuth client's metadata document couldn't be fetched"),
+                );
                 unreachable()
             })?;
         if response.status() != http::StatusCode::OK {

@@ -37,13 +37,13 @@
         {% if consent.scopes %}
             <h2>{{ __("It will be able to:") }}</h2>
             <ul>
-                {% for scope in consent.scopes %}<li>{{ __(scope.description) }}</li>{% endfor %}
+                {% for scope in consent.scopes %}<li>{{ scope.description }}</li>{% endfor %}
             </ul>
         {% endif %}
 
         {% if consent.warnings %}
             <div class="warnings" role="note">
-                {% for warning in consent.warnings %}<p>{{ __(warning) }}</p>{% endfor %}
+                {% for warning in consent.warnings %}<p>{{ warning }}</p>{% endfor %}
             </div>
         {% endif %}
 

@@ -294,6 +294,8 @@ export default function Consent({ consent }) {
 
 With a [view](views.md), use two forms with `{{ csrf_field() }}`.
 
+If your application speaks [other languages](localization.md), `laravel lang:publish es` adds the page's text to your language file. The `warnings` and scope descriptions reach your own page already translated.
+
 > [!WARNING]
 > Always show `redirect_host` and the `warnings`. Any app can call itself "Claude", but it can't fake where the user goes next.
 
