@@ -80,7 +80,7 @@ impl TwoFactorCredentials {
     /// The six digits an authenticator app displays now, for use in tests.
     #[must_use]
     pub fn current_code(&self) -> String {
-        code(&self.0.secret.0, step())
+        self.0.secret.code_at(system_timestamp())
     }
 }
 
@@ -168,6 +168,10 @@ impl TwoFactorSecret {
         encoded
     }
 
+    pub fn code_at(&self, time: Timestamp) -> String {
+        code(&self.0, step(time))
+    }
+
     pub fn confirm(self, given: &str) -> Result<Option<TwoFactorCredentials>> {
         self.matches(given)
             .map(|step| TwoFactorCredentials::new(self, Some(step)))
@@ -178,15 +182,15 @@ impl TwoFactorSecret {
         if given.len() != 6 {
             return None;
         }
-        let now = step();
+        let now = step(system_timestamp());
         (now - 1..=now + 1)
             .filter(|&step| bool::from(code(&self.0, step).as_bytes().ct_eq(given.as_bytes())))
             .max()
     }
 }
 
-fn step() -> i64 {
-    system_timestamp().as_second().div_euclid(30)
+fn step(time: Timestamp) -> i64 {
+    time.as_second().div_euclid(30)
 }
 
 fn code(secret: &[u8; 20], step: i64) -> String {

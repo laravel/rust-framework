@@ -26,7 +26,7 @@ pub use self::guard::{
     Auth, Authenticated, PendingAttempt, PendingLogin, PendingTwoFactor, TwoFactor, TwoFactorRequired,
 };
 #[doc(hidden)]
-pub use self::guard::{AuthCache, RequestUser};
+pub use self::guard::{AuthCache, RequestUser, pending_two_factor_code};
 use self::guard::{ErasedGuestUser, ErasedRequestUser};
 #[doc(hidden)]
 pub use self::middleware::unauthenticated;

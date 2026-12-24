@@ -667,6 +667,14 @@ async fn setup_reports_throttled_codes_without_reporting_a_failed_login() -> lar
 }
 
 #[tokio::test]
+#[should_panic(expected = "no pending two-factor setup")]
+async fn a_setup_code_needs_a_response_with_pending_setup() {
+    let app = with_taylor(None).await.unwrap();
+    let login = log_in(&app, false).await;
+    let _ = login.two_factor_code();
+}
+
+#[tokio::test]
 async fn users_turn_on_two_factor_with_a_code_from_the_secret_they_scanned() -> laravel::Result<()> {
     let app = with_taylor(None).await?;
     let laptop = log_in(&app, false).await;
@@ -702,6 +710,10 @@ async fn users_turn_on_two_factor_with_a_code_from_the_secret_they_scanned() -> 
         .await
         .assert_invalid(&["code"]);
 
+    app.travel(60.seconds());
+    let setup_code = enabled.two_factor_code();
+    assert_eq!(setup_code, app.scope(async || authenticator_app(&secret)).await);
+
     let confirmed = app
         .scope(async || {
             let events = event::fake()
@@ -710,7 +722,7 @@ async fn users_turn_on_two_factor_with_a_code_from_the_secret_they_scanned() -> 
             let confirmed = app
                 .post("/settings/two-factor/confirm")
                 .with_cookies_from(&again)
-                .form(json!({ "code": authenticator_app(&secret) }))
+                .form([("code", setup_code.as_str())])
                 .await;
             events.assert_dispatched_times::<events::TwoFactorEnabled<User>>(1);
             events.assert_dispatched_times::<events::RecoveryCodesGenerated<User>>(1);
@@ -722,8 +734,7 @@ async fn users_turn_on_two_factor_with_a_code_from_the_secret_they_scanned() -> 
     let stored = stored_taylor(&app).await;
     let stored = stored.two_factor.as_ref().expect("two-factor authentication is on");
     assert_eq!(stored.recovery_codes().len(), 8);
-    let app_code = app.scope(async || authenticator_app(&secret)).await;
-    assert_eq!(code(&app, stored).await, app_code);
+    assert_eq!(code(&app, stored).await, setup_code);
     let settings = app.get("/settings/two-factor").with_cookies_from(&confirmed).await;
     assert_eq!(settings.json()["enabled"], true);
     assert_eq!(settings.json()["secret"], Value::Null);
@@ -739,7 +750,7 @@ async fn users_turn_on_two_factor_with_a_code_from_the_secret_they_scanned() -> 
         .assert_redirect_to("http://localhost/login");
     let challenge = log_in(&app, false).await;
     challenge.assert_redirect_to("http://localhost/two-factor-challenge");
-    enter(&app, &challenge, &app_code)
+    enter(&app, &challenge, &setup_code)
         .await
         .assert_guest()
         .assert_invalid(&["code"]);

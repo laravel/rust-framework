@@ -6,6 +6,7 @@ use http::request::Parts;
 use laravel_core::auth::{Code, CredentialsInternals, TwoFactorSecret};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 
 use super::{Auth, Loaded, Provider, Stateful, TOKEN_LENGTH, fingerprint, fingerprint_matches, now};
 use crate::auth::events::{
@@ -13,6 +14,7 @@ use crate::auth::events::{
     TwoFactorFailed, TwoFactorThrottled,
 };
 use crate::auth::{self, Authenticatable, RememberToken, TwoFactorAuthenticatable, TwoFactorUpdate};
+use crate::crypt::Encrypter;
 use crate::error::{Error, Result};
 use crate::event::emit;
 use crate::hash::Password;
@@ -20,6 +22,7 @@ use crate::lang;
 use crate::rate_limit::{self, Limit, TooManyAttemptsInternals as _};
 use crate::session::SessionInternals as _;
 use crate::str::try_random;
+use crate::time::Timestamp;
 use crate::validation::InvalidInput;
 
 pub(super) const SETUP: &str = "auth.two_factor_setup";
@@ -108,6 +111,24 @@ impl PendingTwoFactor {
 struct Setup {
     account: String,
     secret: TwoFactorSecret,
+}
+
+/// The current code, or `None` if the test response's session has no pending setup.
+///
+/// # Errors
+///
+/// Fails if the pending setup can't be decrypted.
+pub fn pending_two_factor_code(
+    session: &Map<String, Value>,
+    encrypter: &Encrypter,
+    now: Timestamp,
+) -> Result<Option<String>> {
+    let Some(encrypted) = crate::http::input::get(session, SETUP).and_then(Value::as_str) else {
+        return Ok(None);
+    };
+
+    let setup: Setup = encrypter.decrypt(encrypted)?;
+    Ok(Some(setup.secret.code_at(now)))
 }
 
 /// Manages two-factor authentication and completes a challenged login on a `web` route.

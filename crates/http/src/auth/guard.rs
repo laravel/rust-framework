@@ -1,6 +1,6 @@
 mod two_factor;
 
-pub use two_factor::{PendingTwoFactor, TwoFactor, TwoFactorRequired};
+pub use two_factor::{PendingTwoFactor, TwoFactor, TwoFactorRequired, pending_two_factor_code};
 
 use std::fmt;
 use std::net::IpAddr;

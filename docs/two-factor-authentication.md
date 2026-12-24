@@ -267,7 +267,37 @@ To pair a new phone, the user must first disable two-factor authentication. Call
 <a name="testing"></a>
 ## Testing
 
-To test logging in with two-factor authentication without scanning a QR code, create a user with `TwoFactorCredentials::generate()` and submit the code returned by `current_code`:
+To test setup without scanning a QR code, call `two_factor_code` on the response that started setup. It returns the six-digit code the user's authenticator app would display now. Send the response's cookies with the code so Laravel can find the pending setup in the same session:
+
+```rust
+use app::models::User;
+use laravel::testing::prelude::*;
+
+#[laravel::test]
+async fn users_can_enable_two_factor(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+
+    let setup = app
+        .post("/settings/two-factor")
+        .acting_as(&user)
+        .password_confirmed()
+        .await;
+
+    app.post("/settings/two-factor/confirm")
+        .acting_as(&user)
+        .with_cookies_from(&setup)
+        .form([("code", setup.two_factor_code())])
+        .await
+        .assert_redirect()
+        .assert_valid(&["code"]);
+
+    assert!(User::find_or_fail(user.id).await?.has_two_factor());
+
+    Ok(())
+}
+```
+
+If you're testing login, you may skip setup entirely. Create a user with `TwoFactorCredentials::generate()` and submit the code returned by `current_code`:
 
 ```rust
 use app::models::User;
