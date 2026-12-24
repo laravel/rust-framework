@@ -1665,30 +1665,44 @@ When blanket approval is too strict, pass a predicate with `approve = predicate`
 ```rust
 use laravel::ai::{self, Approval};
 
+use crate::models::Order;
+
 /// Issue a refund for an order.
-#[ai::tool(approve = requires_manager_approval)]
+#[ai::tool(approve = requires_confirmation)]
 async fn issue_refund(
     agent: &BillingAgent,
     order_id: u64,
     amount: u64,
 ) -> laravel::Result<String> {
+    let order = Order::query()
+        .filter(Order::account_id.eq(agent.account_id))
+        .find_or_fail(order_id as i64)
+        .await?;
+
+    if amount > order.refundable_amount {
+        return Err(laravel::abort_with(422, "The refund is more than the order allows."));
+    }
+
     // Process the refund...
+
     Ok(format!("Refunded {amount} cents on order #{order_id}."))
 }
 
-fn requires_manager_approval(
+fn requires_confirmation(
     _agent: &BillingAgent,
     order_id: &u64,
     amount: &u64,
 ) -> Option<Approval> {
     (*amount > 5_000).then(|| {
         Approval::required(format!(
-            "Refund of ${:.2} on order #{order_id} exceeds the $50 limit.",
+            "Refund ${:.2} on order #{order_id}?",
             *amount as f64 / 100.0
         ))
     })
 }
 ```
+
+Approval asks someone to confirm a tool call, but it doesn't check whether they're allowed to make it. Anyone who can submit the decisions can run the tool, so enforce permissions and limits inside the tool itself. For example, `issue_refund` only finds orders that belong to the agent's account, and it refuses to refund more than the order allows. If a particular person must sign off, such as a finance manager, collect the decision on a route that only they can use. To learn more, check out the section on [combining approvals with workflows](#combining-approvals-with-workflows).
 
 You can also override a tool's approval setting per agent in `fn tools(&self)` using `.without_approval()` or `.require_approval(...)`:
 
@@ -1748,6 +1762,8 @@ let decisions = Decisions::approve("call_abc")
     .reject_remaining("Not approved.");
 ```
 
+Laravel runs the tool with the edited arguments without calling the tool's `approve` predicate again. Accept edits only from reviewers you trust to choose the arguments.
+
 For single-call or bulk cases, `Decisions::approve(id)`, `Decisions::approve_all()`, `Decisions::reject(id, reason)`, and `Decisions::reject_all(reason)` provide concise shorthands.
 
 If you aren't using database conversations, store `paused.messages` yourself (for example, in the session or cache) and pass them back to `resume_approvals`:
@@ -1765,24 +1781,47 @@ During [streaming](#streaming), a pause emits a `tool_approval_request` event on
 <a name="complete-approval-flow"></a>
 ### Complete approval flow
 
-In a web application, a single chat endpoint can handle both new user messages and approval decisions for an existing conversation. The handler below loads the authenticated user's conversation, submits either the new message or the user's approval decisions, and returns the updated state to your frontend:
+In a web application, a single chat endpoint can handle both new user messages and approval decisions for an existing conversation, so users can confirm the actions they asked the agent to take. The handler below loads the authenticated user's conversation, submits either the new message or the user's approval decisions, and returns the updated state to your frontend:
 
 ```rust
 use std::collections::HashMap;
 
-use laravel::ai::{Agent, Decision};
+use laravel::ai::{Agent, Decision, Decisions};
 use laravel::auth::Authenticated;
 use laravel::prelude::*;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::ai::BillingAgent;
 use crate::models::User;
 
+#[derive(Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum Action {
+    Approve,
+    Reject,
+}
+
+#[laravel::input]
+pub struct Confirmation {
+    pub action: Action,
+    pub reason: Option<String>,
+}
+
+impl From<Confirmation> for Decision {
+    fn from(confirmation: Confirmation) -> Self {
+        match confirmation.action {
+            Action::Approve => Decision::approve(),
+            Action::Reject => Decision::reject(confirmation.reason.unwrap_or_default()),
+        }
+    }
+}
+
 #[laravel::input]
 #[validate(authenticated)]
 pub struct ChatInput {
     pub message: Option<String>,
-    pub decisions: Option<HashMap<String, Decision>>,
+    pub decisions: Option<HashMap<String, Confirmation>>,
 }
 
 pub async fn chat(
@@ -1795,6 +1834,11 @@ pub async fn chat(
         .resume(conversation_id);
 
     let response = if let Some(decisions) = input.decisions {
+        let decisions: Decisions = decisions
+            .into_iter()
+            .map(|(id, confirmation)| (id, confirmation.into()))
+            .collect();
+
         agent.approvals(decisions).await?
     } else if let Some(message) = input.message {
         agent.prompt(message).await?
@@ -1826,6 +1870,8 @@ When the response status is `awaiting_approval`, your frontend renders the pendi
     }
 }
 ```
+
+The input's `Action` enum lists only `Approve` and `Reject`, because `Decision` also has an `edit` action that would let the browser replace the tool's arguments. Accept edits only on routes for trusted reviewers.
 
 <a name="combining-approvals-with-workflows"></a>
 ### Combining approvals with workflows
