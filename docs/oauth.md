@@ -136,6 +136,8 @@ An app that supports OAuth discovery, as MCP clients do, needs only the route's 
 WWW-Authenticate: Bearer resource_metadata="https://example.com/.well-known/oauth-protected-resource/rpc/orders", scope="orders:read orders:create"
 ```
 
+Don't add `Authenticate` to such a route. It would answer guests first, with a challenge that names no scopes, and the app would then ask for none.
+
 From there, the app finds your server, registers, and sends the user to approve it. An app without discovery names the route in the `resource` parameter instead, as described in [connecting a partner](#connecting-a-partner).
 
 When the route's URI has parameters, each URL is a resource of its own: a token for `/teams/1/rpc` doesn't work on `/teams/2/rpc`. Routes with their own [domain](routing.md) don't accept OAuth tokens, unless they're in the `api` group.

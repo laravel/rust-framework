@@ -1,3 +1,7 @@
+mod two_factor;
+
+pub use two_factor::{PendingTwoFactor, TwoFactor, TwoFactorRequired, pending_two_factor_code};
+
 use std::fmt;
 use std::net::IpAddr;
 use std::ops::Deref;
@@ -12,7 +16,7 @@ use subtle::ConstantTimeEq;
 
 use super::events::{
     AttemptingLogin, CredentialsValidated, CurrentDeviceLoggedOut, LoggedIn, LoggedOut, LoginFailed, LoginThrottled,
-    OtherDevicesLoggedOut, UserAuthenticated,
+    OtherDevicesLoggedOut, PasswordUpdated, UserAuthenticated,
 };
 use super::{Ability, Authenticatable, ErasedGuard, Provider, Registry, ResolveProvider, SESSION_KEY, Scopes};
 #[cfg(feature = "database")]
@@ -27,7 +31,7 @@ use crate::hash::{self, MAX_PASSWORD_BYTES, Password, PasswordHash};
 use crate::http::Request;
 use crate::http::request::{client_ip, ip_network};
 use crate::lang;
-use crate::rate_limit::{self, Limit, TooManyAttemptsInternals as _};
+use crate::rate_limit::{self, Limit, LimitInternals as _, TooManyAttemptsInternals as _};
 use crate::session::{Session, SessionInternals as _};
 use crate::str::{Str as _, try_random};
 use crate::type_map::TypeMap;
@@ -35,6 +39,7 @@ use crate::validation::InvalidInput;
 
 /// The length of the remember tokens that guards generate.
 const TOKEN_LENGTH: usize = 60;
+const LOGIN_LIMIT: Limit = Limit::per_minute(5);
 
 /// The message a failed [`Auth::attempt`] gives the user type's login field.
 const FAILED: &str = "These credentials do not match our records.";
@@ -93,6 +98,10 @@ impl<U: Authenticatable> ErasedGuard for Definition<U> {
 
     fn verifies_emails(&self) -> bool {
         self.verified.is_some()
+    }
+
+    fn supports_two_factor(&self) -> bool {
+        U::TWO_FACTOR_FIELD.is_some()
     }
 
     fn id_column(&self) -> &'static str {
@@ -315,6 +324,7 @@ pub struct Auth<U: Authenticatable>(Arc<State<U>>);
 
 struct State<U: Authenticatable> {
     guard: Guard<U>,
+    ip: IpAddr,
     current: Mutex<Current<U>>,
 }
 
@@ -350,7 +360,6 @@ impl<U: Authenticatable> LazyProvider<U> {
 struct Stateful<U: Authenticatable> {
     provider: Arc<dyn Provider<U>>,
     session: Session,
-    ip: IpAddr,
     encrypter: Encrypter,
     cookies: Option<QueuedCookies>,
     remembered: Option<Remembered<U::Id>>,
@@ -529,7 +538,6 @@ impl<U: Authenticatable> Auth<U> {
                 encrypter: crate::crypt::of_request(extensions)?,
                 provider: (definition.provider)(services).await?,
                 session: session.clone(),
-                ip: client_ip(extensions),
                 cookies: extensions.get::<QueuedCookies>().cloned(),
                 remembered: Self::read_remember_cookie(parts),
                 remember_for: registry.remember_for,
@@ -558,6 +566,7 @@ impl<U: Authenticatable> Auth<U> {
 
         Ok(Self(Arc::new(State {
             guard,
+            ip: client_ip(extensions),
             current: Mutex::new(Current {
                 user,
                 remember_token: None,
@@ -685,33 +694,37 @@ impl<U: Authenticatable> Auth<U> {
         ability.check(self.user().await?.as_ref(), args).await?.authorize()
     }
 
-    /// Checks a login and password without logging the user in, and returns the matching user.
-    /// Returns `None` when the provider doesn't find a user for `login`, the user has no password,
-    /// or the password doesn't match.
+    /// Returns the user whose login and password match, or `None` if the credentials are invalid.
+    ///
+    /// `validate` doesn't log the user in or start a two-factor challenge. To require a code
+    /// for enrolled users, use [`attempt`](Self::attempt) or call [`with_two_factor`](PendingLogin::with_two_factor)
+    /// on the login after checking the credentials yourself.
     ///
     /// A failed check takes the same time whether or not the user exists. When the user's
     /// password hash [needs rehashing](crate::hash::needs_rehash), `validate` stores a new hash
     /// and finds the user again so that the returned user has it.
     ///
-    /// Use `validate` when you want to decide what a failed login does yourself. To check the
-    /// credentials and log the user in, use [`attempt`](Self::attempt).
-    ///
     /// # Errors
     ///
-    /// Fails when the provider fails, or when the new hash can't be created or stored. Fails with
-    /// a `500` when no session guard is registered for `U`.
+    /// Fails when the login limit is reached, the cache or provider fails, or the new hash
+    /// can't be created or stored. Fails with a `500` when no session guard is registered for `U`.
     pub async fn validate(&self, login: &str, password: &Password) -> Result<Option<U>> {
         let provider = self.provider().await?;
+        let key = self.limit_login(login, LOGIN_LIMIT).await?;
 
         Ok(match Self::check_credentials(&*provider, login, password).await? {
-            Checked::Valid(user) => Some(user),
+            Checked::Valid(user) => {
+                rate_limit::clear(&key).await?;
+                Some(user)
+            }
             Checked::Invalid(_) => None,
         })
     }
 
-    /// Logs a user in. The session gets a new ID, which prevents session fixation, and stores the
-    /// user. Call [`remember`](PendingLogin::remember) to also keep the user logged in with a
-    /// cookie.
+    /// Logs the given user in without checking a password or asking for a second factor.
+    /// The session gets a new ID to prevent session fixation. Call [`remember`](PendingLogin::remember)
+    /// to keep the user logged in with a cookie or [`with_two_factor`](PendingLogin::with_two_factor)
+    /// to ask enrolled users for a code first.
     ///
     /// ```no_run
     /// # use laravel::auth::{Auth, Authenticatable};
@@ -731,13 +744,14 @@ impl<U: Authenticatable> Auth<U> {
         PendingLogin {
             auth: self,
             user,
+            action: LoginAction::SignIn,
             remember: false,
         }
     }
 
-    /// Checks a login and password as [`validate`](Self::validate) does, logs the matching user
-    /// in, and returns the user. Call [`remember`](PendingAttempt::remember) to keep the user
-    /// logged in with a cookie or [`throttle`](PendingAttempt::throttle) to limit login attempts.
+    /// Checks a login and password, logs the matching user in, and returns the user. Call
+    /// [`remember`](PendingAttempt::remember) to keep the user logged in with a cookie or
+    /// [`throttle`](PendingAttempt::throttle) to change the limit of five attempts per minute.
     ///
     /// ```no_run
     /// # use laravel::auth::{Auth, Authenticatable};
@@ -751,15 +765,18 @@ impl<U: Authenticatable> Auth<U> {
     /// When no user matches, fails with a validation error that puts "These credentials do not
     /// match our records." on the user type's [`LOGIN_FIELD`](Authenticatable::LOGIN_FIELD), such
     /// as `email`. A browser is redirected back to the form with the error and its input, and a
-    /// JSON client gets a `422`. A throttled attempt reports the wait on the same field. Also
-    /// fails when [`validate`](Self::validate), [`login`](Self::login), or the rate limiter fails.
+    /// JSON client gets a `422`. A throttled attempt reports the wait on the same field with a `429`.
+    ///
+    /// Returns [`TwoFactorRequired`] for an enrolled user. Propagate it with `?` to show the
+    /// challenge page. The user remains a guest until they complete the challenge.
+    /// Also fails when the provider, session, or rate limiter fails.
     pub fn attempt<'a>(&'a self, login: &'a str, password: &'a Password) -> PendingAttempt<'a, U> {
         PendingAttempt {
             auth: self,
             login,
             password,
             remember: false,
-            limit: None,
+            limit: LOGIN_LIMIT,
         }
     }
 
@@ -782,7 +799,7 @@ impl<U: Authenticatable> Auth<U> {
         if let Some(user) = &user {
             state
                 .provider
-                .update_remember_token(user, &try_random(TOKEN_LENGTH)?)
+                .update_remember_token(user, &two_factor::rotate_token(user)?)
                 .await?;
         }
 
@@ -829,6 +846,46 @@ impl<U: Authenticatable> Auth<U> {
         Ok(hash::check(password, &hash).await)
     }
 
+    /// Confirms the current password for routes protected by [`RequirePassword`](super::RequirePassword).
+    ///
+    /// # Errors
+    ///
+    /// Fails for a guest, a missing session, or a provider error. An incorrect password
+    /// returns a validation error on `password`.
+    pub async fn confirm_password(&self, password: &Password) -> Result<()> {
+        let state = self.stateful("confirm_password")?;
+        self.verify_password(password).await?;
+        state
+            .session
+            .put(super::PASSWORD_CONFIRMED_AT, crate::clock::system_now());
+        Ok(())
+    }
+
+    /// Checks the current password and signs the user out of their other browser sessions.
+    /// Personal access tokens stay valid.
+    ///
+    /// # Errors
+    ///
+    /// Fails as [`confirm_password`](Self::confirm_password) does, or if the password can't be rehashed.
+    pub async fn logout_other_devices(&self, password: &Password) -> Result<()> {
+        self.stateful("logout_other_devices")?;
+        self.verify_password(password).await?;
+        self.replace_password(password).await?;
+        Ok(())
+    }
+
+    async fn verify_password(&self, password: &Password) -> Result<()> {
+        if !self.check().await? {
+            return Err(super::unauthenticated());
+        }
+        if !self.check_password(password).await? {
+            return Err(InvalidInput::new()
+                .with("password", lang::get!("The provided password is incorrect."))
+                .into());
+        }
+        Ok(())
+    }
+
     /// Hashes a new password for the logged-in user and stores it through the provider. Sessions
     /// and remember cookies on the user's other devices stop working. Personal access tokens stay
     /// valid. When the user has a session, it continues with a new ID, and the `database` and
@@ -851,6 +908,13 @@ impl<U: Authenticatable> Auth<U> {
     /// the password can't be hashed, such as a password over [`MAX_PASSWORD_BYTES`], or when the
     /// provider fails. Requires a session or a personal access token.
     pub async fn update_password(&self, password: &Password) -> Result<()> {
+        if let Some(user) = self.replace_password(password).await? {
+            emit(PasswordUpdated { user }).await;
+        }
+        Ok(())
+    }
+
+    async fn replace_password(&self, password: &Password) -> Result<Option<U>> {
         let provider = match &self.0.guard {
             #[cfg(feature = "database")]
             Guard::Bearer(provider, _) => provider.resolve().await?,
@@ -864,10 +928,10 @@ impl<U: Authenticatable> Auth<U> {
 
         let Some(user) = provider.find(&user.auth_id()).await? else {
             if matches!(self.0.guard, Guard::Session(_)) {
-                return self.logout().await;
+                self.logout().await?;
             }
             self.set_user(Loaded::Guest);
-            return Ok(());
+            return Ok(None);
         };
 
         if let Guard::Session(state) = &self.0.guard {
@@ -887,13 +951,12 @@ impl<U: Authenticatable> Auth<U> {
             _ => Loaded::User(updated),
         };
         self.set_user(loaded);
-        emit(OtherDevicesLoggedOut { user }).await;
+        emit(OtherDevicesLoggedOut { user: user.clone() }).await;
 
-        Ok(())
+        Ok(Some(user))
     }
 
-    async fn log_in(&self, user: &U, remember: bool) -> Result<()> {
-        let state = self.stateful("login")?;
+    async fn complete_login(&self, state: &Stateful<U>, user: &U, remember: bool) -> Result<()> {
         self.start_session(state, user)?;
 
         if remember {
@@ -1132,7 +1195,7 @@ impl<U: Authenticatable> Auth<U> {
     }
 
     /// The session guard's provider, resolved on demand for stateless routes.
-    async fn provider(&self) -> Result<Arc<dyn Provider<U>>> {
+    pub(super) async fn provider(&self) -> Result<Arc<dyn Provider<U>>> {
         match &self.0.guard {
             Guard::Session(state) => Ok(Arc::clone(&state.provider)),
             #[cfg(feature = "database")]
@@ -1177,18 +1240,47 @@ impl<U: Authenticatable> Auth<U> {
 pub struct PendingLogin<'a, U: Authenticatable> {
     auth: &'a Auth<U>,
     user: &'a U,
+    action: LoginAction,
     remember: bool,
+}
+
+#[derive(Debug)]
+enum LoginAction {
+    SignIn,
+    Challenge,
 }
 
 impl<U: Authenticatable> fmt::Debug for PendingLogin<'_, U> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PendingLogin")
+            .field("action", &self.action)
             .field("remember", &self.remember)
             .finish_non_exhaustive()
     }
 }
 
 impl<U: Authenticatable> PendingLogin<'_, U> {
+    /// Asks users who have enabled two-factor authentication for a code before signing them in.
+    /// Other users sign in immediately. [`Auth::attempt`] does this automatically.
+    ///
+    /// ```no_run
+    /// # use laravel::auth::{Auth, Authenticatable};
+    /// # async fn callback<U: Authenticatable>(auth: Auth<U>, user: U) -> laravel::Result<()> {
+    /// auth.login(&user).with_two_factor().remember(true).await?;
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Awaiting the login returns [`TwoFactorRequired`] for an enrolled user. Propagate it
+    /// with `?` to show the challenge page. Other errors are the same as for [`Auth::login`].
+    pub fn with_two_factor(mut self) -> Self {
+        if self.user.two_factor().is_some() {
+            self.action = LoginAction::Challenge;
+        }
+        self
+    }
+
     /// Sets whether to also remember the user with a cookie, so they stay logged in after the
     /// session ends. With `true`, the encrypted `remember_web` cookie lasts 400 days, or as long as
     /// [`AuthConfig::remember_for`](super::AuthConfig::remember_for) sets, and holds the user's
@@ -1197,6 +1289,18 @@ impl<U: Authenticatable> PendingLogin<'_, U> {
         self.remember = remember;
         self
     }
+
+    async fn run(self) -> Result<()> {
+        let state = self.auth.stateful("login")?;
+        state.session.forget(super::PASSWORD_CONFIRMED_AT);
+        state.session.forget(two_factor::SETUP);
+        state.session.forget(two_factor::CHALLENGE);
+
+        match self.action {
+            LoginAction::SignIn => self.auth.complete_login(state, self.user, self.remember).await,
+            LoginAction::Challenge => self.auth.begin_challenge(state, self.user, self.remember).await,
+        }
+    }
 }
 
 impl<'a, U: Authenticatable> IntoFuture for PendingLogin<'a, U> {
@@ -1204,7 +1308,7 @@ impl<'a, U: Authenticatable> IntoFuture for PendingLogin<'a, U> {
     type IntoFuture = BoxFuture<'a, Result<()>>;
 
     fn into_future(self) -> Self::IntoFuture {
-        Box::pin(self.auth.log_in(self.user, self.remember))
+        Box::pin(self.run())
     }
 }
 
@@ -1216,7 +1320,7 @@ pub struct PendingAttempt<'a, U: Authenticatable> {
     login: &'a str,
     password: &'a Password,
     remember: bool,
-    limit: Option<Limit>,
+    limit: Limit,
 }
 
 impl<U: Authenticatable> fmt::Debug for PendingAttempt<'_, U> {
@@ -1239,11 +1343,11 @@ impl<U: Authenticatable> PendingAttempt<'_, U> {
         self
     }
 
-    /// Limits attempts for this login and [client network](Request::ip_network).
+    /// Overrides the default of five attempts per minute for this login and [client network](Request::ip_network).
     ///
     /// The limit ignores case, accents, and surrounding whitespace. The user provider still
     /// receives the original login. Laravel counts each attempt before checking the password and
-    /// clears the count after a successful login.
+    /// clears the count when the password matches. Different limits count attempts separately.
     ///
     /// ```no_run
     /// # use laravel::auth::{Auth, Authenticatable};
@@ -1251,7 +1355,7 @@ impl<U: Authenticatable> PendingAttempt<'_, U> {
     ///
     /// # async fn example<U: Authenticatable>(auth: Auth<U>, password: laravel::hash::Password) -> laravel::Result<()> {
     /// auth.attempt("taylor@example.com", &password)
-    ///     .throttle(Limit::per_minute(5))
+    ///     .throttle(Limit::per_minute(3))
     ///     .await?;
     /// # Ok(()) }
     /// ```
@@ -1260,40 +1364,49 @@ impl<U: Authenticatable> PendingAttempt<'_, U> {
     /// [`LOGIN_FIELD`](Authenticatable::LOGIN_FIELD) with the number of seconds to wait. Cache
     /// errors propagate to the caller, including errors clearing the count after login.
     pub fn throttle(mut self, limit: Limit) -> Self {
-        self.limit = Some(limit);
+        self.limit = limit;
         self
     }
+}
 
+impl<U: Authenticatable> Auth<U> {
+    async fn limit_login(&self, login: &str, limit: Limit) -> Result<String> {
+        let ip = self.0.ip;
+        let key = format!(
+            "login:{}:{}:{}|{}",
+            limit.max(),
+            limit.millis(),
+            login.trim().ascii().to_lowercase(),
+            ip_network(ip)
+        );
+
+        if let Err(error) = rate_limit::attempt(&key, limit).await? {
+            emit(LoginThrottled {
+                login: login.to_owned(),
+                ip,
+                retry_after: error.retry_after(),
+            })
+            .await;
+
+            let seconds = error.retry_after_seconds();
+            let message = lang::choice!(
+                seconds,
+                "Too many login attempts. Please try again in :seconds second.",
+                "Too many login attempts. Please try again in :seconds seconds.",
+                seconds = seconds,
+            );
+
+            return Err(Error::new(429, InvalidInput::new().with(U::LOGIN_FIELD, message)));
+        }
+
+        Ok(key)
+    }
+}
+
+impl<U: Authenticatable> PendingAttempt<'_, U> {
     async fn run(self) -> Result<U> {
         let state = self.auth.stateful("attempt")?;
-        let key = if let Some(limit) = self.limit {
-            let ip = state.ip;
-            let key = format!("login:{}|{}", self.login.trim().ascii().to_lowercase(), ip_network(ip));
-
-            if let Err(error) = rate_limit::attempt(&key, limit).await? {
-                emit(LoginThrottled {
-                    login: self.login.to_owned(),
-                    ip,
-                    retry_after: error.retry_after(),
-                })
-                .await;
-
-                let seconds = error.retry_after_seconds();
-                let message = lang::choice!(
-                    seconds,
-                    "Too many login attempts. Please try again in :seconds second.",
-                    "Too many login attempts. Please try again in :seconds seconds.",
-                    seconds = seconds,
-                );
-
-                return Err(InvalidInput::new().with(U::LOGIN_FIELD, message).into());
-            }
-
-            Some(key)
-        } else {
-            None
-        };
-
+        let key = self.auth.limit_login(self.login, self.limit).await?;
         emit(AttemptingLogin {
             login: self.login.to_owned(),
             remember: self.remember,
@@ -1313,11 +1426,13 @@ impl<U: Authenticatable> PendingAttempt<'_, U> {
             }
         };
 
-        self.auth.log_in(&user, self.remember).await?;
-
-        if let Some(key) = key {
-            rate_limit::clear(&key).await?;
-        }
+        rate_limit::clear(&key).await?;
+        self.auth
+            .login(&user)
+            .with_two_factor()
+            .remember(self.remember)
+            .run()
+            .await?;
 
         Ok(user)
     }
@@ -1332,13 +1447,14 @@ impl<'a, U: Authenticatable> IntoFuture for PendingAttempt<'a, U> {
     }
 }
 
-/// A keyed hash of the user's password hash, which changes whenever the password does.
+/// The second factor's identity stays the same when the user consumes or replaces codes.
 fn fingerprint<U: Authenticatable>(user: &U, key: &[u8]) -> String {
-    hmac::sign(key, [password_hash(user)])
+    hmac::sign(key, [password_hash(user), two_factor::identity(user)])
 }
 
 fn fingerprint_matches<U: Authenticatable>(state: &Stateful<U>, user: &U, fingerprint: &str) -> bool {
-    super::signed(&state.encrypter, password_hash(user), fingerprint)
+    let parts = [password_hash(user), two_factor::identity(user)];
+    state.encrypter.keys().any(|key| hmac::verify(key, parts, fingerprint))
 }
 
 fn password_hash<U: Authenticatable>(user: &U) -> &[u8] {

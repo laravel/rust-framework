@@ -25,6 +25,7 @@ pub use self::forgery::{PreventRequestForgery, TokenMismatch};
 pub use self::middleware::StartSession;
 #[cfg(feature = "inertia")]
 pub(crate) use self::redirect::previous_url;
+pub(crate) use self::redirect::same_origin_referer;
 use self::store::FileStore;
 pub use self::store::{Identity, MemoryStore, SessionStore, Write};
 use crate::config::Config;

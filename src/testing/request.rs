@@ -375,6 +375,19 @@ impl TestRequest {
         self
     }
 
+    /// Send the request as a user who just confirmed their password.
+    ///
+    /// ```no_run
+    /// # use laravel::testing::MakesHttpRequests;
+    /// # async fn test<U: laravel::auth::Authenticatable>(app: laravel::Application, user: U) {
+    /// app.get("/settings/security").acting_as(&user).password_confirmed().await.assert_ok();
+    /// # }
+    /// ```
+    pub fn password_confirmed(self) -> Self {
+        let now = self.application.clock().now();
+        self.with_session(serde_json::json!({ (crate::auth::PASSWORD_CONFIRMED_AT): now }))
+    }
+
     /// Send the request as a logged-in user, for the guard that authenticates the user's type.
     ///
     /// The user isn't stored in the session, and

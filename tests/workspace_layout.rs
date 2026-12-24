@@ -42,7 +42,7 @@ fn a_crate_re_exports_each_module_of_the_crates_it_depends_on() {
     let mut problems = Vec::new();
     for package in workspace.internal() {
         let dependencies: BTreeSet<&str> = package.internal.values().map(String::as_str).collect();
-        if package.name == CORE {
+        if matches!(package.name.as_str(), CORE | "laravel-rust-inflector") {
             continue;
         }
         if !package.globs.contains(CORE) {
@@ -109,11 +109,15 @@ const GRAPH: &[(&str, &[&str])] = &[
     ("laravel-rust-macros", &["laravel-rust-macro-support"]),
     ("laravel-rust-database-macros", &["laravel-rust-macro-support"]),
     ("laravel-rust-http-macros", &["laravel-rust-macro-support"]),
-    ("laravel-rust-model-macros", &["laravel-rust-macro-support"]),
+    (
+        "laravel-rust-model-macros",
+        &["laravel-rust-inflector", "laravel-rust-macro-support"],
+    ),
     ("laravel-rust-queue-macros", &["laravel-rust-macro-support"]),
     ("laravel-rust-validation-macros", &["laravel-rust-macro-support"]),
     ("laravel-rust-ai-macros", &["laravel-rust-macro-support"]),
-    ("laravel-rust-core", &["laravel-rust-macros"]),
+    ("laravel-rust-inflector", &[]),
+    ("laravel-rust-core", &["laravel-rust-inflector", "laravel-rust-macros"]),
     ("laravel-rust-redis", &["laravel-rust-core"]),
     ("laravel-rust-cache", &["laravel-rust-core", "laravel-rust-redis"]),
     ("laravel-rust-client", &["laravel-rust-core"]),
@@ -321,6 +325,7 @@ const FRAMEWORK_ONLY_MEMBERS: &[(&str, usize)] = &[
     ("events", 0),
     ("feature", 0),
     ("http", 17),
+    ("inflector", 0),
     ("notifications", 0),
     ("oauth", 0),
     ("queue", 3),

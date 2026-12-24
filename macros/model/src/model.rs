@@ -1,3 +1,4 @@
+use laravel_inflector::plural;
 use proc_macro2::TokenStream;
 use quote::{ToTokens, format_ident, quote, quote_spanned};
 use syn::ext::IdentExt;
@@ -1617,17 +1618,6 @@ pub(crate) fn snake_case(name: &str) -> String {
     snake
 }
 
-/// The plural of a snake_case name's last word, as `laravel::str` forms it: `blog_post` as `blog_posts`.
-fn plural(snake: &str) -> String {
-    let (stem, word) = snake.rsplit_once('_').map_or(("", snake), |(stem, word)| (stem, word));
-    let word = pluralizer::pluralize(word, 2, false);
-    if stem.is_empty() {
-        word
-    } else {
-        format!("{stem}_{word}")
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1643,6 +1633,9 @@ mod tests {
             ("Wish", "wishes"),
             ("Key", "keys"),
             ("Person", "people"),
+            ("Medium", "media"),
+            ("Feedback", "feedback"),
+            ("CameraLens", "camera_lenses"),
         ] {
             assert_eq!(plural(&snake_case(name)), table, "{name}");
         }

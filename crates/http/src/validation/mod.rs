@@ -779,6 +779,27 @@ impl<'a> Field<'a> {
         }
     }
 
+    /// Whether the value at `path` inside the list item named `item` failed to decode, or an object
+    /// that holds it did.
+    pub(super) fn failed_within(&self, item: &str, path: &str) -> bool {
+        if self.failed_paths.is_empty() {
+            return false;
+        }
+
+        let name = child_path(item, path);
+        name.match_indices('.')
+            .map(|(end, _)| end)
+            .chain([name.len()])
+            .filter(|&end| end >= item.len())
+            .any(|end| self.failed_paths.contains_key(&name[..end]))
+    }
+
+    /// The declared label of the field at the full path `name`, inside the object that declares this rule.
+    pub(super) fn label_of(&self, name: &str) -> Option<String> {
+        let relative = name.strip_prefix(self.scope)?;
+        self.rules.label_for(relative.strip_prefix('.').unwrap_or(relative))
+    }
+
     pub(super) fn other_decoded(&self, name: &str) -> DecodedRef<'a> {
         if !self.other_failed(name)
             && let Some(decoded_obj) = self.decoded_object
@@ -1697,15 +1718,15 @@ impl Rules {
             definition
                 .names(declared_name)
                 .find_map(|candidate| self.resolve_submitted(object, candidate))
-                .map_or_else(
-                    || (Cow::Borrowed(declared_name), None),
-                    |(name, value)| (Cow::Owned(name), Some(value)),
-                )
+                .map_or((Cow::Borrowed(declared_name), None), |(name, value)| {
+                    (Cow::Owned(name), Some(value))
+                })
         } else {
-            definition.submitted_direct(declared_name, object).map_or_else(
-                || (Cow::Borrowed(declared_name), None),
-                |(name, value)| (Cow::Borrowed(name), Some(value)),
-            )
+            definition
+                .submitted_direct(declared_name, object)
+                .map_or((Cow::Borrowed(declared_name), None), |(name, value)| {
+                    (Cow::Borrowed(name), Some(value))
+                })
         }
     }
 
@@ -2057,7 +2078,7 @@ fn validate_decoded_children<'a>(
     validation: &'a mut Validation,
 ) -> std::pin::Pin<Box<dyn Future<Output = crate::Result<()>> + Send + 'a>> {
     Box::pin(async move {
-        let entries: Vec<(String, &Decoded<'_>, Option<&InputValue>)> = match decoded {
+        match decoded {
             Decoded::Struct(child_struct) => {
                 let child_rules = (child_struct.rules)();
                 let child_obj = raw.and_then(InputValue::as_object).unwrap_or(&EMPTY_OBJECT);
@@ -2082,14 +2103,7 @@ fn validate_decoded_children<'a>(
                     );
                     return Ok(());
                 }
-                let raw_object = raw.and_then(InputValue::as_object);
-                map.entries
-                    .iter()
-                    .map(|(key, _, value)| (key.clone(), value, raw_object.and_then(|obj| obj.get(key))))
-                    .collect()
             }
-            // A set walks each distinct stored item once at its first submitted position, plus
-            // every submitted entry that failed to decode (see `project_set`).
             Decoded::Set(set) => {
                 if set.has_colliding_items {
                     reject_once(
@@ -2100,55 +2114,18 @@ fn validate_decoded_children<'a>(
                     );
                     return Ok(());
                 }
-                if let Some(raw_items) = raw.and_then(InputValue::as_array) {
-                    set.walk
-                        .iter()
-                        .filter_map(|&(pos, idx)| {
-                            Some((pos.to_string(), set.items.get(idx)?, Some(raw_items.get(pos)?)))
-                        })
-                        .collect()
-                } else if let Some(mut raw_entries) = raw.and_then(sorted_list_entries) {
-                    set.walk
-                        .iter()
-                        .filter_map(|&(pos, idx)| {
-                            let (key, raw_entry) = raw_entries.get_mut(pos)?;
-                            let value = set.items.get(idx)?;
-                            Some((std::mem::take(key), value, Some(*raw_entry)))
-                        })
-                        .collect()
-                } else {
-                    return validate_decoded_slice(&set.items, None, walk, owner, config, ctx, validation).await;
-                }
             }
             Decoded::List(items) => {
-                if let Some(raw_items) = raw.and_then(InputValue::as_array) {
-                    return validate_decoded_slice(items, Some(raw_items), walk, owner, config, ctx, validation).await;
-                }
-                match raw.and_then(list_entries) {
-                    // Keep the submitted order of a sparse object such as `{"7": .., "2": ..}`, pairing each
-                    // entry with the item its index sorts to.
-                    Some(raw_entries) => {
-                        let mut by_index: Vec<usize> = (0..raw_entries.len()).collect();
-                        by_index.sort_by_key(|&at| raw_entries[at].0.parse::<usize>().unwrap_or(usize::MAX));
-                        let mut item_at = vec![0; raw_entries.len()];
-                        for (item, submitted) in by_index.into_iter().enumerate() {
-                            item_at[submitted] = item;
-                        }
-                        raw_entries
-                            .into_iter()
-                            .zip(item_at)
-                            .filter_map(|((key, raw), item)| Some((key, items.get(item)?, Some(raw))))
-                            .collect()
-                    }
-                    None => {
-                        return validate_decoded_slice(items, None, walk, owner, config, ctx, validation).await;
-                    }
+                let raw_items = raw.and_then(InputValue::as_array);
+                if raw_items.is_some() || raw.and_then(list_entries).is_none() {
+                    return validate_decoded_slice(items, raw_items, walk, owner, config, ctx, validation).await;
                 }
             }
             _ => return Ok(()),
-        };
+        }
 
-        for (key, value, raw) in entries {
+        for (key, value, raw) in collection_entries(decoded, raw).unwrap_or_default() {
+            let Some(value) = value else { continue };
             if validation.errors.is_full() {
                 return Ok(());
             }
@@ -2160,6 +2137,80 @@ fn validate_decoded_children<'a>(
         }
         Ok(())
     })
+}
+
+/// A collection's entry: its submitted key, its decoded value unless the collection is untyped, and its
+/// submitted value.
+type CollectionEntry<'a> = (String, Option<&'a Decoded<'a>>, Option<&'a InputValue>);
+
+/// The entries of a list, set, or map in submitted order, or `None` when the value isn't a collection.
+fn collection_entries<'a>(decoded: &'a Decoded<'a>, raw: Option<&'a InputValue>) -> Option<Vec<CollectionEntry<'a>>> {
+    let indexed = |items: &'a [Decoded<'a>], raw_items: Option<&'a [InputValue]>| {
+        items
+            .iter()
+            .enumerate()
+            .map(|(index, item)| {
+                let raw = raw_items.and_then(|raw_items| raw_items.get(index));
+                (index.to_string(), Some(item), raw)
+            })
+            .collect()
+    };
+
+    let entries = match decoded {
+        Decoded::Map(map) => {
+            let raw_object = raw.and_then(InputValue::as_object);
+            map.entries
+                .iter()
+                .map(|(key, _, value)| (key.clone(), Some(value), raw_object.and_then(|obj| obj.get(key))))
+                .collect()
+        }
+        // A set walks each distinct stored item once at its first submitted position, plus...
+        // every submitted entry that failed to decode (see `project_set`)...
+        Decoded::Set(set) => match raw.and_then(sorted_list_entries) {
+            Some(mut raw_entries) => set
+                .walk
+                .iter()
+                .filter_map(|&(pos, idx)| {
+                    let (key, raw_entry) = raw_entries.get_mut(pos)?;
+                    let value = set.items.get(idx)?;
+                    Some((std::mem::take(key), Some(value), Some(*raw_entry)))
+                })
+                .collect(),
+            None => indexed(&set.items, None),
+        },
+        Decoded::List(items) => {
+            let raw_items = raw.and_then(InputValue::as_array);
+            let sparse = raw.filter(|_| raw_items.is_none()).and_then(list_entries);
+            match sparse {
+                // Keep the submitted order of a sparse object such as `{"7": .., "2": ..}`, pairing each...
+                // entry with the item its index sorts to...
+                Some(raw_entries) => {
+                    let mut by_index: Vec<usize> = (0..raw_entries.len()).collect();
+                    by_index.sort_by_key(|&at| raw_entries[at].0.parse::<usize>().unwrap_or(usize::MAX));
+                    let mut item_at = vec![0; raw_entries.len()];
+                    for (item, submitted) in by_index.into_iter().enumerate() {
+                        item_at[submitted] = item;
+                    }
+                    raw_entries
+                        .into_iter()
+                        .zip(item_at)
+                        .filter_map(|((key, raw), item)| Some((key, Some(items.get(item)?), Some(raw))))
+                        .collect()
+                }
+                None => indexed(items, raw_items),
+            }
+        }
+        Decoded::Raw(value) => {
+            let entries = match value.kind() {
+                InputKind::Array(items) => array_entries(items),
+                InputKind::Object(items) => object_entries(items),
+                _ => return None,
+            };
+            entries.into_iter().map(|(key, raw)| (key, None, Some(raw))).collect()
+        }
+        _ => return None,
+    };
+    Some(entries)
 }
 
 async fn validate_decoded_slice<'a>(
@@ -2960,13 +3011,14 @@ async fn validate_matching_rules(
     validation: &mut Validation,
     filter: fn(&Rule) -> bool,
 ) -> crate::Result<bool> {
-    if !validation.includes(field.name) {
-        // An unselected parent can still have selected children.
+    // An unselected parent can still have selected children, and some of a list's rules report on them...
+    let selected = validation.includes(field.name);
+    if !selected && !rules.iter().any(Rule::reports_on_items) {
         return Ok(true);
     }
     let bail = rules.iter().any(Rule::is_bail);
     for rule in rules {
-        if !filter(rule) {
+        if !filter(rule) || (!selected && !rule.reports_on_items()) {
             continue;
         }
         if !rule.implicit() && skips_ordinary_rules(field, nullable) {
@@ -2979,12 +3031,16 @@ async fn validate_matching_rules(
         {
             continue;
         }
-        let messages = rule.failures(field).await?;
-        if messages.is_empty() {
+        let mut failures = rule.failures(field).await?;
+        failures.retain(|(path, _)| validation.includes(path));
+        if failures.is_empty() {
             continue;
         }
-        for message in messages {
-            add_error(&mut validation.errors, field.name, message);
+        for (path, message) in failures {
+            if rule.reports_on_items() && validation.errors.is_full() {
+                break;
+            }
+            add_error(&mut validation.errors, &path, message);
         }
         if bail || rule.stops_on_failure() {
             validation.stopped.push(field.name.to_owned());
