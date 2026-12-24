@@ -79,6 +79,11 @@ path = "tests/model_users.rs"
 required-features = ["database-sqlite"]
 
 [[test]]
+name = "two_factor"
+path = "tests/two_factor.rs"
+required-features = ["database-sqlite"]
+
+[[test]]
 name = "testing_attribute"
 path = "tests/testing_attribute.rs"
 
@@ -279,6 +284,7 @@ laravel_redis = { package = "laravel-rust-redis", path = "crates/redis", version
 laravel_database = { package = "laravel-rust-database", path = "crates/database", version = "=0.5.0", default-features = false }
 laravel_console = { package = "laravel-rust-console", path = "crates/console", version = "=0.5.0", default-features = false }
 laravel_core = { package = "laravel-rust-core", path = "crates/core", version = "=0.5.0", default-features = false }
+laravel_inflector = { package = "laravel-rust-inflector", path = "crates/inflector", version = "=0.5.0" }
 laravel-rust-macro-support = { path = "macros/support", version = "=0.5.0" }
 laravel-rust-macros = { path = "macros/core", version = "=0.5.0" }
 laravel-rust-database-macros = { path = "macros/database", version = "=0.5.0" }
@@ -356,8 +362,8 @@ opentelemetry = { version = "0.33", default-features = false, features = ["trace
 opentelemetry-otlp = { version = "0.33", default-features = false, features = ["trace", "http-proto", "reqwest-blocking-client", "internal-logs"] }
 opentelemetry_sdk = { version = "0.33", default-features = false, features = ["trace", "internal-logs"] }
 percent-encoding = "2"
-pluralizer = "0.6"
 proc-macro2 = "1"
+qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 quote = "1"
 redis = { version = "1.7", default-features = false, features = ["acl", "cluster-async", "connection-manager", "geospatial", "script", "streams", "tokio-comp", "tokio-rustls-comp"] }
 regex = "1"

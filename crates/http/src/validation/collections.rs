@@ -1,10 +1,11 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 use std::hash::Hash;
 
-use super::Field;
-use super::decoded::{Decoded, raw_strict_eq};
-use super::messages::{Message, display_value};
+use super::decoded::{Decoded, DecodedRef, raw_strict_eq};
+use super::invalid_input::MAX_FAILED_FIELDS;
+use super::messages::{Message, Presentation, display_value};
+use super::{Field, blank, child_path};
 use crate::http::input::{InputObject, InputValue};
 
 // Cap the `:unexpected` placeholder so rejecting a large array or map doesn't
@@ -176,6 +177,62 @@ pub(super) fn distinct(field: &Field<'_>) -> Option<Message> {
         _ => return Some(Message::rule("array")),
     };
     duplicated.then(|| Message::rule("distinct"))
+}
+
+/// The path and message of every item field at `path` whose value another item repeats.
+pub(super) fn distinct_by(field: &Field<'_>, path: &str) -> Vec<(String, String)> {
+    let Some(entries) = super::collection_entries(field.decoded, field.value) else {
+        return vec![(field.name.to_owned(), field.message(&Message::rule("array")))];
+    };
+
+    let mut item_rules = None;
+    let mut values = Vec::with_capacity(entries.len());
+    for (key, item, raw) in &entries {
+        let Some(raw) = raw else { continue };
+        let found = match item {
+            Some(item @ Decoded::Struct(item_struct)) => {
+                let rules = item_rules.get_or_insert_with(|| (item_struct.rules)());
+                raw.as_object()
+                    .and_then(|object| rules.resolve_submitted(object, path))
+                    .zip(item.get_path(path, rules))
+                    .map(|((submitted, _), (value, _, _))| (submitted, DecodedRef::Borrowed(value)))
+            }
+            Some(Decoded::Raw(_)) | None => crate::http::input::descend_input(raw, path.split('.'))
+                .map(|value| (path.to_owned(), DecodedRef::Owned(Decoded::Raw(value)))),
+            Some(_) => None,
+        };
+        let Some((submitted, value)) = found else { continue };
+        if value.is_missing() || value.is_null() || value.as_str().is_some_and(blank) {
+            continue;
+        }
+
+        // A field that failed to decode holds a placeholder, which could match another item's value...
+        let item_name = child_path(field.name, key);
+        if field.failed_within(&item_name, &submitted) || field.failed_within(&item_name, path) {
+            continue;
+        }
+        values.push((child_path(&item_name, &submitted), value));
+    }
+
+    let mut counts: HashMap<&Decoded<'_>, usize> = HashMap::with_capacity(values.len());
+    for (_, value) in &values {
+        *counts.entry(&**value).or_default() += 1;
+    }
+
+    let mut presentation = None;
+    values
+        .iter()
+        .filter(|(_, value)| counts[&**value] > 1)
+        .take(MAX_FAILED_FIELDS)
+        .map(|(name, _)| {
+            let presentation = presentation.get_or_insert_with(|| Presentation {
+                label: field.label_of(name),
+                invalid: None,
+            });
+            let message = Message::rule("distinct").render(name, presentation, field.message_override);
+            (name.clone(), message)
+        })
+        .collect()
 }
 
 fn has_duplicate<T: Eq + Hash>(items: impl ExactSizeIterator<Item = T>) -> bool {

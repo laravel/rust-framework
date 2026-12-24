@@ -25,18 +25,21 @@ pub fn limit_scopes(extensions: &mut http::Extensions, scopes: impl IntoIterator
     extensions.insert(names(scopes).collect::<Scopes>());
 }
 
-/// Require token scopes in addition to the user's normal permissions. Guests get a `401` on routes
-/// that accept tokens. A token without the required scopes gets a `403`. Sessions have every scope.
-/// Both responses name the required scopes in their `WWW-Authenticate` challenge, so a client knows
-/// what to ask for.
+/// Require token scopes in addition to the user's normal permissions. Pair it with
+/// [`Authenticate`](super::Authenticate); a token without the required scopes gets a `403` with a
+/// `WWW-Authenticate` challenge naming the scopes, and guests get a `401`. Sessions have every
+/// scope.
 ///
 /// ```no_run
 /// # use laravel::routing::Router;
 /// # async fn index() {}
 /// # fn routes(route: &mut Router) {
-/// use laravel::auth::RequireScopes;
+/// use laravel::auth::{Authenticate, RequireScopes};
 ///
-/// route.get("/orders", index).middleware(RequireScopes::all(["orders:read"]));
+/// route
+///     .get("/orders", index)
+///     .middleware(Authenticate)
+///     .middleware(RequireScopes::all(["orders:read"]));
 /// # }
 /// ```
 #[derive(Debug, Clone)]

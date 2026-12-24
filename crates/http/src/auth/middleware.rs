@@ -8,6 +8,7 @@ use http::request::Parts;
 use http::{Method, StatusCode};
 
 use super::{Auth, AuthCache, Authenticatable, INTENDED, Registry, RequestGuard, RequestUser};
+use crate::context::{Context, Internals};
 use crate::cookie::EncryptCookies;
 use crate::error::{Error, ErrorInternals as _, Result};
 use crate::http::{ChainLayer, Middleware, MiddlewareConfig, MiddlewareGroup, Next, Redirect, Request, Response};
@@ -139,6 +140,18 @@ pub(super) fn reject_guest_for_scopes(parts: &Parts, scopes: &[String]) -> Error
 
 fn built_registry(parts: &Parts) -> Option<Arc<Registry>> {
     super::services(&parts.extensions).ok()?.built::<Registry>()
+}
+
+pub(crate) fn render_challenge(error: &Error, request: &Request, _: StatusCode) -> Option<axum::response::Response> {
+    error.downcast_ref::<super::TwoFactorRequired>()?;
+    if request.expects_json() {
+        return Some(axum::response::IntoResponse::into_response(axum::Json(
+            serde_json::json!({"two_factor": true}),
+        )));
+    }
+    let page = built_registry(request.parts())?.pages.two_factor_challenge?;
+    let redirect = route_to(page.handler, ()).map(Redirect::to);
+    Some(crate::http::IntoResponse::into_response(redirect).into_http())
 }
 
 /// Marks a redirect that [`redirect_guest`] built for an unauthenticated request, so broadcast
@@ -553,4 +566,81 @@ async fn registry(request: &Request) -> Result<Arc<Registry>> {
     super::services(&request.parts().extensions)?
         .resolve::<Registry>()
         .await
+}
+
+/// Requires a recent password confirmation before a sensitive action. By default, a
+/// confirmation lasts three hours.
+///
+/// Guests must log in first. Users who need to confirm their password go to the handler marked
+/// [`#[laravel::auth::page(confirm_password)]`](macro@super::page). Its form calls
+/// [`Auth::confirm_password`](super::Auth::confirm_password). [`Redirect::intended`] returns
+/// to the requested page for a `GET`, or to a form submitted from the same origin. A request
+/// that expects JSON, or an application without a confirmation page, gets a `423` instead.
+///
+/// ```no_run
+/// # use laravel::routing::Router;
+/// # use laravel::time::ToSpan;
+/// # async fn show() {}
+/// # async fn destroy() {}
+/// use laravel::auth::RequirePassword;
+///
+/// # fn routes(route: &mut Router) {
+/// route.get("/settings/two-factor", show).middleware(RequirePassword::default());
+/// route.delete("/account", destroy).middleware(RequirePassword::within(15.minutes()));
+/// # }
+/// ```
+#[derive(Debug, Clone, Copy)]
+pub struct RequirePassword {
+    within: std::time::Duration,
+}
+
+impl Default for RequirePassword {
+    /// Lets through users who confirmed their password in the last three hours.
+    fn default() -> Self {
+        Self {
+            within: std::time::Duration::from_secs(3 * 60 * 60),
+        }
+    }
+}
+
+impl RequirePassword {
+    /// Lets through users who confirmed their password within `span`, such as `15.minutes()`.
+    #[must_use]
+    pub fn within(span: impl Into<jiff::ZonedDateTimeArithmetic>) -> Self {
+        Self {
+            within: crate::clock::exact_duration(span),
+        }
+    }
+}
+
+impl Middleware for RequirePassword {
+    async fn handle(&self, request: Request, next: Next) -> Result<Response> {
+        let registry = registry(&request).await?;
+        if !registry.guard()?.authenticated(&request).await? {
+            return Err(reject_guest(request.parts()));
+        }
+
+        let session = request.session()?;
+        let confirmed = session.get::<std::time::SystemTime>(super::PASSWORD_CONFIRMED_AT);
+        if confirmed
+            .and_then(|at| crate::clock::system_now().duration_since(at).ok())
+            .is_some_and(|age| age < self.within)
+        {
+            return Ok(next.run(request).await);
+        }
+
+        let Some(page) = registry.pages.confirm_password.filter(|_| !request.expects_json()) else {
+            return Err(crate::abort_with(423, "Password confirmation required."));
+        };
+
+        if *request.method() == Method::GET {
+            session.put(INTENDED, request.full_url());
+        } else if let Some(form) = crate::session::same_origin_referer(&Context::expect("RequirePassword")) {
+            session.put(INTENDED, form);
+        } else {
+            session.forget(INTENDED);
+        }
+
+        Ok(Response::new(Redirect::to(route_to(page.handler, ())?)))
+    }
 }
