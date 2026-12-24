@@ -170,6 +170,37 @@ ANTHROPIC_MODEL=claude-sonnet-5-5
 
 Override the tier models with `ANTHROPIC_CHEAPEST_MODEL` and `ANTHROPIC_SMARTEST_MODEL`, or point at a custom endpoint with `ANTHROPIC_BASE_URL`.
 
+Anthropic releases some features in beta first, such as having another Claude model answer when a safety check refuses a question. Each beta feature is turned on by an `anthropic-beta` header. Most of your prompts won't need it, so register a second Anthropic provider that sends the header in `src/app.rs`:
+
+```rust
+use laravel::config::ai::{Ai, Anthropic};
+
+.with_config(|config, env| {
+    let mut ai = Ai::from_env(env);
+
+    ai.add_provider(
+        "anthropic-fallback",
+        Anthropic::from_env(env).header("anthropic-beta", "server-side-fallback-2026-07-01"),
+    );
+
+    config.set(ai);
+})
+```
+
+Then, name that provider on the prompts and agents that use the feature. If the feature also needs its own field in the request, set the field under `anthropic` with `provider_options`:
+
+```rust
+use laravel::ai::{self, ProviderOptions};
+use serde_json::json;
+
+let response = ai::prompt("What drives the vacancy loss in this deal?")
+    .provider("anthropic-fallback")
+    .provider_options(ProviderOptions::new().set("anthropic", "fallbacks", json!("default")))
+    .await?;
+```
+
+To turn on several beta features, list their names in one header, separated by commas.
+
 <a name="openai"></a>
 ### OpenAI
 

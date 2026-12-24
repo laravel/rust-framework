@@ -22,7 +22,6 @@ pub(crate) struct AnthropicProvider {
     config: Anthropic,
     use_bearer_auth: bool,
     anthropic_beta: Option<String>,
-    extra_headers: BTreeMap<String, String>,
     laravel_cloud_errors: bool,
 }
 
@@ -33,23 +32,16 @@ impl AnthropicProvider {
             config,
             use_bearer_auth: false,
             anthropic_beta: None,
-            extra_headers: BTreeMap::new(),
             laravel_cloud_errors: false,
         }
     }
 
-    pub(crate) fn for_laravel_cloud(
-        name: &str,
-        config: Anthropic,
-        anthropic_beta: Option<String>,
-        extra_headers: BTreeMap<String, String>,
-    ) -> Self {
+    pub(crate) fn for_laravel_cloud(name: &str, config: Anthropic, anthropic_beta: Option<String>) -> Self {
         Self {
             name: name.to_owned(),
             config,
             use_bearer_auth: true,
             anthropic_beta,
-            extra_headers,
             laravel_cloud_errors: true,
         }
     }
@@ -197,7 +189,7 @@ impl AnthropicProvider {
         if let Some(beta) = &self.anthropic_beta {
             req = req.header("anthropic-beta", beta);
         }
-        for (name, value) in &self.extra_headers {
+        for (name, value) in &self.config.headers {
             req = req.header(name, value);
         }
         req = req.json(body);
@@ -413,6 +405,13 @@ impl AnthropicStreamState {
                         self.replay_blocks.push(ReplayBlock::new(block.clone()));
                         self.blocks.insert(index, BlockTracker::Other);
                     }
+                    "fallback" => {
+                        hand_off_to_fallback(block, &self.text, &mut self.replay_blocks, &mut self.tool_calls);
+                        if let Some(model) = block.pointer("/to/model").and_then(Value::as_str) {
+                            self.model = model.to_owned();
+                        }
+                        self.blocks.insert(index, BlockTracker::Other);
+                    }
                     _ => {
                         self.blocks.insert(index, BlockTracker::Other);
                     }
@@ -485,14 +484,12 @@ impl AnthropicStreamState {
                             } else {
                                 serde_json::from_str(&json_buf).unwrap_or_else(|_| Value::String(json_buf))
                             };
-                            let call = ToolCall {
+                            self.tool_calls.push(ToolCall {
                                 id,
                                 name,
                                 arguments,
                                 result_id: None,
-                            };
-                            self.tool_calls.push(call.clone());
-                            out.push(Ok(StepEvent::ToolCall(call)));
+                            });
                         }
                         BlockTracker::Other => {}
                     }
@@ -535,6 +532,13 @@ impl AnthropicStreamState {
             return;
         }
         self.finished = true;
+        // A later `fallback` block discards the calls before it, so they aren't final until now...
+        out.extend(
+            self.tool_calls
+                .iter()
+                .cloned()
+                .map(|call| Ok(StepEvent::ToolCall(call))),
+        );
         out.push(Ok(StepEvent::Finish(StepResponse {
             text: std::mem::take(&mut self.text),
             reasoning: std::mem::take(&mut self.reasoning),
@@ -589,6 +593,7 @@ fn parse_response(provider: &str, fallback_model: &str, payload: &Value) -> Step
                 "redacted_thinking" => {
                     replay_blocks.push(ReplayBlock::new(block.clone()));
                 }
+                "fallback" => hand_off_to_fallback(block, &text, &mut replay_blocks, &mut tool_calls),
                 "tool_use" => {
                     let id = block.get("id").and_then(Value::as_str).unwrap_or_default().to_owned();
                     let name = block.get("name").and_then(Value::as_str).unwrap_or_default().to_owned();
@@ -637,6 +642,35 @@ fn parse_response(provider: &str, fallback_model: &str, payload: &Value) -> Step
     }
 }
 
+/// Record a `fallback` block, where one model declined and another continued its answer.
+///
+/// Anthropic wants the block sent back between the text of both models, without the declining
+/// model's thinking and tool calls.
+fn hand_off_to_fallback(
+    block: &Value,
+    text: &str,
+    replay_blocks: &mut Vec<ReplayBlock>,
+    tool_calls: &mut Vec<ToolCall>,
+) {
+    tool_calls.clear();
+    replay_blocks.retain(|replay| matches!(replay.data["type"].as_str(), Some("text" | "fallback")));
+
+    let declined_text = &text[replayed_text(replay_blocks).len()..];
+    if !declined_text.is_empty() {
+        replay_blocks.push(ReplayBlock::new(json!({ "type": "text", "text": declined_text })));
+    }
+    replay_blocks.push(ReplayBlock::new(block.clone()));
+}
+
+/// The start of a reply's text that its replay blocks already contain.
+fn replayed_text(replay_blocks: &[ReplayBlock]) -> String {
+    replay_blocks
+        .iter()
+        .filter(|replay| replay.data["type"] == "text")
+        .filter_map(|replay| replay.data["text"].as_str())
+        .collect()
+}
+
 fn encode_messages(provider: &str, messages: &[Message]) -> Vec<Value> {
     let mut encoded = Vec::new();
     for message in messages {
@@ -678,15 +712,20 @@ fn encode_messages(provider: &str, messages: &[Message]) -> Vec<Value> {
             }
             Role::Assistant => {
                 let mut blocks = Vec::new();
+                let mut replayed = String::new();
                 if message.replay_provider.as_deref().is_none_or(|p| p == provider) {
+                    replayed = replayed_text(&message.replay_blocks);
                     for replay in &message.replay_blocks {
                         blocks.push(replay.data.clone());
                     }
                 }
                 for part in &message.content {
                     match part {
-                        ContentPart::Text { text } if !text.is_empty() => {
-                            blocks.push(json!({ "type": "text", "text": text }));
+                        ContentPart::Text { text } => {
+                            let text = text.strip_prefix(&std::mem::take(&mut replayed)).unwrap_or(text);
+                            if !text.is_empty() {
+                                blocks.push(json!({ "type": "text", "text": text }));
+                            }
                         }
                         ContentPart::ToolCall(call) => {
                             blocks.push(json!({
