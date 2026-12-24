@@ -6,9 +6,9 @@ use std::sync::{Arc, Mutex};
 use futures_util::StreamExt;
 use laravel::ai::{
     self, Agent, AgentOptions, AnonymousAgent, Approval, Decisions, Event, FailedToolCall, Keep, Message, Middleware,
-    Modality, Model, Next, PendingStep, ProviderOptions, ProviderTarget, Prune, ReasoningEffort, Reply, Schema,
-    StepEvent, StepRequest, StepResponse, StepResult, StepStream, Stop, StoppedBy, TextProvider, Tool, ToolChoice,
-    ToolContext, ToolOutput, Tools, Usage,
+    Modality, Model, Next, PendingStep, ProviderOptions, ProviderTarget, Prune, ReasoningEffort, ReplayBlock, Reply,
+    Schema, StepEvent, StepRequest, StepResponse, StepResult, StepStream, Stop, StoppedBy, TextProvider, Tool,
+    ToolChoice, ToolContext, ToolOutput, Tools, Usage,
 };
 use laravel::broadcast::Channel;
 use laravel::config::ai::{Ai, Anthropic, Gemini, LaravelCloud, OpenAi, OpenAiCompatible, ProviderConfig};
@@ -1144,6 +1144,144 @@ async fn anthropic_wire_adapter_sends_expected_request_and_parses_json_and_sse()
     .await;
 }
 
+fn anthropic_reply(stop_reason: &str, content: &Value) -> client::FakeResponse {
+    client::response().json(json!({ "id": "msg_1", "model": "m", "stop_reason": stop_reason, "content": content }))
+}
+
+fn anthropic_streamed_reply(stop_reason: &str, content: &Value) -> client::FakeResponse {
+    let mut events = Vec::new();
+    for (index, block) in content.as_array().unwrap().iter().enumerate() {
+        let mut start = block.clone();
+        let mut deltas = Vec::new();
+        match block["type"].as_str().unwrap() {
+            "text" => {
+                start = json!({ "type": "text", "text": "" });
+                deltas.push(json!({ "type": "text_delta", "text": block["text"] }));
+                for citation in block["citations"].as_array().into_iter().flatten() {
+                    deltas.push(json!({ "type": "citations_delta", "citation": citation }));
+                }
+            }
+            "tool_use" | "server_tool_use" => {
+                start["input"] = json!({});
+                deltas.push(json!({ "type": "input_json_delta", "partial_json": block["input"].to_string() }));
+            }
+            _ => {}
+        }
+        events.push(json!({ "type": "content_block_start", "index": index, "content_block": start }));
+        for delta in deltas {
+            events.push(json!({ "type": "content_block_delta", "index": index, "delta": delta }));
+        }
+        events.push(json!({ "type": "content_block_stop", "index": index }));
+    }
+    events.push(json!({ "type": "message_delta", "delta": { "stop_reason": stop_reason } }));
+    events.push(json!({ "type": "message_stop" }));
+    let frames: Vec<String> = events.iter().map(|event| format!("data: {event}\n\n")).collect();
+    client::response().body(frames.concat())
+}
+
+#[ai::tool]
+async fn save_note(text: String) -> Result<String> {
+    Ok(format!("Saved: {text}"))
+}
+
+#[tokio::test]
+async fn anthropic_turns_with_web_searches_go_back_unchanged() {
+    let search = |id: &str| json!({ "type": "server_tool_use", "id": id, "name": "web_search", "input": { "query": "Tulsa tax rate" } });
+    let results = |id: &str| {
+        json!({
+            "type": "web_search_tool_result", "tool_use_id": id,
+            "content": [{ "type": "web_search_result", "url": "https://example.com/tulsa", "title": "Tulsa", "encrypted_content": "EqgfCioIARgB", "page_age": null }]
+        })
+    };
+    let paused = json!([search("srvtoolu_1"), results("srvtoolu_1")]);
+    let calls_tool = json!([
+        { "type": "text", "text": "The rate is " },
+        { "type": "text", "text": "8.5%.", "citations": [{ "type": "web_search_result_location", "url": "https://example.com/tulsa", "title": "Tulsa", "encrypted_index": "Eo8B", "cited_text": "8.5%" }] },
+        search("srvtoolu_2"),
+        { "type": "tool_use", "id": "toolu_1", "name": "save_note", "input": { "text": "8.5%" } }
+    ]);
+    let done = json!([results("srvtoolu_2"), { "type": "text", "text": "Done." }]);
+
+    test_app()
+        .scope(async || {
+            for streaming in [false, true] {
+                let reply = if streaming {
+                    anthropic_streamed_reply
+                } else {
+                    anthropic_reply
+                };
+                let replies = client::sequence()
+                    .push(reply("pause_turn", &paused))
+                    .push(reply("tool_use", &calls_tool))
+                    .push(reply("end_turn", &done));
+                let http = client::fake().with("*", replies).prevent_stray_requests();
+
+                let pending = ai::prompt("Find the tax rate in Tulsa.")
+                    .provider(Anthropic::with_api_key("key").default_model("m"))
+                    .tool(ai::tools::web_search())
+                    .tool(save_note::tool())
+                    .prepare_step(|step| async move {
+                        let pruned =
+                            ai::prune_messages(&step.messages, &Prune::new().tool_calls(Keep::LastMessages(4)));
+                        Ok(step.replace_history(pruned))
+                    });
+                let response: ai::Response = if streaming {
+                    pending.stream().finish().await
+                } else {
+                    pending.await
+                }
+                .unwrap();
+
+                assert_eq!(response.output, "Done.");
+                let last: Value = serde_json::from_slice(http.sent()[2].body()).unwrap();
+                assert_eq!(last["messages"][1], json!({ "role": "assistant", "content": paused }));
+                assert_eq!(
+                    last["messages"][2],
+                    json!({ "role": "assistant", "content": calls_tool })
+                );
+                assert_eq!(last["messages"][3]["content"][0]["tool_use_id"], "toolu_1");
+            }
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn anthropic_leaves_out_searches_that_can_no_longer_be_answered() {
+    let search =
+        json!({ "type": "server_tool_use", "id": "srvtoolu_1", "name": "web_search", "input": { "query": "Tulsa" } });
+    let results = json!({ "type": "web_search_tool_result", "tool_use_id": "srvtoolu_1", "content": [] });
+    let looking = json!({ "type": "text", "text": "I'll look." });
+    let done = json!({ "type": "text", "text": "Done." });
+
+    test_app()
+        .scope(async || {
+            let replies = client::sequence()
+                .push(anthropic_reply("pause_turn", &json!([looking, search])))
+                .push(anthropic_reply("end_turn", &json!([done])))
+                .push(anthropic_reply("end_turn", &json!([done])));
+            let http = client::fake().with("*", replies).prevent_stray_requests();
+            let prompt = |text: &str| {
+                ai::prompt(text)
+                    .provider(Anthropic::with_api_key("key").default_model("m"))
+                    .tool(ai::tools::web_search())
+            };
+
+            // The step limit ends the turn before the search runs...
+            let paused: ai::Response = prompt("Find the tax rate.").max_steps(1).await.unwrap();
+            let _: ai::Response = prompt("Never mind.").messages(paused.messages).await.unwrap();
+
+            // The search was trimmed from the history, but its results weren't...
+            let mut trimmed = Message::assistant("Done.");
+            trimmed.replay_blocks = vec![ReplayBlock::new(results), ReplayBlock::new(done.clone())];
+            let _: ai::Response = prompt("Thanks.").messages(vec![trimmed]).await.unwrap();
+
+            let sent = |index: usize| serde_json::from_slice::<Value>(http.sent()[index].body()).unwrap();
+            assert_eq!(sent(1)["messages"][1]["content"], json!([looking]));
+            assert_eq!(sent(2)["messages"][0]["content"], json!([done]));
+        })
+        .await;
+}
+
 #[tokio::test]
 async fn anthropic_sends_configured_headers_and_replays_fallback_blocks() {
     let app = test_app();
@@ -1971,8 +2109,56 @@ async fn failover_after_a_tool_step_continues_the_run_on_the_next_provider() {
 }
 
 #[tokio::test]
+async fn steps_keep_the_usage_object_their_provider_reported() {
+    let app = Application::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_config(|config, _| {
+            config.set(Ai::default());
+        })
+        .create();
+
+    app.scope(async || {
+        let usage = json!({
+            "input_tokens": 10,
+            "output_tokens": 5,
+            "speed": "fast",
+            "server_tool_use": { "web_search_requests": 3 }
+        });
+        let message = json!({
+            "id": "msg_1",
+            "model": "claude-opus-5-5",
+            "content": [{ "type": "text", "text": "Hello" }],
+            "stop_reason": "end_turn",
+            "usage": usage
+        });
+        // The stream reports the speed when the message starts and counts the searches when it ends...
+        let stream = concat!(
+            "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_2\",\"model\":\"claude-opus-5-5\",\"usage\":{\"input_tokens\":10,\"output_tokens\":1,\"speed\":\"fast\",\"server_tool_use\":{\"web_search_requests\":0}}}}\n\n",
+            "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":5,\"server_tool_use\":{\"web_search_requests\":3}}}\n\n",
+            "data: {\"type\":\"message_stop\"}\n\n",
+        );
+        let _http = client::fake()
+            .with(
+                "https://api.anthropic.com/v1/messages",
+                client::sequence()
+                    .push(client::response().json(&message))
+                    .push(client::response().body(stream)),
+            )
+            .prevent_stray_requests();
+
+        let anthropic = || Anthropic::with_api_key("sk-ant-test");
+        let prompted = ai::prompt("Hi").provider(anthropic()).await.unwrap();
+        let streamed = ai::prompt("Hi").provider(anthropic()).stream().finish().await.unwrap();
+
+        assert_eq!(prompted.steps[0].raw_usage, usage);
+        assert_eq!(streamed.steps[0].raw_usage, usage);
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn laravel_cloud_gateway_routes_anthropic_and_open_responses_and_enforces_rules() {
-    use laravel::ai::{Attachment, ProviderOptions, ReplayBlock};
+    use laravel::ai::{Attachment, ProviderOptions};
 
     let app = Application::configure()
         .for_testing(env!("CARGO_MANIFEST_DIR"))
@@ -2540,6 +2726,66 @@ async fn streams_cut_off_before_the_provider_finishes_fail_the_step() {
 }
 
 #[tokio::test]
+async fn ai_requests_may_outlast_the_http_clients_timeout() {
+    use std::time::Duration;
+
+    use laravel::time::ToSpan;
+
+    let slow = Duration::from_millis(400);
+    let router = axum::Router::new()
+        .route(
+            "/responses",
+            axum::routing::post(async move |body: String| {
+                if body.contains("\"stream\":true") {
+                    let event = json!({
+                        "type": "response.completed",
+                        "response": { "id": "resp_1", "status": "completed", "output": [] }
+                    });
+                    let events = futures_util::stream::once(async move {
+                        tokio::time::sleep(slow).await;
+                        Ok::<_, std::convert::Infallible>(format!("data: {event}\n\n"))
+                    });
+                    return axum::body::Body::from_stream(events);
+                }
+                tokio::time::sleep(slow).await;
+                let output = json!([{ "type": "message", "content": [{ "type": "output_text", "text": "Done." }] }]);
+                json!({ "id": "resp_1", "status": "completed", "output": output })
+                    .to_string()
+                    .into()
+            }),
+        )
+        .route(
+            "/images/generations",
+            axum::routing::post(async move || {
+                tokio::time::sleep(slow).await;
+                json!({ "data": [{ "b64_json": "aW1hZ2U=" }] }).to_string()
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+
+    Application::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_config(|config, _| {
+            config.set(Ai::default());
+        })
+        .with_services(|app| {
+            app.instance(client::Client::new().timeout(100.milliseconds()));
+        })
+        .create()
+        .scope(async || {
+            let openai = || OpenAi::with_api_key("key").base_url(&url);
+            let prompt = || ai::prompt("Hi").provider(openai()).timeout(2.minutes());
+
+            assert_eq!(prompt().await.unwrap().output, "Done.");
+            prompt().stream().finish().await.unwrap();
+            ai::image("A donut").provider(openai()).await.unwrap();
+        })
+        .await;
+}
+
+#[tokio::test]
 async fn gemini_tool_calls_with_unparsable_arguments_do_not_run() {
     let call = concat!(
         "data: {\"event_type\":\"step.start\",\"index\":0,\"step\":{\"type\":\"function_call\",\"id\":\"fc_1\",\"name\":\"refund_order\",\"arguments\":{}}}\n\n",
@@ -2578,6 +2824,137 @@ async fn gemini_tool_calls_with_unparsable_arguments_do_not_run() {
             let replayed: Value = serde_json::from_slice(http.recorded()[1].0.body()).unwrap();
             assert_eq!(replayed["input"][1]["type"], "function_call");
             assert_eq!(replayed["input"][1]["arguments"], json!({}));
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn tool_calls_cut_off_by_the_token_limit_do_not_run() {
+    #[derive(Debug, Serialize, Deserialize, Schema)]
+    struct Refund {
+        summary: String,
+    }
+
+    // Each reply reaches the token limit before the call's arguments are written...
+    let anthropic_call = json!({ "type": "tool_use", "id": "call_1", "name": "refund_order", "input": {} });
+    let anthropic = |stop_reason: &str| {
+        (
+            json!({ "id": "msg_1", "stop_reason": stop_reason, "content": [anthropic_call] }),
+            vec![
+                json!({ "type": "content_block_start", "index": 0, "content_block": anthropic_call }),
+                json!({ "type": "content_block_stop", "index": 0 }),
+                json!({ "type": "message_delta", "delta": { "stop_reason": stop_reason } }),
+                json!({ "type": "message_stop" }),
+            ],
+        )
+    };
+    let openai_call =
+        json!({ "type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "refund_order", "arguments": "" });
+    let openai_reply = json!({
+        "id": "resp_1", "status": "incomplete", "incomplete_details": { "reason": "max_output_tokens" },
+        "output": [openai_call],
+    });
+    let openai_events = vec![
+        json!({ "type": "response.output_item.added", "item": openai_call }),
+        json!({ "type": "response.output_item.done", "item": openai_call }),
+        json!({ "type": "response.incomplete", "response": openai_reply }),
+    ];
+    let chat_calls = json!([{ "index": 0, "id": "call_1", "function": { "name": "refund_order", "arguments": "" } }]);
+    let chat =
+        |message: &str| json!({ "choices": [{ message: { "tool_calls": chat_calls }, "finish_reason": "length" }] });
+    let gemini_call = json!({ "type": "function_call", "id": "call_1", "name": "refund_order", "arguments": {} });
+    let gemini_events = vec![
+        json!({ "event_type": "step.start", "index": 0, "step": gemini_call }),
+        json!({ "event_type": "interaction.completed", "interaction": { "id": "int_1", "status": "incomplete" } }),
+    ];
+
+    let url = "https://cut-off.test/v1";
+    let anthropic_provider = || ProviderTarget::from(Anthropic::with_api_key("key").base_url(url));
+    let cases = [
+        ("anthropic", anthropic_provider(), anthropic("max_tokens")),
+        (
+            "anthropic context window",
+            anthropic_provider(),
+            anthropic("model_context_window_exceeded"),
+        ),
+        (
+            "openai",
+            OpenAi::with_api_key("key").base_url(url).into(),
+            (openai_reply, openai_events),
+        ),
+        (
+            "openai compatible",
+            OpenAiCompatible::new(url).default_model("llama-3.3").into(),
+            (chat("message"), vec![chat("delta")]),
+        ),
+        (
+            "gemini",
+            Gemini::with_api_key("key").base_url(url).into(),
+            (
+                json!({ "id": "int_1", "status": "incomplete", "steps": [gemini_call] }),
+                gemini_events,
+            ),
+        ),
+    ];
+
+    test_app()
+        .scope(async || {
+            for (case, provider, (reply, events)) in cases {
+                let sse: Vec<String> = events.iter().map(|event| format!("data: {event}\n\n")).collect();
+                let http = client::fake()
+                    .with(
+                        "https://cut-off.test/*",
+                        client::sequence()
+                            .push(client::response().json(&reply))
+                            .push(client::response().status(500))
+                            .push(client::response().body(sse.concat()))
+                            .push(client::response().status(500)),
+                    )
+                    .prevent_stray_requests();
+                let steps = Arc::new(Mutex::new(Vec::new()));
+                let prompt = || {
+                    let steps = Arc::clone(&steps);
+                    ai::prompt("Refund order 4")
+                        .output::<Refund>()
+                        .tool(refund_order::tool())
+                        .provider(provider.clone())
+                        .on_step_finish(move |step| {
+                            steps.lock().unwrap().push(step.clone());
+                            std::future::ready(())
+                        })
+                };
+
+                // The empty reply isn't a `Refund`, so the agent asks again, which fails here...
+                assert!(prompt().await.is_err(), "{case}");
+                let mut stream = prompt().stream();
+                let mut errors = Vec::new();
+                while let Some(event) = stream.next().await {
+                    match event {
+                        Ok(Event::ToolCall(call)) => panic!("{case}: the cut-off call was requested: {call:?}"),
+                        Ok(Event::ToolInputError { id, .. }) => errors.push(id),
+                        _ => {}
+                    }
+                }
+                assert_eq!(errors, ["call_1"], "{case}");
+
+                let steps = steps.lock().unwrap();
+                assert_eq!(steps.len(), 2, "{case}");
+                for step in steps.iter() {
+                    assert_eq!(step.finish_reason, ai::FinishReason::Length, "{case}");
+                    assert!(
+                        step.tool_calls.is_empty() && step.tool_results.is_empty(),
+                        "{case}: {step:?}"
+                    );
+                }
+
+                for (request, _) in [&http.recorded()[1], &http.recorded()[3]] {
+                    let body: Value = serde_json::from_slice(request.body()).unwrap();
+                    assert!(body.get("previous_response_id").is_none(), "{case}: {body}");
+                    let history = body.get("input").or_else(|| body.get("messages")).unwrap();
+                    assert_eq!(history.as_array().unwrap().len(), 2, "{case}: {history}");
+                    assert!(!history.to_string().contains("call_1"), "{case}: {history}");
+                }
+            }
         })
         .await;
 }

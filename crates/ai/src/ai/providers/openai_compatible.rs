@@ -8,7 +8,7 @@ use futures_util::future::BoxFuture;
 use serde_json::{Map, Value, json};
 
 use super::{
-    image_mime_for_format, map_http_error, parse_openai_audio_response, parse_openai_embeddings_response,
+    TimeLimit, image_mime_for_format, map_http_error, parse_openai_audio_response, parse_openai_embeddings_response,
     parse_openai_image_response, parse_openai_transcription_response, push_form_value, require_text_embedding_inputs,
 };
 use crate::ai::audio::{AudioProviderResponse, AudioRequest, Voice};
@@ -71,7 +71,7 @@ impl OpenAiCompatibleProvider {
             req = req.header(name, value);
         }
         if let Some(timeout) = request.timeout {
-            req = req.total_timeout(timeout);
+            req = req.time_limit(timeout);
         }
 
         let response = req.await?;
@@ -205,7 +205,7 @@ impl OpenAiCompatibleProvider {
             req = req.header(name, value);
         }
         if let Some(timeout) = request.timeout {
-            req = req.total_timeout(timeout);
+            req = req.time_limit(timeout);
         }
         req
     }
@@ -251,7 +251,7 @@ impl OpenAiCompatibleProvider {
         let response = self
             .apply_headers(client::post(format!("{base}/images/generations")), &request.headers)
             .json(Value::Object(body))
-            .total_timeout(request.timeout)
+            .time_limit(request.timeout)
             .await?;
 
         if !response.successful() {
@@ -295,7 +295,7 @@ impl OpenAiCompatibleProvider {
         let response = self
             .apply_headers(client::post(format!("{base}/audio/speech")), &request.headers)
             .json(Value::Object(body))
-            .total_timeout(request.timeout)
+            .time_limit(request.timeout)
             .await?;
 
         if !response.successful() {
@@ -330,7 +330,7 @@ impl OpenAiCompatibleProvider {
             .apply_headers(client::post(format!("{base}/audio/transcriptions")), &request.headers)
             .attach("file", part)
             .form(&fields)
-            .total_timeout(request.timeout)
+            .time_limit(request.timeout)
             .await?;
 
         if !response.successful() {
@@ -475,7 +475,7 @@ struct ChatStreamState {
     response_id: Option<String>,
     text: String,
     reasoning: String,
-    usage: Usage,
+    raw_usage: Value,
     finish_reason: FinishReason,
     raw_finish_reason: Option<String>,
     text_started: bool,
@@ -492,7 +492,7 @@ impl ChatStreamState {
             response_id: None,
             text: String::new(),
             reasoning: String::new(),
-            usage: Usage::default(),
+            raw_usage: Value::Null,
             finish_reason: FinishReason::Stop,
             raw_finish_reason: None,
             text_started: false,
@@ -512,8 +512,8 @@ impl ChatStreamState {
         if let Some(usage) = payload.get("usage")
             && usage.is_object()
         {
-            self.usage = parse_chat_usage(usage);
-            out.push(Ok(StepEvent::Usage(self.usage.clone())));
+            self.raw_usage = usage.clone();
+            out.push(Ok(StepEvent::Usage(parse_chat_usage(usage))));
         }
 
         let Some(choice) = payload.pointer("/choices/0") else {
@@ -674,7 +674,8 @@ impl ChatStreamState {
             tool_calls,
             finish_reason: self.finish_reason,
             raw_finish_reason: self.raw_finish_reason.take(),
-            usage: self.usage.clone(),
+            usage: parse_chat_usage(&self.raw_usage),
+            raw_usage: self.raw_usage.take(),
             provider: self.provider.clone(),
             model: self.model.clone(),
             response_id: self.response_id.take(),
@@ -736,7 +737,8 @@ fn parse_response(provider: &str, fallback_model: &str, payload: &Value) -> Step
         tool_calls,
         finish_reason,
         raw_finish_reason,
-        usage: payload.get("usage").map(parse_chat_usage).unwrap_or_default(),
+        usage: parse_chat_usage(&payload["usage"]),
+        raw_usage: payload["usage"].clone(),
         provider: provider.to_owned(),
         model: payload
             .get("model")
@@ -820,6 +822,9 @@ fn encode_messages(messages: &[Message]) -> Vec<Value> {
                         })
                     })
                     .collect();
+                if text.is_empty() && calls.is_empty() {
+                    continue;
+                }
                 if !calls.is_empty() {
                     msg.insert("tool_calls".into(), Value::Array(calls));
                 }

@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashSet};
 use futures_util::StreamExt;
 use serde_json::{Map, Value, json};
 
-use super::{map_http_error, map_laravel_cloud_http_error, redact_api_key};
+use super::{TimeLimit, map_http_error, map_laravel_cloud_http_error, redact_api_key};
 use crate::ai::config::Anthropic;
 use crate::ai::error::{InsufficientCredits, Overloaded, ProviderError, RateLimited};
 use crate::ai::message::{
@@ -194,7 +194,7 @@ impl AnthropicProvider {
         }
         req = req.json(body);
         if let Some(timeout) = request.timeout {
-            req = req.total_timeout(timeout);
+            req = req.time_limit(timeout);
         }
         Ok(req)
     }
@@ -299,28 +299,51 @@ struct AnthropicStreamState {
     citations: Vec<Citation>,
     seen_citation_urls: HashSet<String>,
     replay_blocks: Vec<ReplayBlock>,
-    raw_usage: Map<String, Value>,
+    raw_usage: Value,
     finish_reason: FinishReason,
     raw_finish_reason: Option<String>,
-    blocks: BTreeMap<usize, BlockTracker>,
+    blocks: BTreeMap<usize, StreamedBlock>,
     finished: bool,
 }
 
-enum BlockTracker {
-    Text {
-        id: String,
-    },
-    Thinking {
-        id: String,
-        text: String,
-        signature: String,
-    },
-    ToolUse {
-        id: String,
-        name: String,
-        json_buf: String,
-    },
-    Other,
+struct StreamedBlock {
+    content: Value,
+    input_json: String,
+}
+
+impl StreamedBlock {
+    fn new(content: Value) -> Self {
+        Self {
+            content,
+            input_json: String::new(),
+        }
+    }
+
+    fn append(&mut self, field: &str, piece: &str) {
+        if let Value::String(existing) = &mut self.content[field] {
+            existing.push_str(piece);
+        } else {
+            self.content[field] = json!(piece);
+        }
+    }
+
+    fn append_citation(&mut self, citation: &Value) {
+        if let Value::Array(existing) = &mut self.content["citations"] {
+            existing.push(citation.clone());
+        } else {
+            self.content["citations"] = json!([citation]);
+        }
+    }
+
+    fn finish(mut self) -> Value {
+        if !self.input_json.trim().is_empty() {
+            self.content["input"] =
+                serde_json::from_str(&self.input_json).unwrap_or_else(|_| Value::String(self.input_json));
+        } else if block_type(&self.content).ends_with("tool_use") && self.content["input"].is_null() {
+            self.content["input"] = json!({});
+        }
+        self.content
+    }
 }
 
 impl AnthropicStreamState {
@@ -336,7 +359,7 @@ impl AnthropicStreamState {
             citations: Vec::new(),
             seen_citation_urls: HashSet::new(),
             replay_blocks: Vec::new(),
-            raw_usage: Map::new(),
+            raw_usage: Value::Null,
             finish_reason: FinishReason::Stop,
             raw_finish_reason: None,
             blocks: BTreeMap::new(),
@@ -357,7 +380,7 @@ impl AnthropicStreamState {
                     }
                     if let Some(usage) = message.get("usage") {
                         merge_anthropic_usage(&mut self.raw_usage, usage);
-                        if !self.raw_usage.is_empty() {
+                        if !self.raw_usage.is_null() {
                             out.push(Ok(StepEvent::Usage(parse_anthropic_usage(&self.raw_usage))));
                         }
                     }
@@ -366,93 +389,71 @@ impl AnthropicStreamState {
             "content_block_start" => {
                 let index = payload.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
                 let block = payload.get("content_block").unwrap_or(&Value::Null);
-                let block_type = block.get("type").and_then(Value::as_str).unwrap_or_default();
-                match block_type {
-                    "text" => {
-                        let id = format!("text_{index}");
-                        out.push(Ok(StepEvent::TextStart { id: id.clone() }));
-                        self.blocks.insert(index, BlockTracker::Text { id });
-                    }
-                    "thinking" => {
-                        let id = format!("thinking_{index}");
-                        out.push(Ok(StepEvent::ReasoningStart { id: id.clone() }));
-                        self.blocks.insert(
-                            index,
-                            BlockTracker::Thinking {
-                                id,
-                                text: String::new(),
-                                signature: String::new(),
-                            },
-                        );
-                    }
-                    "tool_use" => {
-                        let id = block.get("id").and_then(Value::as_str).unwrap_or_default().to_owned();
-                        let name = block.get("name").and_then(Value::as_str).unwrap_or_default().to_owned();
-                        out.push(Ok(StepEvent::ToolInputStart {
-                            id: id.clone(),
-                            tool_name: name.clone(),
-                        }));
-                        self.blocks.insert(
-                            index,
-                            BlockTracker::ToolUse {
-                                id,
-                                name,
-                                json_buf: String::new(),
-                            },
-                        );
-                    }
-                    "redacted_thinking" => {
-                        self.replay_blocks.push(ReplayBlock::new(block.clone()));
-                        self.blocks.insert(index, BlockTracker::Other);
-                    }
+                match block_type(block) {
+                    "text" => out.push(Ok(StepEvent::TextStart {
+                        id: format!("text_{index}"),
+                    })),
+                    "thinking" => out.push(Ok(StepEvent::ReasoningStart {
+                        id: format!("thinking_{index}"),
+                    })),
+                    "tool_use" => out.push(Ok(StepEvent::ToolInputStart {
+                        id: string_field(block, "id"),
+                        tool_name: string_field(block, "name"),
+                    })),
                     "fallback" => {
-                        hand_off_to_fallback(block, &self.text, &mut self.replay_blocks, &mut self.tool_calls);
+                        hand_off_to_fallback(&mut self.replay_blocks, &mut self.tool_calls);
                         if let Some(model) = block.pointer("/to/model").and_then(Value::as_str) {
                             self.model = model.to_owned();
                         }
-                        self.blocks.insert(index, BlockTracker::Other);
                     }
-                    _ => {
-                        self.blocks.insert(index, BlockTracker::Other);
-                    }
+                    _ => {}
+                }
+                if block.is_object() {
+                    self.blocks.insert(index, StreamedBlock::new(block.clone()));
                 }
             }
             "content_block_delta" => {
                 let index = payload.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
                 let delta = payload.get("delta").unwrap_or(&Value::Null);
-                let delta_type = delta.get("type").and_then(Value::as_str).unwrap_or_default();
-                match (self.blocks.get_mut(&index), delta_type) {
-                    (Some(BlockTracker::Text { id }), "text_delta") => {
-                        let piece = delta.get("text").and_then(Value::as_str).unwrap_or_default();
-                        self.text.push_str(piece);
+                let Some(block) = self.blocks.get_mut(&index) else {
+                    return Ok(());
+                };
+                match block_type(delta) {
+                    "text_delta" => {
+                        let piece = string_field(delta, "text");
+                        block.append("text", &piece);
+                        self.text.push_str(&piece);
                         out.push(Ok(StepEvent::TextDelta {
-                            id: id.clone(),
-                            delta: piece.to_owned(),
+                            id: format!("text_{index}"),
+                            delta: piece,
                         }));
                     }
-                    (Some(BlockTracker::Thinking { id, text, .. }), "thinking_delta") => {
-                        let piece = delta.get("thinking").and_then(Value::as_str).unwrap_or_default();
-                        text.push_str(piece);
-                        self.reasoning.push_str(piece);
+                    "thinking_delta" => {
+                        let piece = string_field(delta, "thinking");
+                        block.append("thinking", &piece);
+                        self.reasoning.push_str(&piece);
                         out.push(Ok(StepEvent::ReasoningDelta {
-                            id: id.clone(),
-                            delta: piece.to_owned(),
+                            id: format!("thinking_{index}"),
+                            delta: piece,
                         }));
                     }
-                    (Some(BlockTracker::Thinking { signature, .. }), "signature_delta") => {
-                        let sig = delta.get("signature").and_then(Value::as_str).unwrap_or_default();
-                        signature.push_str(sig);
+                    "signature_delta" => block.append("signature", &string_field(delta, "signature")),
+                    "input_json_delta" => {
+                        let piece = string_field(delta, "partial_json");
+                        block.input_json.push_str(&piece);
+                        if block_type(&block.content) == "tool_use" {
+                            out.push(Ok(StepEvent::ToolInputDelta {
+                                id: string_field(&block.content, "id"),
+                                delta: piece,
+                            }));
+                        }
                     }
-                    (Some(BlockTracker::ToolUse { id, json_buf, .. }), "input_json_delta") => {
-                        let piece = delta.get("partial_json").and_then(Value::as_str).unwrap_or_default();
-                        json_buf.push_str(piece);
-                        out.push(Ok(StepEvent::ToolInputDelta {
-                            id: id.clone(),
-                            delta: piece.to_owned(),
-                        }));
-                    }
-                    (_, "citations_delta") => {
-                        if let Some(citation) = parse_citation(delta.get("citation"))
+                    "citations_delta" => {
+                        let Some(raw) = delta.get("citation") else {
+                            return Ok(());
+                        };
+                        block.append_citation(raw);
+                        if let Some(citation) = parse_citation(Some(raw))
                             && !citation.url.is_empty()
                             && self.seen_citation_urls.insert(citation.url.clone())
                         {
@@ -466,32 +467,19 @@ impl AnthropicStreamState {
             "content_block_stop" => {
                 let index = payload.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
                 if let Some(block) = self.blocks.remove(&index) {
-                    match block {
-                        BlockTracker::Text { id } => out.push(Ok(StepEvent::TextEnd { id })),
-                        BlockTracker::Thinking { id, text, signature } => {
-                            if !signature.is_empty() {
-                                self.replay_blocks.push(ReplayBlock::new(json!({
-                                    "type": "thinking",
-                                    "thinking": text,
-                                    "signature": signature,
-                                })));
-                            }
-                            out.push(Ok(StepEvent::ReasoningEnd { id }));
-                        }
-                        BlockTracker::ToolUse { id, name, json_buf } => {
-                            let arguments: Value = if json_buf.trim().is_empty() {
-                                json!({})
-                            } else {
-                                serde_json::from_str(&json_buf).unwrap_or_else(|_| Value::String(json_buf))
-                            };
-                            self.tool_calls.push(ToolCall {
-                                id,
-                                name,
-                                arguments,
-                                result_id: None,
-                            });
-                        }
-                        BlockTracker::Other => {}
+                    let block = block.finish();
+                    match block_type(&block) {
+                        "text" => out.push(Ok(StepEvent::TextEnd {
+                            id: format!("text_{index}"),
+                        })),
+                        "thinking" => out.push(Ok(StepEvent::ReasoningEnd {
+                            id: format!("thinking_{index}"),
+                        })),
+                        "tool_use" => self.tool_calls.push(parse_tool_call(&block)),
+                        _ => {}
+                    }
+                    if can_send_back(&block) {
+                        self.replay_blocks.push(ReplayBlock::new(block));
                     }
                 }
             }
@@ -502,7 +490,7 @@ impl AnthropicStreamState {
                 }
                 if let Some(usage) = payload.get("usage") {
                     merge_anthropic_usage(&mut self.raw_usage, usage);
-                    if !self.raw_usage.is_empty() {
+                    if !self.raw_usage.is_null() {
                         out.push(Ok(StepEvent::Usage(parse_anthropic_usage(&self.raw_usage))));
                     }
                 }
@@ -546,6 +534,7 @@ impl AnthropicStreamState {
             finish_reason: self.finish_reason,
             raw_finish_reason: self.raw_finish_reason.take(),
             usage: parse_anthropic_usage(&self.raw_usage),
+            raw_usage: self.raw_usage.take(),
             provider: self.provider.clone(),
             model: self.model.clone(),
             response_id: self.response_id.take(),
@@ -566,7 +555,13 @@ fn parse_response(provider: &str, fallback_model: &str, payload: &Value) -> Step
 
     if let Some(blocks) = payload.get("content").and_then(Value::as_array) {
         for block in blocks {
-            match block.get("type").and_then(Value::as_str).unwrap_or_default() {
+            if block_type(block) == "fallback" {
+                hand_off_to_fallback(&mut replay_blocks, &mut tool_calls);
+            }
+            if can_send_back(block) {
+                replay_blocks.push(ReplayBlock::new(block.clone()));
+            }
+            match block_type(block) {
                 "text" => {
                     if let Some(t) = block.get("text").and_then(Value::as_str) {
                         text.push_str(t);
@@ -586,35 +581,12 @@ fn parse_response(provider: &str, fallback_model: &str, payload: &Value) -> Step
                     if let Some(t) = block.get("thinking").and_then(Value::as_str) {
                         reasoning.push_str(t);
                     }
-                    if block.get("signature").and_then(Value::as_str).is_some() {
-                        replay_blocks.push(ReplayBlock::new(block.clone()));
-                    }
                 }
-                "redacted_thinking" => {
-                    replay_blocks.push(ReplayBlock::new(block.clone()));
-                }
-                "fallback" => hand_off_to_fallback(block, &text, &mut replay_blocks, &mut tool_calls),
-                "tool_use" => {
-                    let id = block.get("id").and_then(Value::as_str).unwrap_or_default().to_owned();
-                    let name = block.get("name").and_then(Value::as_str).unwrap_or_default().to_owned();
-                    let arguments = block.get("input").cloned().unwrap_or_else(|| json!({}));
-                    tool_calls.push(ToolCall {
-                        id,
-                        name,
-                        arguments,
-                        result_id: None,
-                    });
-                }
+                "tool_use" => tool_calls.push(parse_tool_call(block)),
                 _ => {}
             }
         }
     }
-
-    let usage = payload
-        .get("usage")
-        .and_then(Value::as_object)
-        .map(parse_anthropic_usage)
-        .unwrap_or_default();
 
     let raw_finish_reason = payload.get("stop_reason").and_then(Value::as_str).map(str::to_owned);
     let finish_reason = raw_finish_reason
@@ -628,7 +600,8 @@ fn parse_response(provider: &str, fallback_model: &str, payload: &Value) -> Step
         tool_calls,
         finish_reason,
         raw_finish_reason,
-        usage,
+        usage: parse_anthropic_usage(&payload["usage"]),
+        raw_usage: payload["usage"].clone(),
         provider: provider.to_owned(),
         model: payload
             .get("model")
@@ -642,38 +615,132 @@ fn parse_response(provider: &str, fallback_model: &str, payload: &Value) -> Step
     }
 }
 
-/// Record a `fallback` block, where one model declined and another continued its answer.
+/// Discard the declining model's thinking and tool calls before a `fallback` block.
 ///
-/// Anthropic wants the block sent back between the text of both models, without the declining
-/// model's thinking and tool calls.
-fn hand_off_to_fallback(
-    block: &Value,
-    text: &str,
-    replay_blocks: &mut Vec<ReplayBlock>,
-    tool_calls: &mut Vec<ToolCall>,
-) {
+/// Anthropic wants the `fallback` block sent back between the text of both models, without
+/// the declining model's thinking or tool calls.
+fn hand_off_to_fallback(replay_blocks: &mut Vec<ReplayBlock>, tool_calls: &mut Vec<ToolCall>) {
     tool_calls.clear();
-    replay_blocks.retain(|replay| matches!(replay.data["type"].as_str(), Some("text" | "fallback")));
-
-    let declined_text = &text[replayed_text(replay_blocks).len()..];
-    if !declined_text.is_empty() {
-        replay_blocks.push(ReplayBlock::new(json!({ "type": "text", "text": declined_text })));
-    }
-    replay_blocks.push(ReplayBlock::new(block.clone()));
+    replay_blocks.retain(|replay| matches!(block_type(&replay.data), "text" | "fallback"));
 }
 
-/// The start of a reply's text that its replay blocks already contain.
-fn replayed_text(replay_blocks: &[ReplayBlock]) -> String {
-    replay_blocks
+fn block_type(block: &Value) -> &str {
+    block.get("type").and_then(Value::as_str).unwrap_or_default()
+}
+
+fn string_field(value: &Value, field: &str) -> String {
+    value.get(field).and_then(Value::as_str).unwrap_or_default().to_owned()
+}
+
+fn parse_tool_call(block: &Value) -> ToolCall {
+    ToolCall {
+        id: string_field(block, "id"),
+        name: string_field(block, "name"),
+        arguments: block.get("input").cloned().unwrap_or_else(|| json!({})),
+        result_id: None,
+    }
+}
+
+/// Anthropic rejects empty text and unsigned thinking when a turn is sent back.
+fn can_send_back(block: &Value) -> bool {
+    match block_type(block) {
+        "text" => !string_field(block, "text").is_empty(),
+        "thinking" => !string_field(block, "signature").is_empty(),
+        _ => true,
+    }
+}
+
+fn replayed_blocks<'a>(provider: &str, message: &'a Message) -> impl Iterator<Item = &'a Value> {
+    let same_provider = message.replay_provider.as_deref().is_none_or(|p| p == provider);
+    message
+        .replay_blocks
         .iter()
-        .filter(|replay| replay.data["type"] == "text")
-        .filter_map(|replay| replay.data["text"].as_str())
-        .collect()
+        .filter(move |_| same_provider)
+        .map(|replay| &replay.data)
+}
+
+/// The calls Anthropic runs itself, such as web searches, and the results found in the history.
+struct ServerTools<'a> {
+    calls: HashSet<&'a str>,
+    results: HashSet<&'a str>,
+}
+
+impl<'a> ServerTools<'a> {
+    fn in_history(provider: &str, messages: &'a [Message]) -> Self {
+        let mut calls = HashSet::new();
+        let mut results = HashSet::new();
+        for block in messages.iter().flat_map(|message| replayed_blocks(provider, message)) {
+            calls.extend(server_tool_call_id(block));
+            results.extend(server_tool_result_id(block));
+        }
+        Self { calls, results }
+    }
+
+    /// Anthropic rejects a result without its call, and a call without its result once the turn is over.
+    fn accepts(&self, block: &Value, turn_is_open: bool) -> bool {
+        if let Some(id) = server_tool_result_id(block) {
+            return self.calls.contains(id);
+        }
+        server_tool_call_id(block).is_none_or(|id| turn_is_open || self.results.contains(id))
+    }
+}
+
+fn server_tool_call_id(block: &Value) -> Option<&str> {
+    block_type(block)
+        .ends_with("_tool_use")
+        .then(|| block.get("id").and_then(Value::as_str))
+        .flatten()
+}
+
+fn server_tool_result_id(block: &Value) -> Option<&str> {
+    block.get("tool_use_id").and_then(Value::as_str)
+}
+
+fn encode_assistant_content(message: &Message, replayed: &[&Value]) -> Vec<Value> {
+    let replayed_text: String = replayed
+        .iter()
+        .filter(|block| block_type(block) == "text")
+        .map(|block| string_field(block, "text"))
+        .collect();
+    let text = message.text();
+    let mut changed_text = (text != replayed_text && !text.is_empty()).then(|| json!({ "type": "text", "text": text }));
+    let mut replayed_calls = HashSet::new();
+    let mut blocks = Vec::new();
+
+    // The message's own text and tool calls win, since they may have been edited, repaired, or pruned...
+    for &block in replayed {
+        match block_type(block) {
+            "text" if text != replayed_text => blocks.extend(changed_text.take()),
+            "tool_use" => {
+                if let Some(call) = message.tool_calls().find(|call| block["id"] == call.id) {
+                    let mut block = block.clone();
+                    block["name"] = json!(call.name);
+                    block["input"] = call.arguments.clone();
+                    blocks.push(block);
+                    replayed_calls.insert(&call.id);
+                }
+            }
+            _ => blocks.push(block.clone()),
+        }
+    }
+    blocks.extend(changed_text);
+
+    for call in message.tool_calls().filter(|call| !replayed_calls.contains(&call.id)) {
+        blocks.push(json!({
+            "type": "tool_use",
+            "id": call.id,
+            "name": call.name,
+            "input": call.arguments,
+        }));
+    }
+    blocks
 }
 
 fn encode_messages(provider: &str, messages: &[Message]) -> Vec<Value> {
+    let server_tools = ServerTools::in_history(provider, messages);
+    let last_user_message = messages.iter().rposition(|message| message.role == Role::User);
     let mut encoded = Vec::new();
-    for message in messages {
+    for (index, message) in messages.iter().enumerate() {
         match message.role {
             Role::System => {}
             Role::User => {
@@ -711,33 +778,11 @@ fn encode_messages(provider: &str, messages: &[Message]) -> Vec<Value> {
                 }
             }
             Role::Assistant => {
-                let mut blocks = Vec::new();
-                let mut replayed = String::new();
-                if message.replay_provider.as_deref().is_none_or(|p| p == provider) {
-                    replayed = replayed_text(&message.replay_blocks);
-                    for replay in &message.replay_blocks {
-                        blocks.push(replay.data.clone());
-                    }
-                }
-                for part in &message.content {
-                    match part {
-                        ContentPart::Text { text } => {
-                            let text = text.strip_prefix(&std::mem::take(&mut replayed)).unwrap_or(text);
-                            if !text.is_empty() {
-                                blocks.push(json!({ "type": "text", "text": text }));
-                            }
-                        }
-                        ContentPart::ToolCall(call) => {
-                            blocks.push(json!({
-                                "type": "tool_use",
-                                "id": call.id,
-                                "name": call.name,
-                                "input": call.arguments,
-                            }));
-                        }
-                        _ => {}
-                    }
-                }
+                let turn_is_open = last_user_message.is_none_or(|last| index > last);
+                let replayed: Vec<&Value> = replayed_blocks(provider, message)
+                    .filter(|block| server_tools.accepts(block, turn_is_open))
+                    .collect();
+                let blocks = encode_assistant_content(message, &replayed);
                 if !blocks.is_empty() {
                     encoded.push(json!({ "role": "assistant", "content": blocks }));
                 }
@@ -970,7 +1015,7 @@ fn encode_reasoning(model: &str, effort: ReasoningEffort) -> Option<(Value, Opti
     Some((json!({ "type": "enabled", "budget_tokens": budget }), None))
 }
 
-fn merge_anthropic_usage(acc: &mut Map<String, Value>, raw: &Value) {
+fn merge_anthropic_usage(acc: &mut Value, raw: &Value) {
     let Some(obj) = raw.as_object() else {
         return;
     };
@@ -988,11 +1033,11 @@ fn merge_anthropic_usage(acc: &mut Map<String, Value>, raw: &Value) {
             }
             continue;
         }
-        acc.insert(key.clone(), value.clone());
+        acc[key] = value.clone();
     }
 }
 
-fn parse_anthropic_usage(raw: &Map<String, Value>) -> Usage {
+fn parse_anthropic_usage(raw: &Value) -> Usage {
     let input = raw.get("input_tokens").and_then(Value::as_u64).unwrap_or(0);
     let cache_read = raw.get("cache_read_input_tokens").and_then(Value::as_u64);
     let cache_write = raw.get("cache_creation_input_tokens").and_then(Value::as_u64);
@@ -1048,7 +1093,7 @@ fn map_anthropic_stop_reason(reason: &str) -> FinishReason {
     match reason {
         "end_turn" | "stop_sequence" => FinishReason::Stop,
         "tool_use" => FinishReason::ToolCalls,
-        "max_tokens" => FinishReason::Length,
+        "max_tokens" | "model_context_window_exceeded" => FinishReason::Length,
         "pause_turn" => FinishReason::Continue,
         "refusal" => FinishReason::ContentFilter,
         _ => FinishReason::Unknown,
