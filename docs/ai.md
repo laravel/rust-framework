@@ -1761,8 +1761,6 @@ let decisions = Decisions::approve("call_abc")
     .reject_remaining("Not approved.");
 ```
 
-Laravel runs the tool with the edited arguments without calling the tool's `approve` predicate again.
-
 For single-call or bulk cases, `Decisions::approve(id)`, `Decisions::approve_all()`, `Decisions::reject(id, reason)`, and `Decisions::reject_all(reason)` provide concise shorthands.
 
 If you aren't using database conversations, store `paused.messages` yourself (for example, in the session or cache) and pass them back to `resume_approvals`:
