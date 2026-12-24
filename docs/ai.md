@@ -170,6 +170,9 @@ ANTHROPIC_MODEL=claude-sonnet-5-5
 
 Override the tier models with `ANTHROPIC_CHEAPEST_MODEL` and `ANTHROPIC_SMARTEST_MODEL`, or point at a custom endpoint with `ANTHROPIC_BASE_URL`.
 
+<a name="anthropic-beta-headers"></a>
+#### Beta headers
+
 Anthropic releases some features in beta first, enabled through an `anthropic-beta` HTTP header. To send a beta header (or any custom header) with your Anthropic requests, customize the `anthropic` provider in `src/app.rs`:
 
 ```rust
