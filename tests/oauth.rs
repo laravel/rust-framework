@@ -55,7 +55,7 @@ impl UserFactory {
     fn definition(fake: &mut Faker) -> impl IntoCreate<User> {
         create!(User {
             email: fake.unique().email(),
-            password: "correct-horse-battery-staple"
+            password: laravel::str::password(24)
         })
     }
 }
