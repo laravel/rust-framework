@@ -73,7 +73,7 @@ The server function's doc comment is the server's instructions. The name default
 | `per_page(15)` | Page size of the list methods |
 | `cache("tools/list", 30.seconds(), CacheScope::Public)` | Cache hints for clients |
 | `icon(Icon::new("mcp/server.png"))` | An icon |
-| `method("custom/method", handler)` | Answer a custom JSON-RPC method |
+| `method("custom/method", handler)` | Answer a custom JSON-RPC method, which only the route's middleware protects |
 
 <a name="registering-servers"></a>
 ## Registering servers
@@ -107,6 +107,8 @@ use laravel::mcp::Servers;
 | --- | --- | --- |
 | `MCP_ALLOWED_ORIGINS` | | More origins, separated by commas, or `*` for any. An origin without a port gets its scheme's default |
 | `MCP_ALLOWED_HOSTS` | | More `Host` values, separated by commas, or `*` for any |
+
+A web page at another origin also needs [CORS](routing.md#cors) headers to read the answers, so add the server's path, such as `mcp/*`, to the `paths` of the `cors` section.
 
 <a name="authentication"></a>
 ### Authentication
@@ -223,7 +225,7 @@ pub async fn import(files: Vec<String>, progress: Progress) -> laravel::Result<S
 <a name="conditional-tools"></a>
 ### Conditional tools
 
-`when` names an async function whose arguments are extractors. A hidden tool isn't listed, and calling it returns `-32602`.
+`when` names an async function whose arguments are extractors. A hidden tool isn't listed, and calling it returns `-32602`. When a hidden resource's URI also matches a template, the template answers, so give the template its own `when`.
 
 ```rust
 #[mcp::tool(when = subscribed)]
@@ -294,7 +296,7 @@ pub async fn city(city: City) -> Json<City> {
 }
 ```
 
-The URI is required. A `{variable}` makes the resource a template, and binds the parameter of the same name: a `RouteModel` is found by its key, or by another column with `{post:slug}`, and other types are parsed. A resource returns `String`, `Json<T>`, `Blob`, or `mcp::Response`. An unknown URI returns `-32602`, or `-32002` to a client older than protocol version 2026-07-28.
+The URI is required. A `{variable}` makes the resource a template, and binds the parameter of the same name: a `RouteModel` is found by its key, or by another column with `{post:slug}`, and other types are parsed. As in a route, `{user}/posts/{post:slug}` finds only that user's posts. A resource returns `String`, `Json<T>`, `Blob`, or `mcp::Response`. An unknown URI returns `-32602`, or `-32002` to a client older than protocol version 2026-07-28.
 
 <a name="completion"></a>
 ## Completion
@@ -333,7 +335,7 @@ pub async fn show_dashboard() -> &'static str {
 
 A view extends the `laravel::mcp.app` layout, which loads the client SDK and the app's libraries from the `mcp_head` variable, and has `head` and `body` blocks. The page calls `createMcpApp(async (app) => ..)` and `app.callServerTool(..)`. `visible_to = [App]` hides a tool from the model. `renders` must name an app, or the tool doesn't compile.
 
-The attribute also takes `resource_domains`, `frame_domains`, `base_uri_domains`, `permissions`, `prefers_border`, and `domain`.
+The attribute also takes `resource_domains`, `frame_domains`, `base_uri_domains`, `permissions`, `prefers_border`, and `domain`. A client serves each app from its own sandbox origin unless `domain` names one. Each client has its own rule for that name: Claude takes the first 32 hex digits of the SHA-256 of the server's full URL, followed by `.claudemcpcontent.com`, and shows an error for any other.
 
 <a name="skills"></a>
 ## Skills

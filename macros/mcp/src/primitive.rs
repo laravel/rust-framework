@@ -441,12 +441,8 @@ pub(crate) fn expand(kind: Kind, options: Options, mut function: ItemFn) -> syn:
                 builder
             }
             "domain" => {
-                match value(option)? {
-                    Expr::Lit(ExprLit {
-                        lit: Lit::Bool(flag), ..
-                    }) if !flag.value => app = quote!(#app.without_domain()),
-                    domain => app = quote!(#app.domain(#domain)),
-                }
+                let domain = value(option)?;
+                app = quote!(#app.domain(#domain));
                 builder
             }
             _ => unreachable!("the options are checked above"),
@@ -588,12 +584,26 @@ pub(crate) fn expand(kind: Kind, options: Options, mut function: ItemFn) -> syn:
                     ));
                 }
             }
+            let names: Vec<Tokens> = variables
+                .iter()
+                .map(|(name, field)| match field {
+                    Some(field) => quote!((#name, ::core::option::Option::Some(#field))),
+                    None => quote!((#name, ::core::option::Option::None)),
+                })
+                .collect();
+            let types: Vec<_> = parameters
+                .iter()
+                .filter_map(|parameter| match parameter {
+                    Parameter::Input { ty, .. } => Some(ty),
+                    _ => None,
+                })
+                .collect();
             for (index, parameter) in parameters.iter().enumerate() {
                 let binding = format_ident!("__laravel_argument_{index}");
                 match parameter {
                     Parameter::Input { ident, ty, .. } => {
                         let variable = ident.to_string();
-                        let Some((_, field)) = variables.iter().find(|(name, _)| *name == variable) else {
+                        let Some(position) = variables.iter().position(|(name, _)| *name == variable) else {
                             return Err(syn::Error::new_spanned(
                                 ident,
                                 format!(
@@ -601,20 +611,18 @@ pub(crate) fn expand(kind: Kind, options: Options, mut function: ItemFn) -> syn:
                                 ),
                             ));
                         };
-                        let field = match field {
-                            Some(field) => quote!(::core::option::Option::Some(#field)),
-                            None => quote!(::core::option::Option::None),
-                        };
                         bindings.push(quote! {
                             let #binding: #ty = {
                                 #[allow(unused_imports)]
                                 use ::laravel::mcp::{__BindModel as _, __BindValue as _};
-                                let __laravel_value = __laravel_captures
-                                    .iter()
-                                    .find(|(__laravel_name, _)| __laravel_name == #variable)
-                                    .map(|(_, __laravel_value)| __laravel_value.clone())
-                                    .unwrap_or_default();
-                                (&&::laravel::mcp::__Bind::<#ty>::new()).__bind(#variable, #field, __laravel_value).await?
+                                (&&::laravel::mcp::__Bind::<#ty>::new())
+                                    .__bind(::laravel::mcp::__variables(
+                                        &[#(#names),*],
+                                        #position,
+                                        &__laravel_captures,
+                                        &[#(::core::any::TypeId::of::<#types>()),*],
+                                    ))
+                                    .await?
                             };
                         });
                     }

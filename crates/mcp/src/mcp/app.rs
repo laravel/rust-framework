@@ -12,9 +12,6 @@ pub(crate) const EXTENSION: &str = "io.modelcontextprotocol/ui";
 /// The client SDK that gives a page `createMcpApp`, the same file laravel/mcp ships.
 const SDK: &str = include_str!("../../resources/mcp-sdk.min.js");
 
-/// The domain suffix of Claude's sandbox for app pages.
-const CLAUDE_DOMAIN_SUFFIX: &str = ".claudemcpcontent.com";
-
 /// A browser permission an app's page asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Permission {
@@ -105,14 +102,7 @@ pub struct AppMeta {
     permissions: Vec<Permission>,
     libraries: Vec<Library>,
     prefers_border: bool,
-    domain: Domain,
-}
-
-#[derive(Debug, Clone)]
-enum Domain {
-    Derived,
-    Given(String),
-    None,
+    domain: Option<String>,
 }
 
 impl Default for AppMeta {
@@ -125,7 +115,7 @@ impl Default for AppMeta {
             permissions: Vec::new(),
             libraries: Vec::new(),
             prefers_border: true,
-            domain: Domain::Derived,
+            domain: None,
         }
     }
 }
@@ -190,18 +180,12 @@ impl AppMeta {
         self
     }
 
-    /// The sandbox domain the client serves the page from. By default it's derived from the
-    /// server's URL, as Claude expects.
+    /// The sandbox domain that the client serves the page from, so that the server's apps share one
+    /// origin. Each client has its own rule for it, and Claude shows an error for any domain but the
+    /// one it derives from the server's full URL.
     #[must_use]
     pub fn domain(mut self, domain: impl Into<String>) -> Self {
-        self.domain = Domain::Given(domain.into());
-        self
-    }
-
-    /// Leaves the sandbox domain out.
-    #[must_use]
-    pub fn without_domain(mut self) -> Self {
-        self.domain = Domain::None;
+        self.domain = Some(domain.into());
         self
     }
 
@@ -236,14 +220,8 @@ impl AppMeta {
                 .collect();
             ui["permissions"] = Value::Object(permissions);
         }
-        match &self.domain {
-            Domain::Given(domain) => ui["domain"] = json!(domain),
-            Domain::Derived => {
-                if let Some(url) = crate::context::Context::current().map(|_| crate::url::to("/")) {
-                    ui["domain"] = json!(claude_domain(&url));
-                }
-            }
-            Domain::None => {}
+        if let Some(domain) = &self.domain {
+            ui["domain"] = json!(domain);
         }
 
         ui
@@ -260,12 +238,4 @@ impl AppMeta {
 
         Html::raw(head)
     }
-}
-
-/// Claude's sandbox domain for a server at `url`: the first 32 hex digits of its SHA-256.
-fn claude_domain(url: &str) -> String {
-    let digest = rmcp::model::sha256_digest(url.as_bytes());
-    let hex = digest.trim_start_matches("sha256:");
-
-    format!("{}{CLAUDE_DOMAIN_SUFFIX}", &hex[..32])
 }

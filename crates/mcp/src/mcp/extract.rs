@@ -13,6 +13,7 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use crate::errors::report::PendingError;
+use crate::routing::__Parameter as Variable;
 use crate::validation::{Valid, ValidatesRequest};
 use crate::{Error, Result};
 
@@ -173,40 +174,67 @@ impl<T> std::fmt::Debug for __Bind<T> {
     }
 }
 
+/// The template's variables up to the one at `index`, as route parameters. As in a route, a variable
+/// that names a field is found among the records of the model before it, and one that doesn't is
+/// found on its own.
+#[doc(hidden)]
+#[must_use]
+pub fn __variables(
+    names: &[(&'static str, Option<&'static str>)],
+    index: usize,
+    captures: &[(String, String)],
+    extractors: &[std::any::TypeId],
+) -> Vec<Variable> {
+    let first = names[..=index]
+        .iter()
+        .rposition(|(_, field)| field.is_none())
+        .unwrap_or_default();
+
+    names[first..=index]
+        .iter()
+        .map(|(name, field)| Variable {
+            name: (*name).to_owned(),
+            value: captures
+                .iter()
+                .find(|(captured, _)| captured == name)
+                .map(|(_, value)| value.clone())
+                .unwrap_or_default(),
+            field: field.map(str::to_owned),
+            extractors: extractors.into(),
+        })
+        .collect()
+}
+
 #[doc(hidden)]
 pub trait __BindModel<T> {
-    fn __bind(&self, name: &'static str, field: Option<&'static str>, value: String) -> BoxFuture<'static, Result<T>>;
+    fn __bind(&self, variables: Vec<Variable>) -> BoxFuture<'static, Result<T>>;
 }
 
 impl<T: crate::routing::RouteModel> __BindModel<T> for &&__Bind<T> {
-    fn __bind(&self, name: &'static str, field: Option<&'static str>, value: String) -> BoxFuture<'static, Result<T>> {
+    fn __bind(&self, mut variables: Vec<Variable>) -> BoxFuture<'static, Result<T>> {
         Box::pin(async move {
-            let parameter = crate::routing::__Parameter {
-                name: name.to_owned(),
-                value: value.clone(),
-                field: field.map(str::to_owned),
-                extractors: std::sync::Arc::from([]),
-            };
-            T::__find_in_route(&parameter, &[])
+            let variable = variables.pop().expect("a variable binds itself");
+            T::__find_in_route(&variable, &variables)
                 .await?
-                .ok_or_else(|| super::server::not_found(&value))
+                .ok_or_else(|| super::server::not_found(&variable.value))
         })
     }
 }
 
 #[doc(hidden)]
 pub trait __BindValue<T> {
-    fn __bind(&self, name: &'static str, field: Option<&'static str>, value: String) -> BoxFuture<'static, Result<T>>;
+    fn __bind(&self, variables: Vec<Variable>) -> BoxFuture<'static, Result<T>>;
 }
 
 impl<T: DeserializeOwned + Send + 'static> __BindValue<T> for &__Bind<T> {
-    fn __bind(&self, name: &'static str, field: Option<&'static str>, value: String) -> BoxFuture<'static, Result<T>> {
+    fn __bind(&self, mut variables: Vec<Variable>) -> BoxFuture<'static, Result<T>> {
         Box::pin(async move {
+            let Variable { name, value, field, .. } = variables.pop().expect("a variable binds itself");
             match field {
                 Some(field) => Err(crate::error::fail(format!(
                     "the `{{{name}:{field}}}` variable names a field, which only a model is found by"
                 ))),
-                None => parse(name, &value),
+                None => parse(&name, &value),
             }
         })
     }

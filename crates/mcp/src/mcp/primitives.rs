@@ -257,16 +257,16 @@ impl Tool {
             tool.annotations.get_or_insert_with(ToolAnnotations::new).title = Some(title.clone());
         }
         let mut meta = tool.meta.take().unwrap_or_default().0;
-        if let Some(uri) = app {
-            let visibility = if self.visibility.is_empty() {
-                vec![Visibility::Model, Visibility::App]
-            } else {
-                self.visibility.clone()
+        if app.is_some() || !self.visibility.is_empty() {
+            let visibility = match self.visibility.as_slice() {
+                [] => &[Visibility::Model, Visibility::App],
+                visibility => visibility,
             };
-            meta.insert(
-                "ui".into(),
-                json!({ "resourceUri": uri, "visibility": visibility.iter().map(Visibility::as_str).collect::<Vec<_>>() }),
-            );
+            let mut ui = json!({ "visibility": visibility.iter().map(Visibility::as_str).collect::<Vec<_>>() });
+            if let Some(uri) = app {
+                ui["resourceUri"] = uri.into();
+            }
+            meta.insert("ui".into(), ui);
         }
         tool.meta = (!meta.is_empty()).then_some(MetaObject(meta));
         tool.icons = icons(&self.icons);

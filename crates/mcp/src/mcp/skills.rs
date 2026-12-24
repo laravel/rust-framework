@@ -136,6 +136,21 @@ impl Skills {
             });
         }
 
+        for (index, inner) in entries.iter().enumerate() {
+            let inside = |outer: &SkillEntry| inner.directory.starts_with(&outer.directory);
+            if let Some((_, outer)) = entries
+                .iter()
+                .enumerate()
+                .find(|(other, outer)| *other != index && inside(outer))
+            {
+                problems.push(format!(
+                    "the skills in `{}` are also served as files of `{}`, which contains them: move one of the two",
+                    inner.directory.display(),
+                    outer.directory.display()
+                ));
+            }
+        }
+
         let mut uris: Vec<String> = loaded.iter().flat_map(Loaded::uris).collect();
         uris.sort();
         for pair in uris.windows(2) {
@@ -255,7 +270,7 @@ impl Loaded {
     fn serves(&self, uri: &str) -> bool {
         self.prefix
             .as_ref()
-            .is_none_or(|prefix| uri.starts_with(prefix.as_str()))
+            .is_none_or(|prefix| uri.starts_with(prefix.as_str()) || uri == prefix.trim_end_matches('/'))
     }
 
     fn uris(&self) -> Vec<String> {

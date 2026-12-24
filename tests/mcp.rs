@@ -177,6 +177,84 @@ mod alerts {
     }
 }
 
+/// Primitives that fail, or that some clients may not see.
+mod faulty {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use laravel::ErrorContext as _;
+    use laravel::context::on_finish;
+    use laravel::mcp::{self, Icon, Messages, Progress, Prompt, Server};
+
+    pub static FINISHED: AtomicBool = AtomicBool::new(false);
+
+    #[mcp::server]
+    pub fn server(server: &mut Server) {
+        server.icon(Icon::new("mcp/server.png"));
+        server.skill("skills/release-checklist");
+        server.prompt(
+            Prompt::new("greet")
+                .argument("name", "Who to greet.", true)
+                .handle(|arguments| async move { Messages::new().user(format!("Hello {}.", arguments["name"])) }),
+        );
+    }
+
+    #[mcp::tool]
+    pub async fn panics() -> String {
+        panic!("a bug")
+    }
+
+    #[mcp::tool]
+    pub async fn missing() -> laravel::Result<String> {
+        Err(laravel::abort_with(404, "No such invoice.")).context("reading billing-replica-2")
+    }
+
+    #[mcp::tool]
+    pub async fn finishes_last(progress: Progress) -> laravel::Result<String> {
+        on_finish(|| async {
+            FINISHED.store(true, Ordering::SeqCst);
+            Ok(())
+        });
+        progress.report(1, 2, "Halfway.").await?;
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+
+        Ok(format!("finished: {}", FINISHED.load(Ordering::SeqCst)))
+    }
+
+    #[mcp::tool(visible_to = [App])]
+    pub async fn for_the_page() -> &'static str {
+        "Only the page calls this."
+    }
+}
+
+#[cfg(feature = "database-sqlite")]
+mod blog {
+    use laravel::mcp::{self, Server};
+    use laravel::model::{BelongsTo, model};
+
+    #[model]
+    pub struct User {
+        pub id: i64,
+        pub name: String,
+    }
+
+    #[model]
+    pub struct Post {
+        pub id: i64,
+        pub user_id: i64,
+        pub slug: String,
+        #[belongs_to]
+        pub user: BelongsTo<User>,
+    }
+
+    #[mcp::server]
+    pub fn server(_: &mut Server) {}
+
+    #[mcp::resource("blog://users/{user}/posts/{post:slug}")]
+    pub async fn post(user: User, post: Post) -> String {
+        format!("{} by {}", post.slug, user.name)
+    }
+}
+
 fn base_path() -> &'static std::path::Path {
     static BASE: std::sync::LazyLock<tempfile::TempDir> = std::sync::LazyLock::new(|| {
         let base = tempfile::tempdir().unwrap();
@@ -201,15 +279,39 @@ fn base_path() -> &'static std::path::Path {
 }
 
 fn create() -> Application {
-    Application::configure()
-        .for_testing(base_path())
+    let builder = Application::configure().for_testing(base_path());
+    #[cfg(feature = "database-sqlite")]
+    let builder = builder.with_config(|config, _| {
+        let mut connection = laravel::config::database::ConnectionConfig::new("sqlite::memory:");
+        connection.max_connections = 1;
+        config.database.default = "app".into();
+        config.database.add_connection("app", connection);
+    });
+
+    builder
         .with_services(|app| {
             app.instance(weather::Station("Oslo Blindern"));
             let mut servers = laravel::mcp::Servers::new(app);
             servers.web("/mcp/weather", weather::server);
             servers.local("weather", weather::server);
+            servers.web("/mcp/faulty", faulty::server);
+            #[cfg(feature = "database-sqlite")]
+            servers.web("/mcp/blog", blog::server);
         })
         .create()
+}
+
+/// The endpoint's answer, as text because a tool that reports progress answers with events.
+async fn send(app: &Application, method: &str, params: serde_json::Value) -> String {
+    let request = app
+        .post("/mcp/faulty")
+        .json(json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params }))
+        .header("accept", "application/json, text/event-stream")
+        .header("mcp-protocol-version", "2025-06-18");
+
+    tokio::time::timeout(std::time::Duration::from_secs(5), async { request.await.text() })
+        .await
+        .expect("the server answers")
 }
 
 #[laravel::test(app = create)]
@@ -400,4 +502,141 @@ async fn lists_gather_every_page(app: Application) {
         .await
         .assert_listed("alert-0")
         .assert_listed("alert-19");
+}
+
+#[laravel::test(app = create)]
+async fn a_panic_answers_the_request(app: Application) {
+    let answer = send(&app, "tools/call", json!({ "name": "panics", "arguments": {} })).await;
+    assert!(answer.contains("-32603"), "{answer}");
+
+    // The offset 18446744073709551615...
+    let cursor = json!({ "cursor": "eyJvZmZzZXQiOjE4NDQ2NzQ0MDczNzA5NTUxNjE1fQ==" });
+    let answer = send(&app, "tools/list", cursor).await;
+    assert!(answer.contains(r#""tools":[]"#), "{answer}");
+
+    let answer = send(&app, "prompts/get", json!({ "name": "greet" })).await;
+    assert!(answer.contains("-32602"), "{answer}");
+}
+
+#[laravel::test(app = create)]
+async fn callbacks_run_after_a_tool_that_reports_progress(app: Application) {
+    let call = json!({ "name": "finishes-last", "arguments": {}, "_meta": { "progressToken": "1" } });
+    let answer = send(&app, "tools/call", call).await;
+    assert!(answer.contains("finished: false"), "{answer}");
+    assert!(faulty::FINISHED.load(std::sync::atomic::Ordering::SeqCst));
+}
+
+#[laravel::test(app = create)]
+async fn clients_see_only_what_is_meant_for_them(app: Application) {
+    let server = app.mcp(faulty::server);
+    server
+        .tool(faulty::missing, json!({}))
+        .await
+        .assert_see("No such invoice.")
+        .assert_dont_see("billing-replica-2");
+
+    let tools = server.tools().await;
+    let tools = tools.result().unwrap()["tools"].as_array().unwrap();
+    let hidden = tools.iter().find(|tool| tool["name"] == "for-the-page").unwrap();
+    assert_eq!(hidden["_meta"]["ui"], json!({ "visibility": ["app"] }));
+
+    let page = app.mcp(weather::server).resource(weather::dashboard, ()).await;
+    assert_eq!(page.result().unwrap()["contents"][0]["_meta"]["ui"].get("domain"), None);
+}
+
+#[laravel::test(app = create)]
+async fn icons_and_skill_directories_have_full_addresses(app: Application) {
+    let hello =
+        json!({ "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "t", "version": "1" } });
+    let answer = send(&app, "initialize", hello).await;
+    assert!(
+        answer.contains(r#""src":"http://localhost/mcp/server.png""#),
+        "{answer}"
+    );
+
+    app.mcp(faulty::server)
+        .call(
+            "resources/directory/read",
+            json!({ "uri": "skill://release-checklist" }),
+        )
+        .await
+        .assert_listed("SKILL.md");
+}
+
+#[laravel::test(app = create)]
+async fn a_skill_inside_another_is_refused(app: Application) {
+    drop(app);
+    #[laravel::mcp::server]
+    fn nested(server: &mut laravel::mcp::Server) {
+        server.skill("skills/release-checklist");
+        server.skill("skills/release-checklist/private");
+    }
+
+    let base = tempfile::tempdir().unwrap();
+    for name in ["release-checklist", "release-checklist/private"] {
+        let skill = base.path().join("resources/skills").join(name);
+        std::fs::create_dir_all(&skill).unwrap();
+        let name = name.rsplit('/').next().unwrap();
+        std::fs::write(
+            skill.join("SKILL.md"),
+            format!("---\nname: {name}\ndescription: A skill.\n---\n"),
+        )
+        .unwrap();
+    }
+    let app = Application::configure()
+        .for_testing(base.path())
+        .with_services(|app| {
+            laravel::mcp::Servers::new(app).web("/mcp/nested", nested);
+        })
+        .create();
+    let refused = app
+        .boot()
+        .await
+        .err()
+        .map(|error| error.to_string())
+        .unwrap_or_default();
+
+    assert!(refused.contains("are also served as files of"), "{refused}");
+}
+
+#[cfg(feature = "database-sqlite")]
+#[laravel::test(app = create)]
+async fn a_nested_template_finds_only_its_parents_records(app: Application) -> laravel::Result<()> {
+    use laravel::model::create;
+
+    let connection = laravel::db::default_connection()?;
+    connection
+        .schema()
+        .create("users", |table| {
+            table.id();
+            table.string("name");
+        })
+        .await?;
+    connection
+        .schema()
+        .create("posts", |table| {
+            table.id();
+            table.foreign_id("user_id");
+            table.string("slug");
+        })
+        .await?;
+    let taylor = create!(blog::User { name: "Taylor" }).await?;
+    let abigail = create!(blog::User { name: "Abigail" }).await?;
+    create!(blog::Post {
+        user_id: taylor.id,
+        slug: "secret-plans"
+    })
+    .await?;
+
+    let server = app.mcp(blog::server);
+    server
+        .read(&format!("blog://users/{}/posts/secret-plans", taylor.id))
+        .await
+        .assert_see("secret-plans by Taylor");
+    server
+        .read(&format!("blog://users/{}/posts/secret-plans", abigail.id))
+        .await
+        .assert_error_code(-32602);
+
+    Ok(())
 }

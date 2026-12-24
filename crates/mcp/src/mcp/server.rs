@@ -92,16 +92,34 @@ impl Icon {
     }
 }
 
+impl Icon {
+    fn is_path(&self) -> bool {
+        !self.0.src.contains("://") && !self.0.src.starts_with("data:")
+    }
+
+    /// The icon with its path in `public` as a URL of the application at `origin`.
+    fn at(mut self, origin: &str) -> Self {
+        if self.is_path() {
+            self.0.src = format!(
+                "{}/{}",
+                origin.trim_end_matches('/'),
+                self.0.src.trim_start_matches('/')
+            );
+        }
+        self
+    }
+}
+
 /// The icons as sent, with paths in `public` as URLs.
 pub(crate) fn icons(icons: &[Icon]) -> Option<Vec<rmcp::model::Icon>> {
     let icons: Vec<_> = icons
         .iter()
-        .map(|Icon(icon)| {
-            let mut icon = icon.clone();
-            if !icon.src.contains("://") && !icon.src.starts_with("data:") && Context::current().is_some() {
-                icon.src = crate::url::to(&icon.src);
+        .map(|icon| {
+            let mut sent = icon.0.clone();
+            if icon.is_path() && Context::current().is_some() {
+                sent.src = crate::url::to(&icon.0.src);
             }
-            icon
+            sent
         })
         .collect();
 
@@ -499,7 +517,8 @@ impl Server {
             instructions: self.instructions,
             per_page: self.per_page,
             cache: self.cache,
-            icons: self.icons,
+            // rmcp asks for these outside the application, where a path can't become a URL...
+            icons: self.icons.into_iter().map(|icon| icon.at(&config.app.url)).collect(),
             tools: self.tools,
             prompts: self.prompts,
             resources: self.resources,
@@ -778,7 +797,7 @@ impl Built {
             error.status(),
             StatusCode::NOT_FOUND | StatusCode::UNPROCESSABLE_ENTITY | StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
         ) {
-            return ErrorData::invalid_params(error.to_string(), None);
+            return ErrorData::invalid_params(crate::errors::public_message(&error), None);
         }
 
         self.internal(error)
@@ -795,7 +814,8 @@ impl Built {
         };
         let total = items.len();
         let page = items.into_iter().skip(offset).take(self.per_page).collect();
-        let next = (offset + self.per_page < total).then(|| encode_cursor(offset + self.per_page));
+        let end = offset.saturating_add(self.per_page);
+        let next = (end < total).then(|| encode_cursor(end));
 
         Ok((page, next))
     }
@@ -851,7 +871,7 @@ impl Built {
             error.status(),
             StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN | StatusCode::NOT_FOUND | StatusCode::UNPROCESSABLE_ENTITY
         ) {
-            return error_result(error.to_string());
+            return error_result(crate::errors::public_message(&error));
         }
         let message = if self.debug {
             error.to_string()
@@ -890,8 +910,24 @@ impl Built {
         let handler = prompt
             .handler
             .ok_or_else(|| ErrorData::internal_error(format!("The prompt [{name}] has no handler."), None))?;
-        let arguments = Value::Object(request.arguments.unwrap_or_default());
-        let messages = handler(parts, arguments).await.map_err(|error| self.failed(error))?;
+        let arguments = request.arguments.unwrap_or_default();
+        // A prompt from a function validates its own input...
+        if prompt.input.is_none()
+            && let Some(missing) = prompt
+                .spec
+                .arguments
+                .iter()
+                .flatten()
+                .find(|argument| argument.required == Some(true) && !arguments.contains_key(&argument.name))
+        {
+            return Err(ErrorData::invalid_params(
+                format!("The prompt [{name}] needs the argument `{}`.", missing.name),
+                None,
+            ));
+        }
+        let messages = handler(parts, Value::Object(arguments))
+            .await
+            .map_err(|error| self.failed(error))?;
         let mut result = GetPromptResult::new(messages);
         result.description = prompt.spec.description;
 
@@ -1153,11 +1189,13 @@ impl Handler {
             .or(self.parts.as_ref())
             .cloned()
             .unwrap_or_else(|| http::Request::new(()).into_parts().0);
+        // A tool that reports progress outlives its HTTP response, so it can't use the request's
+        // finish queue, and a stdio server's requests share nothing...
         let scope = parts
             .extensions
             .get::<Scope>()
-            .map(|scope| scope.0.clone())
-            .or_else(|| self.context.clone());
+            .map(|scope| scope.0.clone().with_own_finish())
+            .or_else(|| self.context.as_ref().map(Context::fresh));
         // A stdio or test request skips the HTTP kernel, which gives a request these...
         if let Some(scope) = &scope
             && parts.extensions.get::<Services>().is_none()
@@ -1184,8 +1222,15 @@ impl Handler {
             }
         };
 
+        // rmcp never answers a request whose task panics...
+        let answer = async {
+            crate::errors::panic::catch_unwind(answer)
+                .await
+                .unwrap_or_else(|panic| Err(self.shared.internal(crate::errors::panic::into_error(&*panic))))
+        };
+
         match scope {
-            Some(scope) => scope.scope(answer).await,
+            Some(scope) => scope.run_work(answer).await,
             None => Err(ErrorData::internal_error(
                 "The MCP request ran outside the application.",
                 None,
@@ -1200,7 +1245,12 @@ impl rmcp::ServerHandler for Handler {
     }
 
     fn get_tool(&self, name: &str) -> Option<rmcp::model::Tool> {
-        let tool = self.shared.tools.iter().find(|tool| tool.spec.name == name)?;
+        // rmcp checks a call's headers against this before `when` runs, which would reveal the tool...
+        let tool = self
+            .shared
+            .tools
+            .iter()
+            .find(|tool| tool.spec.name == name && tool.when.is_none())?;
         Some(tool.listing(self.shared.app_uri(tool.renders)))
     }
 
