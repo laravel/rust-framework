@@ -125,7 +125,6 @@ pub(super) fn reject_guest(parts: &Parts) -> Error {
 
 #[track_caller]
 pub(super) fn reject_guest_for_scopes(parts: &Parts, scopes: &[String]) -> Error {
-    #[cfg(feature = "database")]
     if parts.extensions.get::<super::ErasedGuestUser>().is_none()
         && built_registry(parts).is_some_and(|registry| registry.accepts_tokens(&parts.extensions))
     {
@@ -133,9 +132,6 @@ pub(super) fn reject_guest_for_scopes(parts: &Parts, scopes: &[String]) -> Error
 
         return unauthenticated().with_header(http::header::WWW_AUTHENTICATE, super::tokens::challenge(error, scopes));
     }
-
-    #[cfg(not(feature = "database"))]
-    let _ = (parts, scopes);
 
     unauthenticated()
 }
@@ -449,7 +445,6 @@ impl<G: RequestGuard> Middleware for AuthenticateVia<G> {
             .extension::<RequestUser<G::User>>()
             .is_some_and(|user| user.acting_as)
         {
-            #[cfg(feature = "database")]
             request.extensions_mut().remove::<super::Scopes>();
 
             match self.authenticate(&mut request).await? {
@@ -530,11 +525,10 @@ pub struct RequireVerifiedEmail;
 impl Middleware for RequireVerifiedEmail {
     async fn handle(&self, request: Request, next: Next) -> Result<Response> {
         let registry = registry(&request).await?;
-        #[cfg(feature = "database")]
-        let token_route = request.extension::<super::ErasedRequestUser>().is_none()
-            && registry.accepts_tokens(&request.parts().extensions);
-        #[cfg(not(feature = "database"))]
-        let token_route = false;
+        let custom_guard = request
+            .extension::<super::ErasedRequestUser>()
+            .is_some_and(|user| !user.acting_as);
+        let token_route = !custom_guard && registry.accepts_tokens(&request.parts().extensions);
 
         let notice = match registry.guard()?.email_verified(&request).await? {
             Some(true) => return Ok(next.run(request).await),
