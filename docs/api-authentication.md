@@ -209,8 +209,6 @@ curl https://example.com/api/user -H "Authorization: Bearer $TOKEN"
 
 Laravel looks up the token and asks the user provider for its owner. A valid token makes the user available through `Authenticated<User>`, `Auth<User>`, and `request.user()` without starting a session. A bearer token doesn't log the user in to your `web` routes.
 
-Tokens also work on routes that you register [without a middleware group](routing.md#the-default-route-files) through `routing.routes`, as long as the route doesn't start a session.
-
 When Laravel returns a `401` response, your client can check the `WWW-Authenticate` header to decide what to do next. A value of `Bearer` asks the client to send a token. If the client sent an invalid, expired, or revoked token, the header reads `Bearer error="invalid_token"`. Ask the user for a new token before retrying the request.
 
 <a name="checking-scopes"></a>
