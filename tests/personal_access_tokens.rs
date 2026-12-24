@@ -613,7 +613,11 @@ async fn tests_act_as_a_user_with_every_scope_or_only_some() -> laravel::Result<
         .acting_as(&taylor)
         .with_scopes(["orders:create"])
         .await
-        .assert_forbidden();
+        .assert_forbidden()
+        .assert_header(
+            "www-authenticate",
+            r#"Bearer error="insufficient_scope", scope="orders:read""#,
+        );
     app.get("/api/can-cancel")
         .acting_as(&taylor)
         .with_scopes(["orders:read"])

@@ -61,7 +61,7 @@ impl TestMcp {
     /// Calls the server as `user`, as an authentication guard would have signed them in.
     #[must_use]
     pub fn acting_as<U: crate::auth::Authenticatable>(mut self, user: &U) -> Self {
-        crate::auth::RequestUser::insert(&mut self.extensions, user.clone());
+        crate::auth::RequestUser::acting_as(&mut self.extensions, user.clone());
         self
     }
 
@@ -71,7 +71,6 @@ impl TestMcp {
     /// # Panics
     ///
     /// Panics if you haven't called `acting_as` first.
-    #[cfg(feature = "database")]
     #[must_use]
     #[track_caller]
     pub fn with_scopes(mut self, scopes: impl IntoIterator<Item = impl AsRef<str>>) -> Self {

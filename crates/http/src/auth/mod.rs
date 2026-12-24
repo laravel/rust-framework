@@ -1,5 +1,7 @@
 //! `laravel::auth`, which the `laravel-rust` package documents.
 
+#[cfg(feature = "database")]
+mod bearer;
 pub mod events;
 mod guard;
 mod middleware;
@@ -8,7 +10,6 @@ pub mod pages;
 mod policy;
 mod redirect;
 mod request;
-#[cfg(feature = "database")]
 mod tokens;
 mod verification;
 
@@ -23,6 +24,9 @@ use jiff::ZonedDateTimeArithmetic;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+#[cfg(feature = "database")]
+#[doc(hidden)]
+pub use self::bearer::{BearerTokens, IssuedToken, TokenResource, parse_id};
 pub use self::guard::{Auth, Authenticated, PendingAttempt, PendingLogin};
 #[doc(hidden)]
 pub use self::guard::{AuthCache, RequestUser};
@@ -36,13 +40,14 @@ pub use self::pages::Pages;
 #[doc(hidden)]
 pub use self::pages::{__Page, __PageKind};
 pub use self::policy::{Ability, Access, Authorizable, Decision};
+#[doc(hidden)]
+pub use self::tokens::limit_scopes;
 #[cfg(feature = "database")]
 #[doc(hidden)]
-pub use self::tokens::{
-    BearerTokens, Credential, IssuedToken, TokenInsert, TokenResource, TokenStore, limit_scopes, parse_id,
-};
+pub use self::tokens::{Credential, TokenInsert, TokenStore};
 #[cfg(feature = "database")]
-pub use self::tokens::{NewAccessToken, PendingAccessToken, PersonalAccessToken, RequireScopes, Scopes, TokenConfig};
+pub use self::tokens::{NewAccessToken, PendingAccessToken, PersonalAccessToken, TokenConfig};
+pub use self::tokens::{RequireScopes, Scopes};
 #[doc(hidden)]
 pub use self::verification::__VerifiedUser;
 #[doc(hidden)]
@@ -545,9 +550,9 @@ pub trait RequestGuard: Send + Sync + 'static {
 
     /// The user the request authenticates as, or `None` when it doesn't authenticate anyone.
     ///
-    /// To limit the user to a credential's scopes, insert its [`Scopes`] into
-    /// [`Request::extensions_mut`]. Add scopes and other verified credentials only when returning
-    /// `Some`. A fallback guard may authenticate a different user after `None`.
+    /// Attach verified credential data (such as an API key record or claims) to
+    /// [`Request::extensions_mut`] only when returning `Some`. A fallback guard may authenticate a
+    /// different user after `None`.
     ///
     /// # Errors
     ///
@@ -782,6 +787,16 @@ impl Registry {
         Ok(config)
     }
 
+    fn accepts_tokens(&self, parts: &http::request::Parts) -> bool {
+        #[cfg(not(feature = "database"))]
+        {
+            let _ = parts;
+            false
+        }
+        #[cfg(feature = "database")]
+        self.token_resource(parts).is_some()
+    }
+
     /// What a bearer token must be for to authenticate this request, or `None` when the route
     /// doesn't accept tokens.
     #[cfg(feature = "database")]
@@ -814,8 +829,8 @@ impl Registry {
     }
 
     #[cfg(feature = "database")]
-    fn presented(&self, token: &str, resource: TokenResource) -> tokens::Presented {
-        tokens::Presented {
+    fn presented(&self, token: &str, resource: TokenResource) -> bearer::Presented {
+        bearer::Presented {
             personal: self.tokens.as_ref().and_then(|_| tokens::Bearer::parse(token)),
             issuer: self
                 .issuer
@@ -825,8 +840,13 @@ impl Registry {
     }
 
     /// The `Bearer` challenge for a request to a route that needs `scopes`.
-    #[cfg(feature = "database")]
     fn challenge(&self, parts: &http::request::Parts, error: Option<&str>, scopes: &[String]) -> String {
+        #[cfg(not(feature = "database"))]
+        let parameter = {
+            let _ = parts;
+            None
+        };
+        #[cfg(feature = "database")]
         let parameter = self
             .issuer
             .as_ref()
@@ -836,8 +856,7 @@ impl Registry {
     }
 
     fn request_guard(&self, request: &Request) -> Option<&Arc<dyn ErasedGuard>> {
-        #[cfg(feature = "database")]
-        if self.token_resource(request.parts()).is_some() {
+        if self.accepts_tokens(request.parts()) {
             return self.guard.as_ref();
         }
         request.extension::<crate::session::Session>()?;
@@ -899,7 +918,6 @@ pub(crate) trait ErasedGuard: Any + Send + Sync {
     /// Whether the request's user is logged in, after logging them in from a remember cookie.
     fn authenticated<'a>(&'a self, request: &'a Request) -> BoxFuture<'a, Result<bool>>;
 
-    #[cfg(feature = "database")]
     fn scopes<'a>(&'a self, request: &'a Request) -> BoxFuture<'a, Result<Option<Scopes>>>;
 
     /// The record of the token that a [`BearerTokens`] issuer accepted for this request.
