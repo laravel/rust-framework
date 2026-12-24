@@ -398,6 +398,6 @@ fn deliver(
             connection: name,
             message,
         };
-        delivery::dispatch(job, Some(&display_name), queue_connection, queue, None).await
+        delivery::dispatch(job, Some(&display_name), queue_connection, queue, None, None).await
     })
 }

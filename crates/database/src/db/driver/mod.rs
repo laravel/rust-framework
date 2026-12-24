@@ -315,6 +315,15 @@ impl DriverConn {
         })
     }
 
+    pub(crate) const fn is_read_only_sqlite(&self) -> bool {
+        match self {
+            #[cfg(feature = "database-sqlite")]
+            Self::Sqlite(conn) => conn.is_read_only(),
+            #[cfg(any(feature = "database-postgres", feature = "database-mysql"))]
+            _ => false,
+        }
+    }
+
     pub(crate) fn is_closed(&self) -> bool {
         match self {
             #[cfg(feature = "database-postgres")]
@@ -339,6 +348,24 @@ impl DriverConn {
         })
     }
 
+    pub(crate) fn transaction_active(&mut self) -> BoxFuture<'_, Result<bool, DatabaseError>> {
+        Box::pin(async move {
+            if self.is_closed() {
+                return Ok(false);
+            }
+            match self {
+                #[cfg(feature = "database-postgres")]
+                // `SHOW` fails in an aborted transaction without taking a snapshot that would...
+                // prevent the caller from changing the isolation level...
+                Self::Postgres(conn) => conn.execute_simple("SHOW transaction_isolation").await.map(|_| true),
+                #[cfg(feature = "database-mysql")]
+                Self::MySql(conn) => conn.transaction_active().await,
+                #[cfg(feature = "database-sqlite")]
+                Self::Sqlite(conn) => Ok(!conn.is_autocommit().await?),
+            }
+        })
+    }
+
     pub(crate) fn close(self) -> BoxFuture<'static, ()> {
         Box::pin(async move {
             match self {
@@ -350,6 +377,22 @@ impl DriverConn {
                 Self::Sqlite(conn) => conn.close().await,
             }
         })
+    }
+
+    /// Close a SQLite connection before returning, without awaiting. A connection to a server
+    /// can't close that way, so it's returned for the caller to close with [`Self::close`].
+    pub(crate) fn close_blocking(self) -> Option<Self> {
+        match self {
+            #[cfg(feature = "database-postgres")]
+            Self::Postgres(conn) => Some(Self::Postgres(conn)),
+            #[cfg(feature = "database-mysql")]
+            Self::MySql(conn) => Some(Self::MySql(conn)),
+            #[cfg(feature = "database-sqlite")]
+            Self::Sqlite(conn) => {
+                conn.close_blocking();
+                None
+            }
+        }
     }
 
     pub(crate) fn execute_simple<'a>(&'a mut self, sql: &'a str) -> BoxFuture<'a, Result<DriverResult, DatabaseError>> {
@@ -504,10 +547,17 @@ impl DriverConn {
         }
     }
 
-    pub(crate) async fn column_names(&mut self, sql: &str) -> Result<Vec<String>, DatabaseError> {
+    pub(crate) async fn column_names(
+        &mut self,
+        sql: &str,
+        params: &[Value<'static>],
+        time_precision: u8,
+        in_transaction: bool,
+    ) -> Result<Vec<String>, DatabaseError> {
+        let _ = (params, time_precision, in_transaction);
         match self {
             #[cfg(feature = "database-postgres")]
-            Self::Postgres(conn) => conn.column_names(sql).await,
+            Self::Postgres(conn) => conn.column_names(sql, params, time_precision, in_transaction).await,
             #[cfg(feature = "database-mysql")]
             Self::MySql(conn) => conn.column_names(sql).await,
             #[cfg(feature = "database-sqlite")]

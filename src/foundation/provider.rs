@@ -220,9 +220,14 @@ pub(super) fn framework() -> Providers {
     #[cfg(feature = "redis")]
     providers.add(RedisServiceProvider);
     providers.add(crate::cache::CacheServiceProvider);
+    providers.add(crate::lang::commands::LangServiceProvider);
     providers.add(crate::feature::FeatureServiceProvider);
     #[cfg(feature = "search")]
     providers.add(crate::search::SearchServiceProvider);
+    #[cfg(feature = "ai")]
+    providers.add(crate::ai::AiServiceProvider);
+    #[cfg(feature = "oauth")]
+    providers.add(crate::oauth::OAuthServiceProvider);
     #[cfg(feature = "mcp")]
     providers.add(crate::mcp::McpServiceProvider);
     providers.add(super::providers::StorageServiceProvider);

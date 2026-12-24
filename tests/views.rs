@@ -603,6 +603,8 @@ async fn pages_reload_once_the_server_restarts_while_vite_runs_in_debug() {
     let html = head(app.clone()).await;
     assert!(html.contains(r#"new EventSource("/_laravel/reload")"#), "{html}");
     assert!(html.contains("laravel:restarted"), "{html}");
+    assert!(html.contains(r#"addEventListener("pagehide""#), "{html}");
+    assert!(html.contains(r#"addEventListener("pageshow""#), "{html}");
 
     let response = app.into_router().oneshot(get("/_laravel/reload")).await.unwrap();
     assert_eq!(response.headers()["content-type"], "text/event-stream");
@@ -1101,6 +1103,55 @@ async fn markup_is_displayed_as_it_is() {
     .unwrap();
 
     assert_eq!(html, "<h1>&lt;Hi&gt;</h1><p>Trusted</p>");
+}
+
+#[tokio::test]
+async fn minijinja_values_reach_layouts_without_serializing() {
+    use std::sync::Arc;
+
+    use laravel::view::minijinja::value::{Object, Value};
+
+    #[derive(Debug)]
+    struct Entry(&'static str);
+
+    impl Object for Entry {
+        fn call_method(
+            self: &Arc<Self>,
+            _: &laravel::view::minijinja::State<'_, '_>,
+            method: &str,
+            args: &[Value],
+        ) -> Result<Value, laravel::view::minijinja::Error> {
+            assert_eq!(method, "url");
+            Ok(Value::from(format!("/{}/{}", args[0], self.0)))
+        }
+    }
+
+    let root = root(
+        "values",
+        &[
+            (
+                "resources/views/layout.html",
+                "<a href=\"{{ entry.url('blog') }}\">{{ title }}</a>{% block body %}{% endblock %}",
+            ),
+            (
+                "resources/views/entry.html",
+                r#"{% extends "layout" %}{% block body %}{{ body }}{% endblock %}"#,
+            ),
+        ],
+    );
+
+    let html = render(
+        &root,
+        view("entry", data! { entry => "serialized", title => "Data" })
+            .with_value("entry", Value::from_object(Entry("hello")))
+            .with_value("title", Value::from("<Value>"))
+            .with_value("body", Value::from("replaced"))
+            .with_html("body", Html::raw("<p>Trusted</p>")),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(html, "<a href=\"/blog/hello\">&lt;Value&gt;</a><p>Trusted</p>");
 }
 
 #[tokio::test]

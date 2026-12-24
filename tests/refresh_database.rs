@@ -25,8 +25,8 @@ fn configure(url: &str) -> laravel::foundation::ApplicationBuilder {
 }
 
 /// Run one test's worth of work on a runtime of its own, as `#[laravel::test]` does. The test's
-/// connections close when its runtime ends, which gives its database back. Two tests that share a
-/// database wait for each other, so the work has a time limit.
+/// database is given back when its application drops and its connections close. Two tests that
+/// share a database wait for each other, so the work has a time limit.
 fn test<T>(work: impl AsyncFnOnce() -> laravel::Result<T>) -> laravel::Result<T> {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -61,6 +61,34 @@ fn files(root: &TempDir) -> Vec<String> {
         .collect();
     files.sort();
     files
+}
+
+#[test]
+fn sqlite_dropping_a_transaction_after_a_constraint_error_preserves_test_fixtures() -> laravel::Result<()> {
+    let root = TempDir::new("refresh-sqlite-dropped");
+    test(async || {
+        let app = application(&sqlite(&root), users());
+        let connection = database(&app).await?;
+        connection
+            .query("INSERT INTO users (id, email) VALUES (1, 'taylor@laravel.com')")
+            .insert()
+            .await?;
+        let mut tx = connection.begin().await?;
+        tx.query("INSERT INTO users (id, email) VALUES (2, 'jane@example.com')")
+            .insert()
+            .await?;
+        let error = tx
+            .query("INSERT INTO users (id, email) VALUES (1, 'duplicate@example.com')")
+            .insert()
+            .await
+            .unwrap_err();
+        assert!(laravel::db::is_unique_violation(&error));
+        drop(tx);
+
+        assert_eq!(count(&app, "SELECT COUNT(*) FROM users WHERE id = 1").await?, 1);
+        assert_eq!(count(&app, "SELECT COUNT(*) FROM users WHERE id = 2").await?, 0);
+        Ok(())
+    })
 }
 
 #[test]
@@ -111,6 +139,45 @@ fn tests_that_run_at_the_same_time_get_databases_of_their_own() -> laravel::Resu
 
     assert_eq!(files(&root), ["database_unit_1.sqlite", "database_unit_2.sqlite"]);
     Ok(())
+}
+
+#[test]
+fn a_test_keeps_its_database_until_its_last_connection_closes() -> laravel::Result<()> {
+    let root = TempDir::new("refresh-handover");
+    let url = sqlite(&root);
+    let insert = "INSERT INTO users (email) VALUES ('taylor@laravel.com')";
+    // Another test starts on another thread before the first test's runtime ends, as tests that run
+    // in parallel do...
+    let run_another_test = || {
+        std::thread::scope(|scope| {
+            let another = scope.spawn(|| {
+                test(async || {
+                    let app = application(&url, users());
+                    assert_eq!(count(&app, "SELECT COUNT(*) FROM users").await?, 0);
+                    database(&app).await?.query(insert).insert().await?;
+                    Ok(())
+                })
+            });
+            another.join().expect("the other test shouldn't panic")
+        })
+    };
+
+    test(async || {
+        let app = application(&url, users());
+        database(&app).await?.query(insert).insert().await?;
+        drop(app);
+        run_another_test()?;
+        assert_eq!(files(&root), ["database_unit_1.sqlite"]);
+
+        let app = application(&url, users());
+        let connection = database(&app).await?;
+        connection.query(insert).insert().await?;
+        drop(app);
+        run_another_test()?;
+        assert_eq!(files(&root), ["database_unit_1.sqlite", "database_unit_2.sqlite"]);
+        drop(connection);
+        Ok(())
+    })
 }
 
 #[test]

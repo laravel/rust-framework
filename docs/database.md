@@ -15,14 +15,18 @@
     - [Mapping rows to structs](#mapping-rows-to-structs)
     - [Returning inserted IDs and rows](#typed-and-bulk-returning-writes)
     - [JSON columns](#json-collections-and-identifiers)
-    - [Enums, UUIDs, and IP addresses](#enums-and-ip-addresses)
+    - [UUIDs and ULIDs](#uuids-and-ulids)
+    - [Enums](#enums)
+    - [IP addresses](#ip-addresses)
     - [Dates and timestamps](#dates-and-timestamps)
     - [Decimals](#decimals)
+    - [Custom database types](#custom-database-types)
     - [Streaming results](#scalars-streaming-and-multiple-results)
     - [Handling errors](#metadata-errors-and-escaping)
 - [Transactions](#transactions)
     - [Handling deadlocks](#retrying-concurrency-failures)
     - [After-commit work](#after-commit-work-from-business-logic)
+    - [Observing a transaction](#observing-a-transaction)
     - [Managing a transaction yourself](#managing-a-transaction-yourself)
 - [Using multiple connections](#driver-neutral-connections)
     - [Scoped default connections](#scoped-default-connections)
@@ -85,6 +89,12 @@ You may also set SQLite's [`journal_mode`](https://www.sqlite.org/pragma.html#pr
 
 ```ini
 DATABASE_URL=sqlite://storage/app/database.sqlite?mode=rwc&journal_mode=wal&synchronous=normal
+```
+
+To open the file through a particular [SQLite VFS](https://www.sqlite.org/vfs.html), name it with `vfs`. The VFS may be one that SQLite includes, such as `unix-dotfile`, or one your application registers before it connects:
+
+```ini
+DATABASE_URL=sqlite://storage/app/database.sqlite?mode=rwc&vfs=unix-dotfile
 ```
 
 <a name="defining-more-connections"></a>
@@ -547,8 +557,25 @@ let preferences: Preferences = row.try_get("preferences")?;
 
 A `Vec` or other collection captured as `{roles}` binds as a single JSON value, while `{...roles}` spreads it into one parameter per item. PostgreSQL and MySQL store JSON in native JSON columns, and SQLite stores it as text.
 
-<a name="enums-and-ip-addresses"></a>
-### Enums, UUIDs, and IP addresses
+<a name="uuids-and-ulids"></a>
+### UUIDs and ULIDs
+
+For UUIDs and ULIDs, use `laravel::str::Uuid` and `laravel::str::Ulid`. A `Uuid` binds as a native UUID on PostgreSQL and as text on other databases, and a `Ulid` always binds as text:
+
+```rust
+use laravel::db;
+use laravel::str::{self, Ulid, Uuid};
+
+let id: Uuid = str::uuid();
+let trace_id: Ulid = str::ulid();
+
+db::query!("INSERT INTO logins (id, trace_id) VALUES ({id}, {trace_id})")
+    .insert()
+    .await?;
+```
+
+<a name="enums"></a>
+### Enums
 
 To store an enum without fields as text, derive `Enum`, which the [prelude](prelude.md) imports. It uses the same names as Serde, so `#[serde(rename_all)]` and `#[serde(rename)]` decide what's stored:
 
@@ -592,23 +619,21 @@ db::query!("UPDATE orders SET payment_method = {method} WHERE id = {id}")
     .await?;
 ```
 
-For UUIDs and ULIDs, use `laravel::str::Uuid` and `laravel::str::Ulid`. A `Uuid` binds as a native UUID on PostgreSQL and as text on other databases, and a `Ulid` always binds as text. `IpAddr` binds as text too, so store it in a text column, as the schema builder's `ip_address` column does:
+<a name="ip-addresses"></a>
+### IP addresses
+
+Use `std::net::IpAddr` (or `Ipv4Addr` and `Ipv6Addr`) to read and write `ip_address` columns, whether your database stores them as PostgreSQL's native `inet` type or as text:
 
 ```rust
 use std::net::IpAddr;
 
 use laravel::db;
-use laravel::str::{self, Ulid, Uuid};
 
-let id: Uuid = str::uuid();
-let trace_id: Ulid = str::ulid();
 let ip_address: IpAddr = "203.0.113.7".parse()?;
 
-db::query!(
-    "INSERT INTO logins (id, trace_id, ip_address) VALUES ({id}, {trace_id}, {ip_address})"
-)
-.insert()
-.await?;
+db::query!("INSERT INTO logins (ip_address) VALUES ({ip_address})")
+    .insert()
+    .await?;
 ```
 
 <a name="dates-and-timestamps"></a>
@@ -677,6 +702,93 @@ let total: Decimal = order.try_get("total")?;
 `Decimal` supports standard arithmetic (`+`, `-`, `*`, `/`), comparisons, and rounding helpers like `.round(2)` and `.with_scale(2)`. Borrow operands like `&subtotal + &tax` when you want to reuse them afterward.
 
 `Decimal` maps to `NUMERIC` on PostgreSQL, `DECIMAL` on MySQL, and `NUMERIC` or text on SQLite. Parse decimals from strings rather than floats so they preserve every digit. Because SQLite has no native exact decimal type and stores fractional `NUMERIC` values as floating-point numbers (roughly 15 digits of precision), store higher-precision decimals in a text column on SQLite.
+
+<a name="custom-database-types"></a>
+### Custom database types
+
+Your database may have column types that Laravel doesn't provide a Rust type for, especially if you use PostgreSQL extensions. For example, PostgreSQL's `ltree` extension stores a category's place in a tree as a path, such as `books.science`, and can find everything below `books` with a single condition. You may use a column like this in your queries and models by defining a Rust type for it.
+
+First, create the column in a migration. The `raw_column` method accepts the column's type as SQL:
+
+```rust
+tx.query("CREATE EXTENSION IF NOT EXISTS ltree").statement().await?;
+
+tx.schema()
+    .create("categories", |table| {
+        table.id();
+        table.string("name");
+        table.raw_column("path", "ltree").unique();
+    })
+    .await?;
+```
+
+Next, define the Rust type and implement `db::Decode` to read it. The `row.raw` method returns the column's `bytes`, along with the `type_name` of the column so that you can reject a column of another type. PostgreSQL sends each type in its own binary format. An `ltree` arrives as a version number, which is always `1`, followed by the path's text:
+
+```rust
+use laravel::db::{Decode, Row, Value};
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct CategoryPath(pub String);
+
+impl Decode for CategoryPath {
+    fn decode(row: &Row, index: usize) -> laravel::Result<Self> {
+        let column = row.raw(index)?;
+
+        match (column.type_name, column.bytes) {
+            ("ltree", [1, path @ ..]) => {
+                Ok(Self(std::str::from_utf8(path)?.to_owned()))
+            }
+            (name, _) => Err(laravel::Error::msg(format!(
+                "can't read `{name}` as a category path"
+            ))),
+        }
+    }
+}
+```
+
+Finally, convert the type into a `db::Value` so that you can save it and use it in conditions. PostgreSQL converts text to the column's type for you, so return the value as you would write it in SQL:
+
+```rust
+impl From<&CategoryPath> for Value<'_> {
+    fn from(path: &CategoryPath) -> Self {
+        path.0.clone().into()
+    }
+}
+
+impl From<CategoryPath> for Value<'_> {
+    fn from(path: CategoryPath) -> Self {
+        path.0.into()
+    }
+}
+```
+
+You may now use `CategoryPath` as a field on a [model](models.md) or a `db::FromRow` struct:
+
+```rust
+#[model]
+pub struct Category {
+    pub id: i64,
+    pub name: String,
+    pub path: CategoryPath,
+}
+
+let science = CategoryPath("books.science".into());
+
+let category = Category::first_where(Category::path.eq(science)).await?;
+```
+
+If the column is nullable, implement `db::Nullable` as well so that you can save an `Option<CategoryPath>`:
+
+```rust
+use laravel::db::Nullable;
+
+impl Nullable for CategoryPath {
+    fn null() -> Value<'static> {
+        Value::Text(None)
+    }
+}
+```
 
 <a name="scalars-streaming-and-multiple-results"></a>
 ### Streaming results
@@ -773,6 +885,10 @@ Laravel provides helpers to classify common database errors across PostgreSQL, M
 | `db::is_check_violation(&error)` | `CHECK` constraint violation |
 | `db::is_lost_connection(&error)` | Dropped connection, server restart, or failed-over read-only primary |
 
+If Laravel loses the connection while running a query, it reconnects and tries the query once more. This applies to both reads and writes, except for cursors and queries inside a transaction.
+
+If the database commits a write before the connection drops, the retry can apply it twice. For example, to prevent duplicate orders, give each order a unique reference and enforce it with a unique index.
+
 <a name="transactions"></a>
 ## Transactions
 
@@ -829,7 +945,7 @@ To check whether a transaction is open on the default connection, call `db::in_t
 A few queries behave differently inside a transaction:
 
 - A query from a task started with `task::spawn` fails, because the task could outlive the transaction. Await the work inside the transaction instead, or start it after the commit.
-- To write something that must survive a rollback (like an audit entry), run it on `db::default_connection()?.outside_transaction()`.
+- To keep an audit entry even if the transaction rolls back, write it using `db::default_connection()?.outside_transaction()`. On SQLite, write the entry before or after the transaction instead. Laravel takes the write lock as soon as the transaction begins on a writable SQLite connection.
 - On MySQL and SQLite, a query inside an `each` closure fails, because the cursor holds the transaction's connection. Read the rows with `select` first.
 - MySQL commits the transaction when it runs a statement that changes a table (`CREATE TABLE`, for example), so keep schema changes out of transactions.
 
@@ -884,6 +1000,50 @@ When no transaction is active, the callback runs immediately. If the transaction
 The callback runs after the connection is released, so it may query the committed data. Its closure must own what it captures, which is why the example uses `async move`. If the callback fails, `db::transaction` returns an `AfterCommitError`, while the committed data remains saved.
 
 After-commit callbacks are held in memory, so they are lost if the process stops before they run. For durable follow-up work, [dispatch a queued job](queues.md) instead. Jobs dispatched inside a transaction automatically wait for the commit, and so do [events](events.md#database-transactions), except for listeners marked `at_dispatch`.
+
+<a name="observing-a-transaction"></a>
+### Observing a transaction
+
+Sometimes you need to know whether a transaction committed or rolled back, such as recording metrics or writing an audit log. Call `db::observe_transaction()` inside a transaction to get a `TransactionObserver` you can await in a [background task](tasks.md#managed-background-work):
+
+```rust
+use laravel::db::{self, TransactionOutcome};
+use laravel::task;
+
+pub fn track_order_outcome(order_id: i64) -> laravel::Result<()> {
+    let Some(observer) = db::observe_transaction() else {
+        return Ok(());
+    };
+
+    task::background(async move {
+        match observer.wait().await {
+            TransactionOutcome::Committed => {
+                tracing::info!(order_id, "Order committed");
+            }
+            TransactionOutcome::RolledBack => {
+                tracing::warn!(order_id, "Order rolled back");
+            }
+            TransactionOutcome::Unknown => {
+                tracing::warn!(order_id, "Order outcome unknown");
+            }
+        }
+
+        Ok(())
+    })
+}
+```
+
+`db::observe_transaction()` returns `None` outside a transaction. If you're [managing the transaction yourself](#managing-a-transaction-yourself), call `transaction.observe()` directly.
+
+`observer.wait().await` resolves once the transaction finishes and its connection returns to the pool. It yields `Committed` when the outermost transaction commits, `RolledBack` when it rolls back or is dropped, and `Unknown` if the connection drops before the database replies. Don't call `observer.wait().await` inside the transaction you're observing, since the transaction can't finish until its closure returns.
+
+To check whether a transaction has finished without waiting, call `observer.outcome()`:
+
+```rust
+if let Some(outcome) = observer.outcome() {
+    // The transaction has already finished...
+}
+```
 
 <a name="managing-a-transaction-yourself"></a>
 ### Managing a transaction yourself

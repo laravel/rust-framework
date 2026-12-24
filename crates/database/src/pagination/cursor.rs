@@ -263,6 +263,7 @@ fn to_json(value: &Value<'static>) -> Json {
         Value::Decimal(Some(value)) => tagged("decimal", value.to_string()),
         Value::Uuid(Some(value)) => tagged("uuid", value.to_string()),
         Value::Ulid(Some(value)) => tagged("ulid", value.to_string()),
+        Value::Binary(Some(value)) => tagged("binary", CURSOR.encode(value)),
         _ => Json::Null,
     }
 }
@@ -290,6 +291,7 @@ fn from_json(json: Json) -> Option<Value<'static>> {
                 "decimal" => value.parse::<crate::numeric::Decimal>().ok()?.into(),
                 "uuid" => value.parse::<crate::str::Uuid>().ok()?.into(),
                 "ulid" => value.parse::<crate::str::Ulid>().ok()?.into(),
+                "binary" => CURSOR.decode(value).ok()?.into(),
                 _ => return None,
             }
         }
@@ -413,7 +415,9 @@ impl<T: AsRef<str>> IntoCursor for &Option<T> {
 
 mod query {
     use super::Cursor;
-    use crate::db::{Builder, ColumnName, Condition, Direction, Expr, ExprKind, Row, Selection};
+    use crate::db::{
+        Builder, ColumnName, Condition, DatabaseError, Direction, Expr, ExprKind, Operator, Row, Selection,
+    };
 
     /// A column the page is ordered by.
     pub(super) struct Ordered {
@@ -617,15 +621,47 @@ mod query {
             .value(&order.key)
             .cloned()
             .expect("the cursor has every ordered column");
-        let past = match direction(order) {
-            Direction::Asc => order.compared.clone().gt(value.clone()),
-            Direction::Desc => order.compared.clone().lt(value.clone()),
-        };
+        let first_direction = direction(order);
         if rest.is_empty() {
-            return past;
+            return match first_direction {
+                Direction::Asc => order.compared.clone().gt(value),
+                Direction::Desc => order.compared.clone().lt(value),
+            };
+        }
+        if orders.iter().all(|other| direction(other) == first_direction) {
+            let pairs = orders
+                .iter()
+                .map(|other| {
+                    let value = cursor
+                        .value(&other.key)
+                        .cloned()
+                        .expect("the cursor has every ordered column");
+                    (other.compared.clone(), Expr(ExprKind::Value(value)))
+                })
+                .collect();
+            let operator = match first_direction {
+                Direction::Asc => Operator::Gt,
+                Direction::Desc => Operator::Lt,
+            };
+
+            return Condition::compare_row(pairs, operator);
         }
 
-        past | (order.compared.clone().eq(value) & after(rest, cursor, direction))
+        // Mixed sort directions can't use one row comparison, and PostgreSQL can't start an index
+        // scan from a top-level OR. Bound the first column on its own so the scan starts at the
+        // cursor's first value.
+        let (bound, past) = match first_direction {
+            Direction::Asc => (
+                order.compared.clone().ge(value.clone()),
+                order.compared.clone().gt(value.clone()),
+            ),
+            Direction::Desc => (
+                order.compared.clone().le(value.clone()),
+                order.compared.clone().lt(value.clone()),
+            ),
+        };
+
+        bound & (past | (order.compared.clone().eq(value) & after(rest, cursor, direction)))
     }
 
     /// Fail when a row holds NULL in an ordered column. A cursor can't place such a row, so pages
@@ -651,7 +687,10 @@ mod query {
             .position
             .map_or_else(|| order.column.as_str().into(), crate::db::ColumnIndex::Position);
         row.value(&column)
-            .map_err(|_| crate::error::fail(order.missing.clone()))
+            .map_err(|error| match error.downcast_ref::<DatabaseError>() {
+                Some(DatabaseError::ColumnNotFound(_)) => crate::error::fail(order.missing.clone()),
+                _ => error.context(format!("`cursor_paginate` can't read `{}`", order.key)),
+            })
     }
 
     /// The cursor at `row`, pointing at the rows after it, or before it.

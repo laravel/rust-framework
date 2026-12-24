@@ -30,7 +30,7 @@
 
 Laravel provides built-in authentication backed by [sessions](session.md) and "remember me" cookies, along with [password resets](passwords.md) and [email verification](verification.md), while letting your application control its own login pages and forms. If you want users to sign in with Google, GitHub, or Microsoft, check out the [Social login](social-login.md) guide.
 
-Authentication works through a "guard" and a "user provider". The guard identifies the user for each incoming request, while the provider loads that user from storage, typically your `users` table. The built-in session guard uses the session cookie on `web` routes; for token-based APIs, you can define a [request guard](#request-guards).
+Authentication works through a "guard" and a "user provider". The guard identifies the user for each incoming request, while the provider loads that user from storage, typically your `users` table. The session guard uses a cookie on `web` routes. On `api` routes, you may [issue personal access tokens or share your frontend's session](api-authentication.md).
 
 Once authentication determines who the user is, [authorization](authorization.md) decides which actions they are permitted to perform.
 
@@ -175,7 +175,7 @@ Laravel hashes passwords using Bcrypt. When you raise `BCRYPT_ROUNDS`, `attempt`
 <a name="throttling-login-attempts"></a>
 ### Throttling login attempts
 
-To limit how often someone can guess a user's password, call `throttle` on the login attempt. For example, this handler allows five attempts per minute for each combination of email address and [client IP address](middleware.md#trusting-proxies):
+To limit how often someone can guess a user's password, call `throttle` on the login attempt. For example, this handler allows five attempts per minute for each email address from the same [client network](middleware.md#trusting-proxies). Laravel counts attempts by IPv4 address or IPv6 `/64` network:
 
 ```rust
 use laravel::auth::Auth;
@@ -194,7 +194,7 @@ pub async fn login(auth: Auth<User>, form: Valid<Login>) -> laravel::Result<Redi
 
 Laravel counts each attempt before checking the password and clears the count when the user logs in. If the user reaches the limit, the next attempt returns a validation error on the login field telling them how many seconds to wait. In this example, the user gets one attempt back every 12 seconds.
 
-The limit ignores case and surrounding whitespace in the email address or username. If you'd like to choose your own key or return a `429` response instead, check out the rate limiting guide's section on [clearing attempts](rate-limiting.md#clearing-attempts).
+The limit ignores case, accents, and surrounding whitespace in the email address or username. If you'd like to choose your own key or return a `429` response instead, check out the rate limiting guide's section on [clearing attempts](rate-limiting.md#clearing-attempts).
 
 <a name="remembering-users"></a>
 ### Remembering users
@@ -504,7 +504,7 @@ Changing a password logs the user out of every other session and "remember me" c
 <a name="request-guards"></a>
 ## Stateless authentication
 
-API clients, such as mobile apps or other servers, typically authenticate each request with a bearer token, API key header, or signed credential instead of a session cookie. To authenticate stateless requests, implement `RequestGuard` on a [service](container.md). Its `user` method inspects the incoming `Request` and returns the matching user, or `None` if the request cannot be authenticated.
+For most mobile apps and integrations, [personal access tokens](api-authentication.md) are all you need. If your application already issues its own credentials, you may implement `RequestGuard` on a [service](container.md). Its `user` method inspects the incoming `Request` and returns the matching user, or `None` if the request cannot be authenticated.
 
 Store a hash of each API token rather than the plaintext token so a database leak does not expose live credentials. Suppose your `users` table has an `api_token` column holding a SHA-256 hash computed with the [`sha2`](https://docs.rs/sha2) and [`hex`](https://docs.rs/hex) crates, installed with `cargo add sha2 hex`. This guard, in `src/http/guards.rs`, reads the bearer token from the `Authorization: Bearer` header:
 
@@ -546,7 +546,7 @@ route.middleware(Authenticate::via::<ApiTokens>()).group(|route| {
 
 If the guard returns `Ok(None)`, Laravel tries any fallback guards. By default, guests receive a `401` response for JSON requests or a redirect to the login page for browser requests. To send a bearer challenge instead, return `Err(laravel::abort(401).with_header("WWW-Authenticate", "Bearer"))`. An error stops authentication even if the route allows guests or has another guard.
 
-If your guard also loads the token's scopes, you may share them with the handler by calling `request.extensions_mut().insert(scopes)` before returning `Ok(Some(user))`. Only add scopes after you authenticate the user, since a fallback guard may authenticate someone else.
+If your guard also loads the token's scopes, collect them into `Scopes` and call `request.extensions_mut().insert(scopes)` before returning `Ok(Some(user))`. [`RequireScopes` and `token_can`](api-authentication.md#checking-scopes) then limit the user to those scopes. A user whose guard adds none has every scope. Only add scopes after you authenticate the user, since a fallback guard may authenticate someone else.
 
 Once the guard authenticates the request, `Authenticated<User>`, `Auth<User>`, and `request.user()` resolve to that user:
 
@@ -558,7 +558,7 @@ pub async fn me(Authenticated(user): Authenticated<User>) -> Json<User> {
 }
 ```
 
-A request guard needs no session, so it works on routes in the `api` group. Because there's no session there, `login`, `attempt`, `logout`, `logout_current_device`, and `update_password` return a server error on those routes.
+A request guard works without a session. When a custom guard authenticates a stateless request, `login`, `attempt`, `logout`, `logout_current_device`, and `update_password` return a server error. Laravel's built-in [personal access tokens](api-authentication.md) also let users change their password without a session.
 
 <a name="fallback-guards"></a>
 ### Fallback guards
@@ -609,7 +609,7 @@ You may want to record when a user logs in or notify them when they reset their 
 | `CredentialsValidated<U>` | `attempt` or `validate` finds the credentials valid, before the user is logged in. |
 | `LoginFailed<U>` | `attempt` fails because the credentials are wrong. |
 | `LoggedIn<U>` | `login` or `attempt` logs a user in, or a "remember me" cookie logs them back in. |
-| `UserAuthenticated<U>` | A request loads its user from the session, and after `login` or `attempt` logs a user in. |
+| `UserAuthenticated<U>` | A request loads its user from a session or personal access token, or `login` or `attempt` logs a user in. |
 | `LoggedOut<U>` | `logout` logs a user out. |
 | `CurrentDeviceLoggedOut<U>` | `logout_current_device` logs a user out, or a session stops logging its user in because they changed their password elsewhere. |
 | `OtherDevicesLoggedOut<U>` | `update_password` logs a user out of their other devices. |
@@ -636,7 +636,7 @@ pub async fn record_last_login(event: Event<LoggedIn<User>>) -> laravel::Result<
 }
 ```
 
-`LoggedIn` includes `event.remember`, which is `true` when a "remember me" cookie logged the user back in.
+`LoggedIn` includes `event.remember`, which is `true` both when a user logs in with "remember me" enabled and when their remember cookie logs them back in. To tell the two apart, check [`via_remember`](#remembering-users) on the request.
 
 `AttemptingLogin`, `LoginFailed`, and `LoginThrottled` include `event.login`, the email address or other login the user entered, but never the password. On `LoginFailed`, `event.user` contains the matching user or `None` if the provider found no match.
 

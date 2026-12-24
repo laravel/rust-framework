@@ -104,7 +104,7 @@ pub struct LoggedIn<U> {
     pub remember: bool,
 }
 
-/// Dispatched when a request loads its user from the session, and after
+/// Dispatched when a request loads its user from a session or personal access token, and after
 /// [`Auth::login`](super::Auth::login) or [`Auth::attempt`](super::Auth::attempt) logs a user in.
 #[derive(Clone, Debug)]
 pub struct UserAuthenticated<U> {

@@ -402,7 +402,9 @@ impl Ddl {
                 };
                 clauses.push(format!("alter column {name} {nullability}"));
                 match &column.value {
+                    // PostgreSQL drops a default before it changes the type, and casts one it keeps...
                     Some(ColumnValue::Default(_) | ColumnValue::CurrentTimestamp) => {
+                        clauses.push(format!("alter column {name} drop default"));
                         clauses.push(format!("alter column {name} set default {}", self.default(column)?));
                     }
                     Some(ColumnValue::Stored(_) | ColumnValue::Virtual(_)) => unreachable!(),
@@ -821,11 +823,12 @@ impl Ddl {
                 // A `Ulid` binds as text, and PostgreSQL compares a `char(26)` column with text...
                 // as text, which no index on the column serves. A `varchar(26)` uses its index...
                 Type::Ulid => "varchar(26)".into(),
-                Type::IpAddress => "varchar(45)".into(),
+                Type::IpAddress => "inet".into(),
                 Type::MacAddress => "varchar(17)".into(),
                 Type::Geometry => "geometry".into(),
                 Type::Geography => "geography(geometry, 4326)".into(),
                 Type::Vector(dimensions) => format!("vector({dimensions})"),
+                Type::Raw(definition) => definition.as_str().into(),
             },
             Driver::MySql | Driver::MariaDb => match &column.kind {
                 Type::Char(length) => format!("char({length})"),
@@ -888,6 +891,7 @@ impl Ddl {
                 Type::Geography => "geometry srid 4326".into(),
                 Type::Vector(dimensions) if self.driver == Driver::MariaDb => format!("vector({dimensions})"),
                 Type::Vector(_) => return Err(vector_error()),
+                Type::Raw(definition) => definition.as_str().into(),
             },
             Driver::Sqlite => match &column.kind {
                 Type::Char(_) | Type::String(_) | Type::Uuid | Type::Ulid | Type::IpAddress | Type::MacAddress => {
@@ -911,6 +915,7 @@ impl Ddl {
                 Type::Binary { .. } => "blob".into(),
                 Type::Geometry | Type::Geography => "geometry".into(),
                 Type::Vector(_) => return Err(vector_error()),
+                Type::Raw(definition) => definition.as_str().into(),
             },
         };
 
@@ -989,6 +994,8 @@ impl Parameters for Literals {
     fn write(&mut self, driver: Driver, sql: &mut String, value: Value<'static>) {
         let written = literal(value).and_then(|literal| match (driver, literal) {
             (Driver::MariaDb, Literal::Text(text)) if self.expression => expression_text(&text),
+            (_, Literal::Integer(value)) if !self.expression => Ok(value.to_string()),
+            (_, Literal::Float(value)) if !self.expression && value.is_finite() => Ok(value.to_string()),
             (_, literal) => Ok(escape(driver, literal)?.as_str().to_owned()),
         });
         match written {

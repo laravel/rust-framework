@@ -8,7 +8,7 @@ use futures_util::stream::BoxStream;
 use jiff::Timestamp;
 use jiff::civil::{Date, DateTime, Time};
 use jiff::tz::Offset;
-use mysql_async::consts::{ColumnFlags, ColumnType};
+use mysql_async::consts::{ColumnFlags, ColumnType, StatusFlags};
 use mysql_async::prelude::Queryable as _;
 use mysql_async::{
     ClientIdentity, Conn, DriverError, Error as MyError, IoError, OptsBuilder, Params, Row as NativeRow, SslOpts,
@@ -17,7 +17,7 @@ use mysql_async::{
 use uuid::Uuid;
 
 use crate::config::database::{MySqlOptions, SslMode};
-use crate::db::Value;
+use crate::db::{RawColumn, Value};
 use crate::numeric::Decimal;
 
 use super::error::{DatabaseError, ServerError, classify_mysql};
@@ -100,6 +100,15 @@ impl MySqlConn {
         self.conn.ping().await.map_err(|error| self.record_error(error))
     }
 
+    pub(crate) async fn transaction_active(&mut self) -> Result<bool, DatabaseError> {
+        // An error clears the last OK packet, so ping for fresh status flags without running SQL...
+        self.ping().await?;
+        Ok(self
+            .conn
+            .last_ok_packet()
+            .is_some_and(|packet| packet.status_flags().contains(StatusFlags::SERVER_STATUS_IN_TRANS)))
+    }
+
     pub(crate) async fn close(self) {
         let _ = tokio::time::timeout(Duration::from_secs(2), self.conn.disconnect()).await;
     }
@@ -118,6 +127,8 @@ impl MySqlConn {
                     break;
                 }
             }
+            // An empty result can still hold an error from the next result set...
+            query_result.drop_result().await?;
             Ok(last)
         }
         .await;
@@ -278,11 +289,12 @@ impl MySqlConn {
 
         let stream = futures_util::stream::try_unfold(result, |mut result| async move {
             loop {
-                match result.next().await {
-                    Ok(Some(row)) => return Ok(Some((DriverRow::MySql(MySqlRow(row)), result))),
-                    Ok(None) if !result.is_empty() => continue,
-                    Ok(None) => return Ok(None),
-                    Err(error) => return Err(map_mysql_error(error)),
+                if let Some(row) = result.next().await.map_err(map_mysql_error)? {
+                    return Ok(Some((DriverRow::MySql(MySqlRow(row)), result)));
+                }
+                if result.is_empty() {
+                    result.drop_result().await.map_err(map_mysql_error)?;
+                    return Ok(None);
                 }
             }
         });
@@ -304,7 +316,10 @@ impl MySqlConn {
         let (stmt, cached) = self.prepare_for(sql, params, persistent).await?;
         let outcome: Result<T, MyError> = async {
             let mut result = self.conn.exec_iter(&stmt, Params::Positional(encoded)).await?;
-            consume(&mut result).await
+            let value = consume(&mut result).await?;
+            // Closing an uncached statement would otherwise consume any pending error...
+            result.drop_result().await?;
+            Ok(value)
         }
         .await;
         let outcome = outcome.map_err(|error| self.record_error(error));
@@ -579,6 +594,17 @@ impl MySqlRow {
         self.0.columns_ref()[index].flags().contains(ColumnFlags::UNSIGNED_FLAG)
     }
 
+    pub(crate) fn raw_column(&self, index: usize) -> crate::Result<RawColumn<'_>> {
+        let column = &self.0.columns_ref()[index];
+        match self.cell(index)? {
+            MyValue::Bytes(bytes) => Ok(RawColumn {
+                type_name: type_name(column),
+                bytes,
+            }),
+            _ => Err(mysql_type_mismatch("RawColumn", column.column_type())),
+        }
+    }
+
     pub(crate) fn decode_bool(&self, index: usize) -> crate::Result<bool> {
         let col = self.col_type(index);
         match self.cell(index)? {
@@ -787,8 +813,33 @@ impl MySqlRow {
             ColumnType::MYSQL_TYPE_DATETIME | ColumnType::MYSQL_TYPE_DATETIME2 => self.decode_datetime(index)?.into(),
             ColumnType::MYSQL_TYPE_DATE | ColumnType::MYSQL_TYPE_NEWDATE => self.decode_date(index)?.into(),
             ColumnType::MYSQL_TYPE_TIME | ColumnType::MYSQL_TYPE_TIME2 => self.decode_time(index)?.into(),
+            _ if matches!(type_name(&self.0.columns_ref()[index]), "binary" | "varbinary" | "blob") => {
+                self.decode_bytes(index)?.into()
+            }
             _ => self.decode_string(index)?.into(),
         })
+    }
+}
+
+/// The SQL name of a type whose values arrive as bytes. MySQL reports text and binary columns as the same
+/// type, and only the character set tells them apart.
+fn type_name(column: &mysql_async::Column) -> &'static str {
+    // The `binary` character set...
+    let binary = column.character_set() == 63;
+    match column.column_type() {
+        ColumnType::MYSQL_TYPE_GEOMETRY => "geometry",
+        ColumnType::MYSQL_TYPE_VECTOR => "vector",
+        ColumnType::MYSQL_TYPE_JSON => "json",
+        ColumnType::MYSQL_TYPE_BIT => "bit",
+        ColumnType::MYSQL_TYPE_DECIMAL | ColumnType::MYSQL_TYPE_NEWDECIMAL => "decimal",
+        _ if column.flags().contains(ColumnFlags::ENUM_FLAG) => "enum",
+        _ if column.flags().contains(ColumnFlags::SET_FLAG) => "set",
+        ColumnType::MYSQL_TYPE_STRING if binary => "binary",
+        ColumnType::MYSQL_TYPE_STRING => "char",
+        ColumnType::MYSQL_TYPE_VARCHAR | ColumnType::MYSQL_TYPE_VAR_STRING if binary => "varbinary",
+        ColumnType::MYSQL_TYPE_VARCHAR | ColumnType::MYSQL_TYPE_VAR_STRING => "varchar",
+        _ if binary => "blob",
+        _ => "text",
     }
 }
 

@@ -392,6 +392,19 @@ impl TestRequest {
         self
     }
 
+    /// Limit the [`acting_as`](Self::acting_as) user to the given token scopes without
+    /// creating a token. Use [`token`](Self::token) to test a real token instead.
+    ///
+    /// # Panics
+    ///
+    /// Panics if you haven't called `acting_as` on this request.
+    #[cfg(feature = "database")]
+    #[track_caller]
+    pub fn with_scopes(mut self, scopes: impl IntoIterator<Item = impl AsRef<str>>) -> Self {
+        crate::auth::limit_scopes(&mut self.extensions, scopes);
+        self
+    }
+
     /// Send the request from a page of the application, in the `Referer` header as a browser
     /// does.
     ///

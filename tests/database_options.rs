@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use laravel::config::Env;
-use laravel::config::database::{ConnectionConfig, Database, Endpoint, Host, Source};
+use laravel::config::database::{ConnectionConfig, Database, Endpoint, Host, Source, SqliteOptions};
 use laravel::db::{DatabaseManager, Driver};
 
 fn manager() -> DatabaseManager {
@@ -20,25 +20,32 @@ async fn initialization_runs_on_each_physical_connection_and_replacement() -> la
             .initialize("INSERT INTO session_policy VALUES (42)"),
     )?;
     let mut first = connection.begin().await?;
-    let mut second = connection.begin().await?;
-    for tx in [&mut first, &mut second] {
-        assert_eq!(
-            tx.query("SELECT value FROM session_policy").scalar::<i64>().await?,
-            Some(42)
-        );
-    }
-    // Drop `first` without committing so the pool closes that physical connection and creates a fresh one.
-    drop(first);
-    second.commit().await?;
-    let mut replacement = connection.begin().await?;
     assert_eq!(
-        replacement
+        first.query("SELECT value FROM session_policy").scalar::<i64>().await?,
+        Some(42)
+    );
+    assert_eq!(
+        connection
             .query("SELECT value FROM session_policy")
             .scalar::<i64>()
             .await?,
         Some(42)
     );
-    replacement.commit().await?;
+
+    drop(first);
+    let mut second = connection.begin().await?;
+    assert_eq!(
+        second.query("SELECT value FROM session_policy").scalar::<i64>().await?,
+        Some(42)
+    );
+    assert_eq!(
+        connection
+            .query("SELECT value FROM session_policy")
+            .scalar::<i64>()
+            .await?,
+        Some(42)
+    );
+    second.commit().await?;
     Ok(())
 }
 
@@ -92,6 +99,57 @@ async fn sqlite_urls_accept_journal_mode_synchronous_and_busy_timeout() -> larav
             .await
             .contains("journal_mode")
     );
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn sqlite_connections_open_through_the_named_vfs() -> laravel::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let from_url = directory.path().join("url.sqlite");
+    let from_options = directory.path().join("options.sqlite");
+    let url = format!("sqlite://{}?mode=rwc&vfs=unix-dotfile", from_url.display());
+    let options = SqliteOptions::new()
+        .filename(&from_options)
+        .vfs("unix-dotfile")
+        .create_if_missing(true);
+
+    for (path, config) in [
+        (from_url, ConnectionConfig::new(url)),
+        (from_options, ConnectionConfig::sqlite(options)),
+    ] {
+        let connection = manager().connect(config)?;
+        let mut transaction = connection.begin().await?;
+        transaction.query("CREATE TABLE users (id INTEGER)").statement().await?;
+        // Only the `unix-dotfile` VFS locks a database with a `.lock` entry beside it.
+        assert!(path.with_extension("sqlite.lock").exists());
+        transaction.commit().await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn sqlite_connections_reject_empty_and_unregistered_vfs_names() -> laravel::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("app.sqlite");
+
+    for (vfs, message) in [
+        ("", "SQLite `vfs` must not be empty"),
+        ("missing", "no such vfs: missing"),
+    ] {
+        let url = format!("sqlite://{}?mode=rwc&vfs={vfs}", path.display());
+        let error = manager()
+            .connect(ConnectionConfig::new(url))?
+            .query("SELECT 1")
+            .select()
+            .await
+            .unwrap_err();
+        assert!(
+            error.chain().any(|cause| cause.to_string().contains(message)),
+            "{error:?}"
+        );
+    }
+    assert!(!path.exists());
     Ok(())
 }
 

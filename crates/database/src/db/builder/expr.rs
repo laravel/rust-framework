@@ -46,8 +46,81 @@ pub fn expr(value: impl IntoExpr) -> Expr {
     value.into_expr()
 }
 
-/// Turn an embedding into a vector value that you may store in a vector column. Vector values work
-/// on PostgreSQL with the pgvector extension and on MariaDB 11.7 or later.
+/// A vector embedding or text string accepted by [`vector`], [`Expr::cosine_distance`],
+/// [`Column::cosine_distance`](crate::model::Column::cosine_distance), and
+/// [`Builder::similar_to`](super::Builder::similar_to).
+///
+/// Passing floats (`&[f32]`, `Vec<f32>`, [`Vector`]) binds the vector directly. Passing a string
+/// (`&str`, `String`) embeds the text automatically with caching when the query runs (requires the
+/// `ai` Cargo feature).
+pub trait IntoVector {
+    /// Convert this value into a SQL vector expression.
+    fn into_vector(self) -> Expr;
+}
+
+impl IntoVector for &[f32] {
+    fn into_vector(self) -> Expr {
+        Expr(ExprKind::Vector(self.into()))
+    }
+}
+
+impl<const N: usize> IntoVector for &[f32; N] {
+    fn into_vector(self) -> Expr {
+        Expr(ExprKind::Vector(self.as_slice().into()))
+    }
+}
+
+impl<const N: usize> IntoVector for [f32; N] {
+    fn into_vector(self) -> Expr {
+        Expr(ExprKind::Vector(self.as_slice().into()))
+    }
+}
+
+impl IntoVector for &Vec<f32> {
+    fn into_vector(self) -> Expr {
+        Expr(ExprKind::Vector(self.as_slice().into()))
+    }
+}
+
+impl IntoVector for Vec<f32> {
+    fn into_vector(self) -> Expr {
+        Expr(ExprKind::Vector(self.into()))
+    }
+}
+
+impl IntoVector for &Vector {
+    fn into_vector(self) -> Expr {
+        Expr(ExprKind::Vector(self.0.as_slice().into()))
+    }
+}
+
+impl IntoVector for Vector {
+    fn into_vector(self) -> Expr {
+        Expr(ExprKind::Vector(self.0.into()))
+    }
+}
+
+impl IntoVector for &str {
+    fn into_vector(self) -> Expr {
+        Expr(ExprKind::TextVector(Arc::from(self)))
+    }
+}
+
+impl IntoVector for String {
+    fn into_vector(self) -> Expr {
+        Expr(ExprKind::TextVector(Arc::from(self)))
+    }
+}
+
+impl IntoVector for &String {
+    fn into_vector(self) -> Expr {
+        Expr(ExprKind::TextVector(Arc::from(self.as_str())))
+    }
+}
+
+/// Turn an embedding (or a text string when the `ai` feature is enabled) into a vector value that
+/// you may store in a vector column. Vector values work on PostgreSQL with the pgvector extension
+/// and on MariaDB 11.7 or later.
 ///
 /// ```
 /// use laravel::db::{self, values};
@@ -58,8 +131,8 @@ pub fn expr(value: impl IntoExpr) -> Expr {
 /// let missing: Option<Vec<f32>> = None;
 /// let cleared = values! { embedding: missing.as_deref().map(db::vector) };
 /// ```
-pub fn vector(embedding: &[f32]) -> Expr {
-    Expr(ExprKind::Vector(embedding.into()))
+pub fn vector(embedding: impl IntoVector) -> Expr {
+    embedding.into_vector()
 }
 
 /// An embedding stored in a vector column.
@@ -490,7 +563,8 @@ impl Requalify<'_> {
         match &mut source.0 {
             SourceKind::Subquery { query, .. } => self.select(Arc::make_mut(query)),
             SourceKind::Union { queries, .. } => queries.iter_mut().for_each(|query| self.select(Arc::make_mut(query))),
-            SourceKind::Table { .. } | SourceKind::Raw(_) => {}
+            SourceKind::Raw(raw) => self.raw(raw),
+            SourceKind::Table { .. } => {}
         }
     }
 
@@ -521,8 +595,9 @@ impl Requalify<'_> {
             | ExprKind::Excluded(_)
             | ExprKind::Null
             | ExprKind::Vector(_)
-            | ExprKind::Random
-            | ExprKind::Raw(_) => {}
+            | ExprKind::TextVector(_)
+            | ExprKind::Random => {}
+            ExprKind::Raw(raw) => self.raw(raw),
         }
     }
 
@@ -537,6 +612,12 @@ impl Requalify<'_> {
             | ConditionKind::Like(left, right, ..) => {
                 self.expr(left);
                 self.expr(right);
+            }
+            ConditionKind::CompareRow(pairs, _) => {
+                for (left, right) in pairs {
+                    self.expr(left);
+                    self.expr(right);
+                }
             }
             ConditionKind::In(expr, list) => {
                 self.expr(expr);
@@ -558,6 +639,10 @@ impl Requalify<'_> {
             ConditionKind::Search(search) => self.search(search),
             ConditionKind::Typed(condition, _) => self.condition(condition),
         }
+    }
+
+    fn raw(&self, raw: &mut Raw) {
+        raw.exprs_mut().for_each(|expr| self.expr(expr));
     }
 
     fn search(&self, search: &mut Search) {
@@ -610,6 +695,7 @@ pub(crate) enum ExprKind {
     /// An untyped SQL `null`, which the database types from where it goes, such as a vector column.
     Null,
     Vector(Arc<[f32]>),
+    TextVector(Arc<str>),
     CosineDistance(Box<Expr>, Box<Expr>),
     Random,
     /// `case when matches[0] then 0 when .. else matches.len() end`, the position of the first
@@ -656,6 +742,8 @@ pub(crate) enum Aggregate {
     Count,
     CountDistinct,
     Sum,
+    /// `coalesce(sum(..), 0)`, which is 0 rather than NULL over no rows.
+    SumOrZero,
     Avg,
     Min,
     Max,
@@ -665,7 +753,7 @@ impl Aggregate {
     pub(crate) const fn name(self) -> &'static str {
         match self {
             Self::Count | Self::CountDistinct => "count",
-            Self::Sum => "sum",
+            Self::Sum | Self::SumOrZero => "sum",
             Self::Avg => "avg",
             Self::Min => "min",
             Self::Max => "max",
@@ -720,9 +808,13 @@ impl Expr {
             | ExprKind::Relevance(_)
             | ExprKind::Null
             | ExprKind::Vector(_)
+            | ExprKind::TextVector(_)
             | ExprKind::Random
-            | ExprKind::RowNumber(..)
-            | ExprKind::Raw(_) => false,
+            | ExprKind::RowNumber(..) => false,
+            ExprKind::Raw(raw) => raw
+                .parts
+                .iter()
+                .any(|part| matches!(part, RawPart::Expr(expr) if expr.has_subquery())),
         }
     }
 
@@ -1031,7 +1123,7 @@ impl Expr {
     ///     .limit(10);
     /// ```
     #[must_use]
-    pub fn cosine_distance(self, embedding: &[f32]) -> Self {
+    pub fn cosine_distance(self, embedding: impl IntoVector) -> Self {
         Self(ExprKind::CosineDistance(Box::new(self), Box::new(vector(embedding))))
     }
 
@@ -1175,6 +1267,11 @@ impl Expr {
         self.aggregate(Aggregate::Sum)
     }
 
+    /// Add up the values of this expression like [`Self::sum`], but as 0 when there are none.
+    pub(crate) fn sum_or_zero(self) -> Self {
+        self.aggregate(Aggregate::SumOrZero)
+    }
+
     /// Average the values of this expression with `avg(...)`.
     #[must_use]
     pub fn avg(self) -> Self {
@@ -1276,6 +1373,7 @@ pub(crate) enum ConditionKind {
     Any(Vec<Condition>),
     Not(Box<Condition>),
     Compare(Expr, Operator, Expr),
+    CompareRow(Vec<(Expr, Expr)>, Operator),
     In(Expr, List),
     Null(Expr),
     Distinct(Expr, Expr),
@@ -1346,6 +1444,9 @@ impl Condition {
             ConditionKind::Compare(left, _, right)
             | ConditionKind::Distinct(left, right)
             | ConditionKind::Like(left, right, ..) => left.has_subquery() || right.has_subquery(),
+            ConditionKind::CompareRow(pairs, _) => pairs
+                .iter()
+                .any(|(left, right)| left.has_subquery() || right.has_subquery()),
             ConditionKind::In(expr, List::Items(items)) => expr.has_subquery() || items.iter().any(Expr::has_subquery),
             ConditionKind::Between(expr, low, high) => expr.has_subquery() || low.has_subquery() || high.has_subquery(),
             ConditionKind::Null(expr)
@@ -1398,6 +1499,11 @@ impl Condition {
     /// A condition that no row meets.
     pub(crate) const fn never() -> Self {
         Self(ConditionKind::Any(Vec::new()))
+    }
+
+    /// Compare two equal-length tuples lexicographically, as in `(a, b) < (?, ?)`.
+    pub(crate) const fn compare_row(pairs: Vec<(Expr, Expr)>, operator: Operator) -> Self {
+        Self(ConditionKind::CompareRow(pairs, operator))
     }
 }
 
@@ -1539,7 +1645,7 @@ impl std::ops::Not for Raw {
     }
 }
 
-/// Raw SQL with its bound values, which [`db::raw!`](crate::db::raw) returns.
+/// Raw SQL with the values and expressions it captured, which [`db::raw!`](crate::db::raw) returns.
 #[derive(Clone, Debug)]
 pub struct Raw {
     pub(crate) parts: Vec<RawPart>,
@@ -1550,10 +1656,17 @@ pub struct Raw {
 #[derive(Clone, Debug)]
 pub(crate) enum RawPart {
     Sql(SqlStr),
-    Value(Value<'static>),
+    Expr(Expr),
 }
 
 impl Raw {
+    pub(super) fn exprs_mut(&mut self) -> impl Iterator<Item = &mut Expr> {
+        self.parts.iter_mut().filter_map(|part| match part {
+            RawPart::Expr(expr) => Some(expr),
+            RawPart::Sql(_) => None,
+        })
+    }
+
     /// Select this SQL under a name.
     pub fn alias(self, alias: impl Into<String>) -> Selection {
         Expr::from(self).alias(alias)
@@ -1600,8 +1713,8 @@ impl Raw {
     }
 
     #[doc(hidden)]
-    pub fn __value<'a>(&mut self, value: impl Into<Value<'a>>) {
-        self.parts.push(RawPart::Value(value.into().into_owned()));
+    pub fn __value(&mut self, value: impl IntoExpr) {
+        self.parts.push(RawPart::Expr(value.into_expr()));
     }
 
     #[doc(hidden)]
@@ -1645,6 +1758,25 @@ impl IntoExpr for Condition {
         Expr(ExprKind::Condition(Box::new(self)))
     }
 }
+
+/// Accept references to these expressions, because `db::raw!` captures by reference.
+macro_rules! borrowed_exprs {
+    ($([$($generic:ident),*] $type:ty),+ $(,)?) => { $(
+        impl<$($generic),*> $crate::db::IntoExpr for &$type {
+            fn into_expr(self) -> $crate::db::Expr {
+                self.clone().into_expr()
+            }
+        }
+        impl<$($generic),*> $crate::db::IntoExpr for &&$type {
+            fn into_expr(self) -> $crate::db::Expr {
+                (*self).into_expr()
+            }
+        }
+    )+ };
+}
+pub(crate) use borrowed_exprs;
+
+borrowed_exprs!([] Expr, [] Raw, [] Condition, [] Option<Expr>, [M] Builder<M>);
 
 /// `None` writes SQL `null`, so an optional expression such as `embedding.map(db::vector)` writes
 /// either the expression or NULL.

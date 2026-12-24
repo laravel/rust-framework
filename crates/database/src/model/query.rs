@@ -13,7 +13,7 @@ use super::{Column, ComparableTo, InlineColumn, Loader, Model, ModelNotFound, Qu
 use crate::Result;
 use crate::db::{
     Builder, ColumnName, Condition, Decode, Expr, ExprKind, IntoColumn, IntoExpr, MultipleRecordsFound, On,
-    RecordNotFound, Row, Source, col, read,
+    RecordNotFound, Row, Source, TransactionObserver, TransactionOutcome, col, read,
 };
 use crate::error::ErrorInternals as _;
 use crate::pagination::{CursorPaginator, Paginate, Paginator, SimplePaginator};
@@ -35,26 +35,45 @@ pub(crate) fn on<M: Model>() -> On {
     }
 }
 
-/// The connection a model was read from.
+/// The connection a model was read from, and the transaction that last wrote or reloaded it.
 ///
 /// The model's writes and the queries of its relations run on the same connection. `#[model]`
 /// adds this value to the struct as a hidden field. It takes no part in comparing, ordering, or
 /// hashing models.
 #[doc(hidden)]
 #[derive(Clone, Debug, Default)]
-pub struct __Connection(Option<Arc<str>>);
+pub struct __Connection {
+    name: Option<Arc<str>>,
+    synced_in: Option<TransactionObserver>,
+}
 
 impl __Connection {
     #[doc(hidden)]
     pub fn __read_from(name: &Arc<str>) -> Self {
-        Self(Some(Arc::clone(name)))
+        Self {
+            name: Some(Arc::clone(name)),
+            synced_in: None,
+        }
     }
 
     /// Returns the name of the connection the model was read from, or `None` when the model came
     /// from the default connection.
     #[doc(hidden)]
     pub fn name(&self) -> Option<&str> {
-        self.0.as_deref()
+        self.name.as_deref()
+    }
+
+    /// Records the transaction or savepoint that wrote or reloaded the model, if any.
+    pub(super) fn set_synced_in(&mut self, transaction: Option<TransactionObserver>) {
+        self.synced_in = transaction;
+    }
+
+    /// Returns whether the model may hold values that a rollback took out of its row.
+    pub(super) fn rolled_back(&self) -> bool {
+        self.synced_in
+            .as_ref()
+            .and_then(TransactionObserver::outcome)
+            .is_some_and(|outcome| outcome != TransactionOutcome::Committed)
     }
 
     /// Moves `query`, a query of a related model, onto this connection.
@@ -62,7 +81,7 @@ impl __Connection {
     /// A query that names its own connection, as a related model's `#[model(connection)]` does,
     /// keeps it.
     pub(crate) fn relate<N>(&self, mut query: Builder<N>) -> Builder<N> {
-        if let (Some(name), On::Default) = (&self.0, &query.on) {
+        if let (Some(name), On::Default) = (&self.name, &query.on) {
             query.on = On::Named(name.to_string());
         }
         query
@@ -120,7 +139,7 @@ pub(crate) fn table_of<M: Model>() -> Builder {
 /// and reloads.
 pub fn query_of<M: Model>(model: &M) -> Builder<M> {
     let mut query = __query::<M>();
-    if let Some(name) = &model.__connection().0 {
+    if let Some(name) = &model.__connection().name {
         query.on = On::Named(name.to_string());
     }
     query
@@ -636,7 +655,7 @@ impl<M: Model> Builder<M> {
         self.loading(self.model_rows().chunk::<M>(size))
     }
 
-    /// Streams pages of `size` models ordered by their integer key.
+    /// Streams pages of `size` models ordered by their key, such as an integer, UUID, or ULID.
     ///
     /// Each page starts after the last key of the previous page, so the pages stay correct when
     /// the loop body updates or deletes rows. The method replaces the query's ordering.
@@ -659,8 +678,7 @@ impl<M: Model> Builder<M> {
     ///
     /// # Errors
     ///
-    /// Returns the same errors as [`Builder::chunk_by_id`], and an error when the key isn't an
-    /// integer.
+    /// Returns the same errors as [`Builder::chunk_by_id`].
     #[track_caller]
     pub fn chunk_by_id(&self, size: u64) -> BoxStream<'static, Result<Vec<M>>> {
         self.loading(self.model_rows().chunk_by_id::<M>(size, M::META.key.expr()))

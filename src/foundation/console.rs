@@ -3,6 +3,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use futures_util::{FutureExt, future::FusedFuture};
+use tracing::Instrument;
 
 use super::connections::{self, LimitedListener};
 use super::{Application, LoggingError, shutdown_signal, telemetry};
@@ -109,24 +110,24 @@ impl Application {
         let context = Context::new(Arc::clone(&self.shared), None);
         context
             .clone()
-            .scope(async {
+            .run_work(async {
                 let result = panic::catch(async {
-                    self.boot().await?;
                     default_to_serve(&mut arguments);
+                    let commands = self.shared.part::<crate::console::Commands>();
+                    if let Err(error) = self.boot().await {
+                        commands.record(program, arguments);
+                        return Err(error);
+                    }
                     let _ = context.local::<CommandApplication>().0.set(self.clone());
                     let _ = context.local::<crate::console::Invoker>().0.set(self.invoke());
-                    let code = self
-                        .shared
-                        .part::<crate::console::Commands>()
-                        .run(program, arguments, console)
-                        .await?;
+                    let code = commands.run(program, arguments, console).await?;
                     console.ensure_written()?;
                     Ok(code)
                 })
                 .await;
 
-                let span = crate::console::command_span(&context).entered();
-                let code = match result {
+                let span = crate::console::command_span(&context);
+                let code = span.in_scope(|| match result {
                     Ok(code) => {
                         if code != 0 {
                             telemetry::fail(&span, &telemetry::Summary::exit_code(i64::from(code)));
@@ -140,14 +141,19 @@ impl Application {
                         }
                         code
                     }
-                };
-                span.record("process.exit.code", i64::from(code));
-                tracing::debug!(
-                    target: telemetry::COMMAND_TARGET,
-                    exit_code = code,
-                    duration_ms = telemetry::duration_ms(started.elapsed()),
-                    "Command finished",
-                );
+                });
+                if let Some(finish) = context.finish() {
+                    finish.instrument(span.clone()).await;
+                }
+                span.in_scope(|| {
+                    span.record("process.exit.code", i64::from(code));
+                    tracing::debug!(
+                        target: telemetry::COMMAND_TARGET,
+                        exit_code = code,
+                        duration_ms = telemetry::duration_ms(started.elapsed()),
+                        "Command finished",
+                    );
+                });
 
                 code
             })
@@ -1762,6 +1768,59 @@ mod tests {
         assert_eq!(ticked.0.load(Ordering::SeqCst), total, "ticks stop with the server");
     }
 
+    #[tokio::test]
+    async fn only_the_isolated_command_that_takes_the_lock_starts_ticks() {
+        #[derive(clap::Parser)]
+        #[command(name = "watch")]
+        struct Watch {
+            #[arg(long)]
+            probe: bool,
+        }
+
+        #[crate::console::command(isolated, isolated_exit_code = 8, with_ticks)]
+        impl Watch {
+            async fn handle(self, app: &Application) -> u8 {
+                if self.probe {
+                    return app
+                        .run_command(
+                            "app".into(),
+                            vec!["watch".into(), "-q".into()],
+                            &mut Console::terminal(),
+                        )
+                        .await;
+                }
+                0
+            }
+        }
+
+        let app = Application::configure()
+            .replace_env(crate::config::Env::default())
+            .with_commands(|commands, _| {
+                commands.add::<Watch>();
+            })
+            .create();
+        let code = app
+            .run_command(
+                "app".into(),
+                vec!["watch".into(), "--probe".into()],
+                &mut Console::captured(),
+            )
+            .await;
+        assert_eq!(code, 8);
+        assert!(app.host().is_none());
+
+        let code = app
+            .run_and_finish(
+                "app".into(),
+                vec!["watch".into()],
+                &mut Console::terminal(),
+                std::future::pending(),
+            )
+            .await;
+        assert_eq!(code, 0);
+        assert!(matches!(app.host(), Some(crate::foundation::Host::Command(name)) if name == "watch"));
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn a_worker_runs_the_ticks_its_host_allows_then_their_shutdown_ticks() {
         use crate::foundation::Host;
@@ -1836,6 +1895,51 @@ mod tests {
             ],
         );
         assert!(app.host().is_some_and(|host| host.is_worker()));
+    }
+
+    #[tokio::test]
+    async fn a_commands_ticks_report_to_laravel_cloud_as_the_command() {
+        use crate::time::ToSpan;
+        use std::io::BufRead as _;
+
+        #[derive(clap::Parser)]
+        #[command(name = "orders:watch")]
+        struct WatchOrders;
+
+        #[crate::console::command]
+        impl WatchOrders {
+            async fn handle(self) -> crate::Result<()> {
+                let host = crate::foundation::Host::Command("orders:watch".to_owned());
+                crate::task::ticks::start(&Context::expect("orders:watch"), host);
+                Ok(())
+            }
+        }
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let socket = format!("tcp://{}", listener.local_addr().unwrap());
+        let app = Application::configure()
+            .replace_env(crate::config::Env::from_iter([
+                ("LARAVEL_CLOUD_LOG_SOCKET", socket.as_str()),
+                ("LARAVEL_CLOUD_ERROR_MONITORING", "{}"),
+            ]))
+            .with_commands(|commands, _| {
+                commands.add::<WatchOrders>();
+            })
+            .with_ticks(|ticks, _| {
+                ticks
+                    .every(1.hour(), || async { Err::<(), _>(crate::error::fail("no metrics")) })
+                    .run_on_shutdown();
+            })
+            .create();
+
+        run_and_finish(&app, "orders:watch", std::future::pending()).await;
+
+        let (stream, _) = listener.accept().unwrap();
+        let line = std::io::BufReader::new(stream).lines().next().unwrap().unwrap();
+        let event: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(event["message"], "no metrics");
+        assert_eq!(event["execution_type"], "command");
+        assert_eq!(event["execution_context"]["command"], "app orders:watch");
     }
 
     #[tokio::test]

@@ -383,7 +383,7 @@ async fn a_chain_can_start_with_a_batch_and_waits_for_it_to_finish() {
         })
         .await
         .unwrap();
-    let queue::ChainDispatched::Batch(id) = start else {
+    let Some(queue::ChainDispatched::Batch(id)) = start else {
         panic!("the chain should return its first batch's ID");
     };
 
@@ -810,7 +810,7 @@ async fn a_leading_batch_and_its_continuation_wait_for_commit_and_are_discarded_
                 let start = queue::chain(queue::batch([item("faked")]))
                     .then(item("not run"))
                     .await?;
-                assert!(matches!(start, queue::ChainDispatched::Batch(_)));
+                assert!(matches!(start, Some(queue::ChainDispatched::Batch(_))));
                 fake.assert_nothing_batched();
                 Ok(())
             })
@@ -884,6 +884,90 @@ async fn the_fake_records_batches_without_running_them() {
         assert!(
             queue::find_batch(id).await.unwrap().unwrap().is_cancelled(),
             "the fake cancels a batch it recorded"
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_fake_asserts_on_batched_jobs_including_chains() {
+    let app = fake_application();
+
+    app.scope(async || {
+        let queue = queue::fake();
+        queue.assert_batched_job_times::<Item>(0);
+        assert!(queue.batched_jobs::<Item>().is_empty());
+
+        // Standalone pushed jobs and batches waiting inside a pushed chain are not recorded as batched jobs.
+        item("pushed").dispatch().await.unwrap();
+        queue::chain(item("chain-head"))
+            .then(queue::batch([item("later-batch")]))
+            .await
+            .unwrap();
+
+        queue.assert_batched_job_times::<Item>(0);
+
+        queue::batch((
+            queue::chain(item("pending")).then(item("complete")),
+            item("failed"),
+            placed("alpha"),
+        ))
+        .await
+        .unwrap();
+        queue::batch([item("queued")]).await.unwrap();
+        queue::chain(queue::batch([item("leading-batch")])).await.unwrap();
+
+        let names: Vec<String> = queue.batched_jobs::<Item>().into_iter().map(|job| job.name).collect();
+        assert_eq!(names, ["pending", "complete", "failed", "queued", "leading-batch"]);
+
+        queue
+            .assert_batched_job::<Item>()
+            .assert_batched_job_times::<Item>(5)
+            .assert_batched_job_where::<Item>(|job| job.name == "complete")
+            .assert_batched_job_where::<Item>(|job| job.name == "leading-batch")
+            .assert_batched_job::<Placed>()
+            .assert_batched_job_times::<Placed>(1)
+            .assert_batched_job_where::<Placed>(|job| job.name == "alpha")
+            .assert_batched_job_times::<Hold>(0);
+
+        let panic_message = |f: fn(&queue::QueueFake)| -> String {
+            let err = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(&queue)))
+                .expect_err("expected assertion to panic");
+            err.downcast_ref::<String>()
+                .cloned()
+                .or_else(|| err.downcast_ref::<&str>().map(|s| (*s).to_owned()))
+                .unwrap_or_default()
+        };
+
+        assert!(
+            panic_message(|q| {
+                q.assert_batched_job::<Hold>();
+            })
+            .contains("to be batched at least once; recorded batched jobs:")
+        );
+        assert!(
+            panic_message(|q| {
+                q.assert_batched_job_where::<Item>(|job| job.name == "cancelled");
+            })
+            .contains("expected batched job")
+        );
+        assert!(
+            panic_message(|q| {
+                q.assert_batched_job_where::<Item>(|job| job.name == "pushed");
+            })
+            .contains("expected batched job")
+        );
+        assert!(
+            panic_message(|q| {
+                q.assert_batched_job_where::<Item>(|job| job.name == "later-batch");
+            })
+            .contains("expected batched job")
+        );
+        assert!(
+            panic_message(|q| {
+                q.assert_batched_job_times::<Item>(2);
+            })
+            .contains("to be batched 2 time(s), but recorded 5")
         );
     })
     .await;
@@ -1240,6 +1324,42 @@ async fn retry_batch_pushes_back_the_failed_jobs_of_batches_that_were_not_cancel
         .await
         .unwrap();
     assert_eq!(failed, Some(1), "the cancelled batch's failed job is kept");
+}
+
+#[tokio::test]
+async fn application_code_retries_a_batchs_failed_job_unless_the_batch_was_cancelled() {
+    let directory = crate::support::TempDir::new("queue-batches-retry-function");
+    let app = sqlite(&directory, "database").await;
+    let failed_ids = async || {
+        app.scope(async || db::table("failed_jobs").order_by("id").pluck::<String>("job_id").await)
+            .await
+            .unwrap()
+    };
+
+    dispatch(&app, queue::batch([item_then("a", "fail")])).await;
+    work(&app, "").await.assert_successful();
+    let cancelled = failed_ids().await;
+    let error = app
+        .scope(async || queue::retry(cancelled[0].parse()?).await)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("was cancelled"), "{error}");
+    assert_eq!(failed_ids().await, cancelled, "the failed job is kept");
+
+    let id = dispatch(&app, queue::batch([item_then("b", "fail")]).allow_failures()).await;
+    work(&app, "").await.assert_successful();
+    clear(&app).await;
+    app.resolve::<Repaired>().await.0.store(true, Ordering::SeqCst);
+    let failed = failed_ids().await;
+    assert!(
+        app.scope(async || queue::retry(failed[1].parse()?).await)
+            .await
+            .unwrap()
+    );
+    work(&app, "").await.assert_successful();
+    assert_eq!(records(&app).await, ["b"]);
+    assert_eq!(counts(&app, id).await, (1, 0, 0));
+    assert_eq!(failed_ids().await, cancelled);
 }
 
 #[tokio::test]

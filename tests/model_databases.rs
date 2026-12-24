@@ -8,7 +8,7 @@ use laravel::model::{
     BelongsTo, BelongsToMany, HasMany, HasOne, ModelList, Relation, create, join_row, joined, model, row, update,
 };
 use laravel::numeric::Decimal;
-use laravel::str::Uuid;
+use laravel::str::{Ulid, Uuid};
 use laravel::testing::prelude::*;
 use laravel::time::{RoundMode, Timestamp, TimestampRound, Unit};
 use laravel::validation::{Sometimes, Valid};
@@ -59,6 +59,19 @@ pub struct Charge {
 pub struct Label {
     #[key]
     pub code: String,
+    pub name: String,
+}
+
+#[model]
+pub struct Counter {
+    pub id: i32,
+    pub name: String,
+}
+
+#[model]
+pub struct Token {
+    #[key]
+    pub id: Ulid,
     pub name: String,
 }
 
@@ -645,6 +658,19 @@ async fn query_updates_and_doesnt_have_where(app: Application) -> laravel::Resul
             .await?;
         assert_eq!(scored, 1);
         assert_eq!(Member::find_or_fail(bob.id).await?.points, 20);
+        app.travel(laravel::time::ToSpan::minutes(5));
+        let sized = Preference::query()
+            .update_from(
+                "members",
+                col("members.id").eq(Preference::member_id) & col("members.points").eq(20),
+                db::values! { "options->size": col("members.points") },
+            )
+            .await?;
+        assert_eq!(sized, 1);
+        let resized = Preference::query().order_by(Preference::id).get().await?;
+        assert_eq!(resized[0].options.0, json!({ "theme": "dark", "size": 20 }));
+        assert!(resized[0].updated_at > preferences[0].updated_at);
+        assert_eq!(resized[1].updated_at, preferences[1].updated_at);
         let relabelled = blue.labels().update_values(db::values! { name: col("code") }).await?;
         assert_eq!(relabelled, 1, "through the join table");
         let names = Label::query().order_by(Label::code).pluck(Label::name).await?;
@@ -855,6 +881,40 @@ async fn aggregates_and_count_filters(app: Application) -> laravel::Result<()> {
             .await?;
         assert_eq!(spenders, ["Cy"]);
 
+        let ranked = Team::query()
+            .order_by(Team::members.sum(Member::points).desc())
+            .order_by(Team::name)
+            .pluck(Team::name)
+            .await?;
+        assert_eq!(ranked, ["Red", "Blue", "Green"], "a team without members sums to 0");
+        let scoreless = Team::query()
+            .filter(Team::members.sum(Member::points).eq(0))
+            .order_by(Team::name)
+            .pluck(Team::name)
+            .await?;
+        assert_eq!(scoreless, ["Blue", "Green"]);
+        let averaging = Team::query()
+            .filter(Team::members.avg(Member::points).between(3.5, 4.5))
+            .pluck(Team::name)
+            .await?;
+        assert_eq!(averaging, ["Red"]);
+        let recent = Team::query()
+            .filter(Team::members.max(Member::created_at).ge(members[0].created_at))
+            .order_by(Team::name)
+            .pluck(Team::name)
+            .await?;
+        assert_eq!(recent, ["Blue", "Red"]);
+        let charged = Member::query()
+            .filter(
+                Member::charges
+                    .sum(Charge::amount)
+                    .between(amount("9.50"), amount("19.75")),
+            )
+            .filter(Member::charges.max(Charge::amount).gt(amount("9.50")))
+            .pluck(Member::name)
+            .await?;
+        assert_eq!(charged, ["Cy"], "decimals compare as numbers");
+
         Ok(())
     })
     .await
@@ -1061,10 +1121,158 @@ async fn rows_that_set_different_columns_insert_and_upsert(app: Application) -> 
     .await
 }
 
+/// The names of `teams`, ordered by their key as the database orders it.
+async fn team_names_by_key(descending: bool) -> laravel::Result<Vec<String>> {
+    let key = if descending {
+        Team::uuid.desc()
+    } else {
+        Team::uuid.asc()
+    };
+    Team::query().order_by(key).pluck(Team::name).await
+}
+
+async fn chunks_by_non_integer_keys(app: Application) -> laravel::Result<()> {
+    use laravel::stream::TryStreamExt;
+
+    app.scope(async || {
+        create_tables().await?;
+        db::default_connection()?
+            .schema()
+            .create("tokens", |table| {
+                table.ulid("id").primary();
+                table.string("name");
+            })
+            .await?;
+        db::default_connection()?
+            .schema()
+            .create("counters", |table| {
+                table.increments("id");
+                table.string("name");
+            })
+            .await?;
+        for name in ["A", "B", "C", "D", "E", "F", "G"] {
+            create!(Team { name }).await?;
+            create!(Token { name }).await?;
+            create!(Counter { name }).await?;
+        }
+        for code in ["rust", "go", "php", "zig", "c"] {
+            create!(Label { code, name: code }).await?;
+        }
+        let names = |models: &[Team]| models.iter().map(|team| team.name.clone()).collect::<Vec<_>>();
+
+        // UUID keys, in pages and one at a time, in both directions.
+        let pages: Vec<Vec<Team>> = Team::query().chunk_by_id(3).try_collect().await?;
+        assert_eq!(pages.iter().map(Vec::len).collect::<Vec<_>>(), [3, 3, 1]);
+        assert_eq!(names(&pages.concat()), team_names_by_key(false).await?);
+        let pages: Vec<Vec<Team>> = Team::query().chunk_by_id_desc(3).try_collect().await?;
+        assert_eq!(names(&pages.concat()), team_names_by_key(true).await?);
+        let teams: Vec<Team> = Team::query().lazy_by_id(2).try_collect().await?;
+        assert_eq!(names(&teams), team_names_by_key(false).await?);
+        let teams: Vec<Team> = Team::query().lazy_by_id_desc(2).try_collect().await?;
+        assert_eq!(names(&teams), team_names_by_key(true).await?);
+
+        // A filter and a query builder key column both page by the UUID.
+        let pages: Vec<Vec<Team>> = Team::query()
+            .filter(Team::name.ne("D"))
+            .chunk_by_id(4)
+            .try_collect()
+            .await?;
+        assert_eq!(pages.concat().len(), 6);
+        #[derive(db::FromRow)]
+        struct TeamRow {
+            uuid: Uuid,
+        }
+        let rows: Vec<Vec<TeamRow>> = db::table("teams").chunk_by_id(5, "uuid").try_collect().await?;
+        let mut uuids: Vec<Uuid> = rows.into_iter().flatten().map(|row| row.uuid).collect();
+        uuids.dedup();
+        assert_eq!(uuids.len(), 7);
+
+        // String and ULID keys.
+        let labels: Vec<Label> = Label::query().lazy_by_id(2).try_collect().await?;
+        assert_eq!(
+            labels.iter().map(|label| label.code.as_str()).collect::<Vec<_>>(),
+            Label::query().order_by(Label::code).pluck(Label::code).await?
+        );
+        let tokens: Vec<Vec<Token>> = Token::query().chunk_by_id(3).try_collect().await?;
+        assert_eq!(
+            tokens.concat().iter().map(|token| token.id).collect::<Vec<_>>(),
+            Token::query().order_by(Token::id).pluck(Token::id).await?
+        );
+
+        // A 32-bit integer key still pages as before.
+        let counters: Vec<Vec<Counter>> = Counter::query().chunk_by_id_desc(3).try_collect().await?;
+        assert_eq!(
+            counters.concat().iter().map(|counter| counter.id).collect::<Vec<_>>(),
+            [7, 6, 5, 4, 3, 2, 1]
+        );
+
+        // Deleting each page as it's read still reaches every row, which is what paging by key is for.
+        let mut pages = Team::query().chunk_by_id(2);
+        let mut seen = 0;
+        while let Some(teams) = pages.try_next().await? {
+            seen += teams.len();
+            for team in teams {
+                team.delete().await?;
+            }
+        }
+        assert_eq!(seen, 7);
+        assert_eq!(Team::query().count().await?, 0);
+
+        Ok(())
+    })
+    .await
+}
+
+/// A rolled-back update leaves its values on the model, so the same update must still write them.
+async fn an_update_writes_again_after_a_rollback(app: Application) -> laravel::Result<()> {
+    app.scope(async || {
+        create_tables().await?;
+        let mut team = create!(Team { name: "Red" }).await?;
+
+        let failed = db::transaction(async |_| {
+            update!(team { name: "Blue" }).await?;
+            Err::<(), _>(laravel::abort(503))
+        })
+        .await;
+        assert_eq!(failed.unwrap_err().status(), 503);
+
+        update!(team { name: "Blue" }).await?;
+        assert_eq!(Team::find_or_fail(team.uuid).await?.name, "Blue");
+
+        db::transaction(async |_| {
+            let failed = db::transaction(async |_| {
+                update!(team { name: "Green" }).await?;
+                Err::<(), _>(laravel::abort(503))
+            })
+            .await;
+            assert_eq!(failed.unwrap_err().status(), 503);
+
+            update!(team { name: "Green" }).await
+        })
+        .await?;
+        assert_eq!(Team::find_or_fail(team.uuid).await?.name, "Green");
+
+        let failed = db::transaction(async |_| {
+            team.update_values(db::values! { name: "Gold" }).await?;
+            Err::<(), _>(laravel::abort(503))
+        })
+        .await;
+        assert_eq!(failed.unwrap_err().status(), 503);
+
+        update!(team { name: "Gold" }).await?;
+        assert_eq!(Team::find_or_fail(team.uuid).await?.name, "Gold");
+
+        Ok(())
+    })
+    .await
+}
+
 on_each_database! {
+    chunks_by_non_integer_keys => "laravel_model_chunks",
     models_write_and_load_relations => "laravel_models",
     sometimes_fields_fill_only_what_the_request_sends => "laravel_model_sometimes",
     query_updates_and_doesnt_have_where => "laravel_model_queries",
+    an_update_writes_again_after_a_rollback => "laravel_model_rollbacks",
     aggregates_and_count_filters => "laravel_model_aggregates",
     rows_that_set_different_columns_insert_and_upsert => "laravel_model_insert_columns",
 }

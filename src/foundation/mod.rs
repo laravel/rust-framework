@@ -179,7 +179,7 @@ impl Application {
     pub async fn scope<T>(&self, callback: impl AsyncFnOnce() -> T) -> T {
         self.boot_or_panic().await;
 
-        Context::new(Arc::clone(&self.shared), None).scope(callback()).await
+        Context::new(Arc::clone(&self.shared), None).run_work(callback()).await
     }
 
     /// Resolve one of the application's services, using its binding's lifetime.
@@ -651,6 +651,39 @@ impl ApplicationBuilder {
         self.registration(|app, config| configure(app.middleware(), config))
     }
 
+    /// Configure the Reverb server that `reverb:start` runs, such as the middleware in front of it.
+    ///
+    /// The middleware runs on every request to Reverb, before the WebSocket upgrade and the HTTP
+    /// API. It takes the same `#[middleware]` functions as
+    /// [`with_middleware`](Self::with_middleware), so one function can guard both. The callback
+    /// runs after every service provider's registrations and receives the final configuration.
+    ///
+    /// For example, behind a proxy that adds a secret header, this refuses requests that skip the
+    /// proxy, and every request while `PROXY_SECRET` is unset or empty:
+    ///
+    /// ```
+    /// use laravel::Application;
+    /// use laravel::http::{Next, Request, Response, middleware};
+    ///
+    /// #[middleware]
+    /// async fn ensure_proxied(request: Request, next: Next) -> laravel::Result<Response> {
+    ///     let secret = std::env::var("PROXY_SECRET").ok().filter(|secret| !secret.is_empty());
+    ///     laravel::abort_unless(secret.is_some() && request.header("x-proxy-secret") == secret.as_deref(), 403)?;
+    ///
+    ///     Ok(next.run(request).await)
+    /// }
+    ///
+    /// Application::configure()
+    ///     .with_reverb(|reverb, _| {
+    ///         reverb.middleware(ensure_proxied);
+    ///     })
+    ///     # ;
+    /// ```
+    #[cfg(feature = "reverb")]
+    pub fn with_reverb(self, configure: impl FnOnce(&mut crate::reverb::ReverbConfig, &Config) + 'static) -> Self {
+        self.registration(|app, config| configure(&mut app.reverb, config))
+    }
+
     /// Send log events to any `tracing` layer, such as Sentry's, alongside the configured channels.
     ///
     /// The callback runs after every service provider has added its own layers, and it receives the
@@ -1076,13 +1109,26 @@ fn register(
         )));
     }
 
-    let (auth, auth_problems) = std::mem::take(&mut registrar.auth)
+    #[cfg(feature = "oauth")]
+    let oauth = crate::oauth::install(&mut registrar);
+    #[cfg_attr(
+        not(feature = "oauth"),
+        expect(unused_mut, reason = "only OAuth adds problems of its own")
+    )]
+    let (auth, mut auth_problems) = std::mem::take(&mut registrar.auth)
         .finish()
         .map_err(StartupError::Auth)?;
+    #[cfg(feature = "oauth")]
+    if let Some(oauth) = oauth {
+        auth_problems.extend(oauth.__problems(auth.pages.login.is_some()));
+        registrar.part(oauth);
+    }
     let auth_pages = auth.pages;
     let auth = Arc::new(auth);
     registrar.instance_as::<dyn crate::http::identity::Identify>(Arc::clone(&auth) as _);
     registrar.instance_as(auth);
+    #[cfg(feature = "database")]
+    registrar.instance_as::<dyn crate::auth::TokenStore>(Arc::new(crate::auth::tokens::DatabaseTokens));
 
     #[cfg(feature = "database")]
     crate::session::database::validate(&config.session).map_err(|error| StartupError::Session(error.to_string()))?;
@@ -1104,6 +1150,15 @@ fn register(
         let engines = laravel_search::search::engines(std::mem::take(&mut registrar.search), &settings)
             .map_err(|error| StartupError::Search(error.to_string()))?;
         registrar.part(engines);
+    }
+    #[cfg(feature = "ai")]
+    {
+        let settings = config.get::<crate::config::ai::Ai>().cloned().unwrap_or_default();
+        let registry = laravel_ai::ai::registry(std::mem::take(&mut registrar.ai), &settings)
+            .map_err(|error| StartupError::Ai(error.to_string()))?;
+        registrar.part(registry);
+        #[cfg(feature = "database")]
+        registrar.part(laravel_ai::ai::db_text_embedder());
     }
     let queue_drivers = std::mem::take(&mut registrar.queue)
         .register(&registrar.services)
@@ -1192,14 +1247,20 @@ fn assemble(
         middleware,
         mut routing,
         views,
+        translations,
         logging: log_layers,
         errors,
         head,
         commands,
+        #[cfg(feature = "reverb")]
+        reverb,
         mut parts,
         ..
     } = registrar;
     let views = views.build(&config);
+    let translations =
+        crate::lang::Translations::load(&config.app.base_path.join("lang"), &translations, config.app.debug)
+            .map_err(StartupError::Translations)?;
 
     let encrypter = Encrypter::from_config(&config.app);
     let handler = Arc::new(ErrorHandler::new(errors, &config));
@@ -1237,10 +1298,14 @@ fn assemble(
         parts.insert(table);
         parts.insert(Boot::new(Weak::clone(shared), providers, booted));
         parts.insert(views);
+        parts.insert(translations);
         parts.insert_shared(assets);
         parts.insert(head);
         parts.insert(crate::task::ticks::Ticking::default());
+        parts.insert(crate::task::SleepFakes::default());
         parts.insert(AuthProblems(auth_problems));
+        #[cfg(feature = "reverb")]
+        parts.insert(crate::reverb::front(reverb, Arc::clone(handler.reporter())));
 
         let reporter = Arc::clone(handler.reporter());
         parts.insert_shared(handler);
@@ -1359,6 +1424,9 @@ pub enum StartupError {
     /// The configured search engine names a driver that isn't registered.
     #[error("the application's search engine is invalid: {0}")]
     Search(String),
+    /// The configured AI provider settings are invalid.
+    #[error("the application's AI configuration is invalid: {0}")]
+    Ai(String),
     /// The default queue connection isn't defined, a connection is invalid, or two jobs share a name.
     #[error("the application's queue is invalid: {0}")]
     Queue(String),
@@ -1392,6 +1460,9 @@ pub enum StartupError {
     /// Bcrypt's rounds are out of the range it accepts.
     #[error("the application's password hashing is invalid: {0}")]
     Hashing(String),
+    /// A translation file in `lang` can't be read or holds an invalid translation.
+    #[error("the application's translations are invalid: {0}")]
+    Translations(String),
     /// Environment variables are set to values that are invalid for their settings.
     #[error(transparent)]
     Env(#[from] InvalidEnv),

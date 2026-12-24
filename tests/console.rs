@@ -8,6 +8,8 @@ use laravel::console::{Console, clap};
 use laravel::container::{Inject, Registrar};
 use laravel::foundation::ServiceProvider;
 use laravel::testing::MakesConsoleRequests;
+use laravel::time::{Span, ToSpan};
+use tokio::sync::Notify;
 
 use crate::support::failure;
 
@@ -447,6 +449,8 @@ async fn listings_sort_commands_under_their_first_namespace_and_hide_private_com
         "migrate",
         "serve",
         "zebra",
+        "auth",
+        "auth:prune-tokens",
         "cache",
         "cache:clear",
         "cache:prune",
@@ -458,6 +462,8 @@ async fn listings_sort_commands_under_their_first_namespace_and_hide_private_com
         "feature:purge",
         "key",
         "key:generate",
+        "lang",
+        "lang:publish",
         "mail",
         "mail:send",
         "make",
@@ -469,6 +475,9 @@ async fn listings_sort_commands_under_their_first_namespace_and_hide_private_com
         "migrate",
         "migrate:fresh",
         "migrate:status",
+        "oauth",
+        "oauth:client",
+        "oauth:prune",
         "queue",
         "queue:clear",
         "queue:continue",
@@ -512,6 +521,8 @@ async fn listings_sort_commands_under_their_first_namespace_and_hide_private_com
     expected.retain(|name| {
         cfg!(feature = "database")
             || ![
+                "auth",
+                "auth:prune-tokens",
                 "db",
                 "db:seed",
                 "make",
@@ -528,6 +539,7 @@ async fn listings_sort_commands_under_their_first_namespace_and_hide_private_com
             ]
             .contains(name)
     });
+    expected.retain(|name| cfg!(feature = "oauth") || !name.starts_with("oauth"));
     expected.retain(|name| cfg!(feature = "search") || !name.starts_with("search"));
     expected.retain(|name| cfg!(feature = "reverb") || !name.starts_with("reverb"));
     expected.retain(|name| cfg!(feature = "mcp") || !name.starts_with("mcp"));
@@ -1194,6 +1206,140 @@ fn an_invalid_command_definition_prints_no_panic_report() {
 
     assert!(output.status.success(), "{output:?}");
     assert_eq!(String::from_utf8(output.stderr).unwrap(), "");
+}
+
+#[derive(Default)]
+struct ImportGate {
+    started: Notify,
+    finish: Notify,
+}
+
+#[derive(clap::Parser)]
+#[command(name = "users:import", alias = "import")]
+struct Import {
+    team: u64,
+    #[arg(long)]
+    wait: bool,
+    #[arg(long)]
+    fail: bool,
+}
+
+#[laravel::console::command(isolated, isolated_exit_code = 8)]
+impl Import {
+    fn isolatable_id(&self) -> u64 {
+        self.team
+    }
+
+    fn isolated_for(&self) -> Span {
+        15.minutes()
+    }
+
+    async fn handle(self, gate: Inject<ImportGate>, console: &mut Console) -> laravel::Result<()> {
+        if self.wait {
+            gate.started.notify_one();
+            gate.finish.notified().await;
+        }
+        if self.fail {
+            return Err(std::io::Error::other("import failed").into());
+        }
+        console.line("imported");
+        Ok(())
+    }
+}
+
+#[laravel::console::command("users:import-42", isolatable, isolated_for = 10.minutes())]
+async fn import_42(#[arg(long)] wait: bool, gate: Inject<ImportGate>) -> u8 {
+    if wait {
+        gate.started.notify_one();
+        gate.finish.notified().await;
+    }
+    3
+}
+
+fn import_app() -> Application {
+    configure()
+        .with_services(|services| {
+            services.instance(ImportGate::default());
+        })
+        .with_commands(|commands, _| {
+            commands.add::<Import>().add::<import_42>();
+        })
+        .create()
+}
+
+#[tokio::test]
+async fn isolation_is_opt_in_and_only_changes_the_exit_code_on_contention() {
+    let app = import_app();
+    let gate = app.resolve::<ImportGate>().await;
+    let mut first = app.command("users:import-42 --isolated --wait").into_future();
+    tokio::select! {
+        _ = gate.started.notified() => {},
+        result = &mut first => panic!("import exited early: {}", result.error_output()),
+    }
+    app.command("users:import 42").await.assert_output_contains("imported");
+    app.command("users:import-42").await.assert_exit_code(3);
+    let skipped = app.command("users:import-42 --isolated").await;
+    skipped.assert_successful();
+    assert_eq!(skipped.output(), "The [users:import-42] command is already running.\n");
+    app.command("users:import-42 --isolated=12").await.assert_exit_code(12);
+    gate.finish.notify_one();
+    first.await.assert_exit_code(3);
+    app.command("users:import-42 --isolated=12").await.assert_exit_code(3);
+    app.command("mail:send 42 --isolated").await.assert_exit_code(2);
+}
+
+#[tokio::test]
+async fn a_command_function_sets_when_its_isolation_lock_expires() {
+    let app = import_app();
+    app.freeze_time();
+    let gate = app.resolve::<ImportGate>().await;
+    let mut first = app.command("users:import-42 --isolated --wait").into_future();
+    tokio::select! {
+        _ = gate.started.notified() => {},
+        result = &mut first => panic!("import exited early: {}", result.error_output()),
+    }
+
+    app.travel(599.seconds());
+    app.command("users:import-42 --isolated=12").await.assert_exit_code(12);
+    app.travel(1.second());
+    app.command("users:import-42 --isolated=12").await.assert_exit_code(3);
+}
+
+#[tokio::test]
+async fn isolated_runs_share_a_lock_by_team_until_expiry() {
+    let app = import_app();
+    app.freeze_time();
+    let gate = app.resolve::<ImportGate>().await;
+    let mut first = app.command("users:import 42 --wait").into_future();
+    tokio::select! {
+        _ = gate.started.notified() => {},
+        result = &mut first => panic!("import exited early: {}", result.error_output()),
+    }
+    app.command("users:import 43").await.assert_output_contains("imported");
+    app.travel(899.seconds());
+    app.command("import 42")
+        .await
+        .assert_exit_code(8)
+        .assert_output_contains("The [users:import] command is already running.");
+    app.command("users:import 42 --isolated=9").await.assert_exit_code(9);
+    app.travel(1.second());
+    let mut successor = app.command("users:import 42 --wait").into_future();
+    tokio::select! {
+        _ = gate.started.notified() => {},
+        result = &mut successor => panic!("successor exited early: {}", result.output()),
+    }
+    gate.finish.notify_one();
+    first.await.assert_successful();
+    app.command("users:import 42").await.assert_exit_code(8);
+    gate.finish.notify_one();
+    successor.await.assert_successful();
+
+    app.command("users:import 42").await.assert_output_contains("imported");
+    app.command("users:import 42 --fail")
+        .await
+        .assert_exit_code(1)
+        .assert_error_output_contains("import failed");
+    app.command("users:import 42").await.assert_output_contains("imported");
 }
 
 #[derive(clap::Parser)]

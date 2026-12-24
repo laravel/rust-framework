@@ -258,6 +258,30 @@ async fn transaction_lock_contract(app: &Application) -> laravel::Result<()> {
     Ok(())
 }
 
+/// Requests waiting for a lock deadlock on its row in InnoDB, and keep waiting until each has held it.
+#[cfg(feature = "database-mysql")]
+async fn mysql_contended_lock_contract() -> laravel::Result<()> {
+    let waiters: Vec<_> = (0..30)
+        .map(|_| {
+            laravel::task::spawn(async {
+                for _ in 0..20 {
+                    cache::lock("report", MINUTE)?
+                        .between_attempts(Duration::from_millis(1))
+                        .block(MINUTE)
+                        .get(|| async { Ok(()) })
+                        .await?;
+                }
+                Ok::<_, laravel::Error>(())
+            })
+        })
+        .collect();
+    for waiter in waiters {
+        waiter.await.expect("the waiter doesn't panic")?;
+    }
+
+    Ok(())
+}
+
 /// A counter incremented inside a transaction sees the latest value, even when another connection
 /// changed it after the transaction's snapshot. A snapshot read would retry the increment forever.
 ///
@@ -479,6 +503,7 @@ async fn mysql_stores_values_in_their_tables() -> laravel::Result<()> {
     app.scope(crate::cache::concurrency_contract).await?;
     recreate_tables(&db_connection(&app).await?, &["laravel_cache_locks"]).await?;
     app.scope(async || transaction_lock_contract(&app).await).await?;
+    app.scope(mysql_contended_lock_contract).await?;
     app.scope(transaction_increment_contract).await
 }
 

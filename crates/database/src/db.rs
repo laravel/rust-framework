@@ -44,11 +44,12 @@ use self::routing::RoutingState;
 
 pub use laravel_core::db::{AssertSqlSafe, SqlSafeStr, SqlStr};
 
+pub(crate) use self::builder::borrowed_exprs;
 pub use self::builder::{
     Builder, Condition, Direction, Expr, InOrderOfColumn, IntoColumn, IntoCondition, IntoExpr, IntoList, IntoRows,
-    IntoSelections, IntoUpdates, MultipleRecordsFound, Order, OrderColumn, Raw, RecordNotFound, Search, Selection,
-    Source, Sql, Values, Vector, all, any, any_present, col, excluded, exists, expr, random, search, sub, table, union,
-    union_all, vector,
+    IntoSelections, IntoUpdates, IntoVector, MultipleRecordsFound, Order, OrderColumn, Raw, RecordNotFound, Search,
+    Selection, Source, Sql, Values, Vector, all, any, any_present, col, excluded, exists, expr, random, search, sub,
+    table, union, union_all, vector,
 };
 /// What the framework's search crate reads from conditions, orders, and queries. `laravel`
 /// doesn't export them.
@@ -57,7 +58,9 @@ pub use self::builder::{
 };
 pub(crate) use self::builder::{ColumnName, ExprKind, On, Requalify, Select, SourceKind, row_number};
 pub(crate) use self::builder::{Creates, Entries, InlineColumn, Loader, Timestamps};
-pub use self::callbacks::{AfterCommitError, after_commit};
+pub use self::callbacks::{
+    AfterCommitError, TransactionObserver, TransactionOutcome, after_commit, observe_transaction,
+};
 pub use self::connection::Connection;
 pub use self::diagnostics::{
     Binding, QueryError, QueryInfo, is_check_violation, is_foreign_key_violation, is_lost_connection,
@@ -71,14 +74,14 @@ pub use self::migrations::schema_dump::SchemaDumps;
 #[doc(hidden)]
 pub use self::migrations::{Migration as __Migration, Step as __Step, StepFuture as __StepFuture};
 pub(crate) use self::query::RowReader;
-pub use self::query::{Query, QueryResult, ResultSet};
+pub use self::query::{Query, QueryResult, ResultSet, TextEmbedder};
 #[doc(hidden)]
 pub use self::row::__decode_enum;
 pub(crate) use self::row::read;
-pub use self::row::{ColumnIndex, Decode, FromRow, Row};
+pub use self::row::{ColumnIndex, Decode, FromRow, RawColumn, Row};
 #[doc(hidden)]
 pub use self::seeders::{__Seeder, __seed, Seeders};
-pub(crate) use self::temporal::truncate_timestamp;
+pub use self::temporal::truncate_timestamp;
 pub use self::transaction::Transaction;
 pub use self::value::{EncodedJson, Nullable, Value};
 pub use crate::__db_values as values;

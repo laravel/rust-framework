@@ -74,7 +74,7 @@ impl Page {
 /// The marked pages.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Pages {
-    pub(crate) login: Option<Page>,
+    pub login: Option<Page>,
     pub reset_password: Option<Page>,
     pub(crate) home: Option<Page>,
     pub(crate) verification_notice: Option<Page>,

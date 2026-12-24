@@ -48,13 +48,17 @@
 //! [`RequireVerifiedEmail`] keeps users who haven't verified their email out of routes.
 //! [`has_verified_email`] tells whether a user of a generic type has verified their email.
 //!
-//! To authenticate requests by something other than the session, such as an API key, implement
-//! [`RequestGuard`] and protect routes with [`Authenticate::via`].
+//! For [API authentication](https://github.com/laravel/rust-framework/blob/0.x/docs/api-authentication.md),
+//! enable personal access tokens with `auth.tokens()` or share a browser session with
+//! [`MiddlewareConfig::stateful_api`](crate::http::MiddlewareConfig::stateful_api). For custom
+//! credentials, implement [`RequestGuard`] and protect routes with [`Authenticate::via`].
 //!
 //! Listen for [events] when users log in, log out, reset passwords, or verify email addresses.
 
 mod passwords;
 pub mod social;
+#[cfg(feature = "database")]
+pub(crate) mod tokens;
 mod verification;
 
 pub(crate) use laravel_http::auth::*;
@@ -69,3 +73,17 @@ pub use laravel_http::auth::{
 
 pub use self::passwords::{Passwords, ResetPasswordEmail};
 pub use self::verification::{EmailVerification, InvalidVerificationLink, VerificationEmail};
+
+#[cfg(feature = "database")]
+#[doc(inline)]
+pub use laravel_http::auth::{
+    NewAccessToken, PendingAccessToken, PersonalAccessToken, RequireScopes, Scopes, TokenConfig,
+};
+
+/// Define a migration that creates the `personal_access_tokens` table for users with integer IDs.
+///
+/// ```ignore
+/// laravel::auth::tokens_table!();
+/// ```
+#[cfg(feature = "database")]
+pub use laravel_rust_database_macros::tokens_table;

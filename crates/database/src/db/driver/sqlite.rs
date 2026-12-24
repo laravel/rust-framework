@@ -16,7 +16,7 @@ use tokio::sync::oneshot;
 use uuid::Uuid;
 
 use crate::config::database::{SqliteJournalMode, SqliteOptions, SqliteSynchronous};
-use crate::db::Value;
+use crate::db::{RawColumn, Value};
 use crate::numeric::Decimal;
 
 use super::error::{DatabaseError, ErrorKind, ServerError, classify_sqlite};
@@ -29,6 +29,9 @@ type SqliteResultSet = (Vec<SqliteRow>, DriverResult);
 enum Command {
     Ping {
         reply: oneshot::Sender<Result<(), DatabaseError>>,
+    },
+    IsAutocommit {
+        reply: oneshot::Sender<Result<bool, DatabaseError>>,
     },
     ExecuteSimple {
         sql: String,
@@ -80,6 +83,7 @@ pub(crate) struct SqliteConn {
     interrupt: Arc<InterruptHandle>,
     closed: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
+    read_only: bool,
 }
 
 struct CancelGuard<'a> {
@@ -110,6 +114,7 @@ impl SqliteConn {
         options: &SqliteOptions,
         deadline: tokio::time::Instant,
     ) -> Result<Self, DatabaseError> {
+        let read_only = options.read_only;
         let options = options.clone();
         let (init_tx, init_rx) = oneshot::channel();
         let (cmd_tx, cmd_rx) = mpsc::channel::<Command>();
@@ -160,7 +165,12 @@ impl SqliteConn {
             interrupt: Arc::new(interrupt),
             closed,
             worker: Some(worker),
+            read_only,
         })
+    }
+
+    pub(crate) const fn is_read_only(&self) -> bool {
+        self.read_only
     }
 
     pub(crate) fn is_closed(&self) -> bool {
@@ -171,17 +181,23 @@ impl SqliteConn {
         self.request(|reply| Command::Ping { reply }).await
     }
 
+    pub(crate) async fn is_autocommit(&mut self) -> Result<bool, DatabaseError> {
+        self.request(|reply| Command::IsAutocommit { reply }).await
+    }
+
     /// Closes the SQLite connection deterministically and waits for the worker thread to exit so
     /// `-wal` / `-shm` files are checkpointed and removed before returning.
-    pub(crate) async fn close(mut self) {
+    pub(crate) async fn close(self) {
+        let _ = tokio::task::spawn_blocking(move || self.close_blocking()).await;
+    }
+
+    /// Closes the SQLite connection as [`Self::close`] does, for callers that can't await.
+    pub(crate) fn close_blocking(mut self) {
         if let Some(tx) = self.tx.take() {
             let _ = tx.send(Command::Close);
         }
         if let Some(worker) = self.worker.take() {
-            let _ = tokio::task::spawn_blocking(move || {
-                let _ = worker.join();
-            })
-            .await;
+            let _ = worker.join();
         }
     }
 
@@ -404,6 +420,8 @@ fn open_sqlite(options: &SqliteOptions) -> Result<Connection, DatabaseError> {
         } else {
             Connection::open_in_memory_with_flags(flags)
         }
+    } else if let Some(vfs) = &options.vfs {
+        Connection::open_with_flags_and_vfs(&options.filename, flags, vfs.as_str())
     } else {
         Connection::open_with_flags(&options.filename, flags)
     }
@@ -443,6 +461,9 @@ fn worker_loop(conn: Connection, rx: &mpsc::Receiver<Command>) {
         match command {
             Command::Ping { reply } => {
                 let _ = reply.send(conn.execute_batch("").map_err(map_rusqlite_error));
+            }
+            Command::IsAutocommit { reply } => {
+                let _ = reply.send(Ok(conn.is_autocommit()));
             }
             Command::ExecuteSimple { sql, reply } => {
                 let res = (|| {
@@ -861,6 +882,16 @@ impl SqliteRow {
             Some(cell) => Ok(cell),
             None => Err(DatabaseError::ColumnNotFound(index.to_string()).into()),
         }
+    }
+
+    pub(crate) fn raw_column(&self, index: usize) -> crate::Result<RawColumn<'_>> {
+        let (type_name, bytes) = match self.cell(index)? {
+            SqliteCell::Text(text) => ("text", text.as_bytes()),
+            SqliteCell::Blob(bytes) => ("blob", bytes.as_slice()),
+            other => return Err(sqlite_type_mismatch("RawColumn", other)),
+        };
+
+        Ok(RawColumn { type_name, bytes })
     }
 
     pub(crate) fn decode_bool(&self, index: usize) -> crate::Result<bool> {

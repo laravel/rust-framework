@@ -8,7 +8,7 @@ use crate::config::database::ConnectionConfig;
 use crate::context::Internals;
 use crate::{Error, Result};
 
-use super::callbacks::Enclosing;
+use super::callbacks::{Enclosing, TransactionObserver};
 use super::driver::DatabaseError;
 use super::pools::{Lease, Pools};
 use super::query::Source;
@@ -45,9 +45,10 @@ impl Connection {
     /// Return a handle whose queries don't join a transaction open on this connection.
     ///
     /// The queries run on another pooled connection, so they don't see the transaction's uncommitted
-    /// rows, and the transaction's rollback doesn't undo them. Use this handle for a write that must
-    /// survive a rollback, such as an audit entry, or a write that other processes must see while
-    /// the transaction is open.
+    /// rows, and the transaction's rollback doesn't undo them.
+    ///
+    /// On writable SQLite connections, Laravel starts transactions with `BEGIN IMMEDIATE`. Writes
+    /// to the same database through this handle must wait for the transaction to end and may time out.
     #[must_use]
     pub const fn outside_transaction(mut self) -> Self {
         self.outside_transaction = true;
@@ -159,6 +160,12 @@ impl Connection {
     #[must_use]
     pub fn in_transaction(&self) -> bool {
         matches!(self.joined(None), Ok(Some(_)))
+    }
+
+    /// An observer for the open transaction level that this handle's queries join, if any.
+    pub(crate) fn observe_transaction(&self) -> Option<TransactionObserver> {
+        let joined = self.joined(None).ok().flatten()?;
+        Some(joined.frame.observe())
     }
 
     /// How many attempts a transaction gets, and which errors retry it. Inside a pending transaction of

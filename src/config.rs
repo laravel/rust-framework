@@ -31,6 +31,9 @@
 //! application refuses to start. The startup error lists every invalid variable at once. To learn
 //! more, check out the [configuration guide](https://github.com/laravel/rust-framework/blob/0.x/docs/configuration.md).
 
+#[cfg(feature = "ai")]
+#[doc(inline)]
+pub use laravel_ai::ai::config as ai;
 #[cfg(feature = "database")]
 #[doc(inline)]
 pub use laravel_core::config::database;
@@ -52,6 +55,9 @@ pub use laravel_core::config::{
 #[cfg(feature = "mcp")]
 #[doc(inline)]
 pub use laravel_mcp::mcp::config as mcp;
+#[cfg(feature = "oauth")]
+#[doc(inline)]
+pub use laravel_oauth::oauth::config as oauth;
 #[cfg(feature = "search")]
 #[doc(inline)]
 pub use laravel_search::search::config as search;

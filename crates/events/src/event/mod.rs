@@ -409,6 +409,21 @@ impl fmt::Debug for Dispatcher {
     }
 }
 
+/// Whether the current application has registered any listeners for `E`.
+///
+/// Queued listeners and listeners that run at dispatch count. Broadcasting and
+/// [faking](fn@fake) an event don't register listeners.
+///
+/// # Panics
+///
+/// Panics outside an application context.
+#[track_caller]
+pub fn has_listeners<E: Send + Sync + 'static>() -> bool {
+    let context = Context::expect("laravel::event::has_listeners()");
+    let dispatcher = Dispatcher::of(context.services());
+    dispatcher.listeners.contains_key(&TypeId::of::<E>())
+}
+
 /// Dispatch an event and await its listeners in registration order.
 ///
 /// Dispatching runs every listener registered for this exact event type. When the event
@@ -473,14 +488,14 @@ pub fn dispatch_erased_event(
 fn dispatch_with<E: Send + Sync + 'static>(
     event: E,
     options: crate::broadcast::Options,
-) -> impl Future<Output = Result<()>> + Send {
-    dispatch_erased(
+) -> BoxFuture<'static, Result<()>> {
+    Box::pin(dispatch_erased(
         Kind::of::<E>(),
         Arc::new(event),
         options,
         Failure::Propagate,
         Location::caller(),
-    )
+    ))
 }
 
 // Resolves on first poll so `event::dispatch(...)` created outside a scope works when awaited in one...

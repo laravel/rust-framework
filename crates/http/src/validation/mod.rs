@@ -55,7 +55,7 @@ pub use messages::{Message, MessageInternals};
 pub use regex;
 #[doc(hidden)]
 pub use rules::{DatabaseRule, RuleInternals};
-pub use rules::{Rule, RuleValue};
+pub use rules::{IntoRuleChoice, Rule, RuleValue};
 
 mod rule_error;
 pub use rule_error::RuleError;
@@ -664,29 +664,26 @@ impl std::fmt::Debug for Field<'_> {
 impl<'a> Field<'a> {
     /// Returns the field's label. A field without a label returns its path in words, so
     /// `lastName` and `last_name` both return `last name`. A path with a list index keeps its
-    /// spelling, such as `members.0.firstName`.
+    /// spelling, such as `members.0.firstName`. The label is [translated](crate::lang) into the
+    /// current language.
     #[must_use]
     pub fn label(&self) -> String {
-        self.presentation
-            .label
-            .clone()
-            .unwrap_or_else(|| messages::display_name(self.name))
+        messages::label(self.name, self.presentation.label.as_deref())
     }
 
     /// Returns another field's label. `name` resolves relative to the object that declares this
     /// rule, and a serde alias returns the label of the field it belongs to. Like
     /// [`label`](Self::label), a field without a label returns its full path in words.
     pub fn other_label(&self, name: &str) -> String {
-        self.rules
-            .label_for(name)
-            .unwrap_or_else(|| messages::display_name(&self.qualify(name)))
+        messages::label(&self.qualify(name), self.rules.label_for(name).as_deref())
     }
 
     /// Returns an error that rejects this field with a message template.
     ///
-    /// The message fills in `:attribute`, `:index`, and `:position`. To fill in other
-    /// placeholders, pass a [`Message`]. Unknown placeholders stay as written. When the rule has a
-    /// custom message attached with [`Rule::message`], that template replaces this one.
+    /// The message is [translated](crate::lang) into the current language, then fills in
+    /// `:attribute`, `:index`, and `:position`. To fill in other placeholders, pass a [`Message`].
+    /// Unknown placeholders stay as written. When the rule has a custom message attached with
+    /// [`Rule::message`], that template replaces this one.
     ///
     /// ```
     /// use laravel::validation::{Field, RuleError, ValidationRule};
@@ -760,18 +757,26 @@ impl<'a> Field<'a> {
         self.decoded.is_filled()
     }
 
-    fn other_failed(&self, name: &str) -> bool {
-        let qualified = self.qualify(name);
-        if self.failed_paths.contains_key(&qualified) {
-            return true;
+    fn other_failed(&self, mut name: &str) -> bool {
+        if self.failed_paths.is_empty() {
+            return false;
         }
-        if let Some((submitted_name, _)) = self.rules.resolve_submitted(self.object, name) {
-            let submitted_qualified = self.qualify(&submitted_name);
-            if self.failed_paths.contains_key(&submitted_qualified) {
+
+        // A failed object decodes to placeholders, but only the parent carries the error...
+        loop {
+            if self.failed_paths.contains_key(&self.qualify(name)) {
                 return true;
             }
+            if let Some((submitted, _)) = self.rules.resolve_submitted(self.object, name)
+                && self.failed_paths.contains_key(&self.qualify(&submitted))
+            {
+                return true;
+            }
+            let Some((parent, _)) = name.rsplit_once('.') else {
+                return false;
+            };
+            name = parent;
         }
-        false
     }
 
     pub(super) fn other_decoded(&self, name: &str) -> DecodedRef<'a> {
@@ -799,6 +804,17 @@ impl<'a> Field<'a> {
             return !decoded.is_missing() && !(is_option && decoded.is_null());
         }
         false
+    }
+
+    /// Whether the other field was submitted or decoded to a value, such as an unchecked checkbox's
+    /// `#[serde(default)]` `false`, which a browser leaves out of the form.
+    pub(super) fn other_has_value(&self, name: &str) -> bool {
+        self.other_is_present(name)
+            || (!self.other_failed(name)
+                && self
+                    .decoded_object
+                    .and_then(|decoded_obj| decoded_obj.get_path(name, self.rules))
+                    .is_some_and(|(decoded, _, _)| !decoded.is_missing() && !decoded.is_null()))
     }
 
     pub(super) fn other_is_filled(&self, name: &str) -> bool {
@@ -1396,12 +1412,9 @@ impl Rules {
         failed_paths: &HashMap<String, DecodeFailure>,
         request: Option<&Request>,
         mode: ValidationMode,
-        only: Option<regex::Regex>,
+        only: Option<ValidateOnly>,
     ) -> crate::Result<Validation> {
-        let mut validation = Validation {
-            only,
-            ..Validation::default()
-        };
+        let mut validation = Validation::new(only, failed_paths, request);
         let ctx = ValidateContext {
             input,
             failed_paths,
@@ -1450,9 +1463,23 @@ impl Rules {
     ) -> std::pin::Pin<Box<dyn Future<Output = crate::Result<()>> + Send + 'a>> {
         Box::pin(async move {
             let parent = walk.snapshot();
+            // A dotted limit can appear after the nested schema that checks the items. Resolve it
+            // before descending, but leave its error in the normal rule order and Precognition scope.
+            let previous_limits = validation.oversized.len();
+            for (name, definition) in &self.0 {
+                if !name.contains('.') && validation.only.is_none() {
+                    continue;
+                }
+                if let Some(limit) = definition.rules.iter().filter_map(Rule::item_limit).min() {
+                    let (name, value) = self.submitted_for(name, definition, object);
+                    if collections::raw_item_count(value).is_some_and(|count| count > limit) {
+                        validation.oversized.push(child_path(walk.dotted(), &name));
+                    }
+                }
+            }
             for (declared_name, definition) in &self.0 {
                 if validation.errors.is_full() {
-                    return Ok(());
+                    break;
                 }
                 if definition.has_item_settings() && !definition.is_collection_schema() {
                     return Err(crate::error::fail(format!(
@@ -1470,11 +1497,16 @@ impl Rules {
                     scope: parent,
                 };
                 let prev_len = walk.push(name);
+                let prev_ancestor_failed = validation.ancestor_failed;
                 let step = async {
+                    if declared_name.contains('.')
+                        && !validation.ancestor_failed
+                        && validation.has_failed_ancestor(walk.dotted())
+                    {
+                        validation.ancestor_failed = true;
+                    }
                     if let Some(declared_path) = &declared_path {
-                        validation
-                            .submitted_paths
-                            .insert(declared_path.clone(), walk.dotted().to_owned());
+                        validation.remember_submitted_path(declared_path, walk.dotted());
                     }
                     validation.remember_presentation(walk.dotted(), &definition.presentation);
 
@@ -1553,12 +1585,16 @@ impl Rules {
                         fallback_schema: schema.as_ref(),
                     };
 
+                    validation.ancestor_failed = validation.ancestor_failed || validation.failed(walk.dotted());
+
                     validate_decoded_children(&decoded_ref, raw_value, walk, owner, config, ctx, validation).await
                 }
                 .await;
+                validation.ancestor_failed = prev_ancestor_failed;
                 walk.pop(prev_len);
                 step?;
             }
+            validation.oversized.truncate(previous_limits);
             Ok(())
         })
     }
@@ -2135,8 +2171,12 @@ async fn validate_decoded_slice<'a>(
     ctx: &'a ValidateContext<'a>,
     validation: &'a mut Validation,
 ) -> crate::Result<()> {
-    let has_presentation = config.item_presentation.label.is_some() || config.item_presentation.invalid.is_some();
-    if config.each_rules.is_none()
+    let has_presentation = (config.item_presentation.label.is_some() || config.item_presentation.invalid.is_some())
+        && validation.needs_presentations_under(walk.dotted());
+    let has_item_rules = config
+        .each_rules
+        .is_some_and(|rules| !validation.ancestor_failed || rules.iter().any(|rule| !rule.queries_database()));
+    if !has_item_rules
         && ctx.failed_paths.is_empty()
         && !has_presentation
         && !items.iter().any(|item| {
@@ -2210,7 +2250,9 @@ fn validate_decoded_entry<'a>(
             return Ok(());
         }
 
-        validate_decoded_children(
+        let prev_ancestor_failed = validation.ancestor_failed;
+        validation.ancestor_failed = prev_ancestor_failed || validation.failed(walk.dotted());
+        let result = validate_decoded_children(
             entry_val,
             entry_raw,
             walk,
@@ -2219,7 +2261,9 @@ fn validate_decoded_entry<'a>(
             ctx,
             validation,
         )
-        .await
+        .await;
+        validation.ancestor_failed = prev_ancestor_failed;
+        result
     })
 }
 
@@ -2320,7 +2364,11 @@ impl Schema {
                     if !validate_rules(rules, false, &item, validation).await? {
                         return Ok(());
                     }
-                    return inner.validate_raw(value, walk, owner, config, ctx, validation).await;
+                    let prev_ancestor_failed = validation.ancestor_failed;
+                    validation.ancestor_failed = prev_ancestor_failed || validation.failed(walk.dotted());
+                    let result = inner.validate_raw(value, walk, owner, config, ctx, validation).await;
+                    validation.ancestor_failed = prev_ancestor_failed;
+                    return result;
                 }
                 Self::Values(rules) => rules.as_slice(),
                 Self::Password => {
@@ -2560,22 +2608,178 @@ fn descend_with_confirmation<'a>(
     None
 }
 
+/// Zero-allocation matcher for `Precognition-Validate-Only` headers.
+///
+/// Matches comma-separated dotted field patterns where `*` matches one or more
+/// non-`.` characters within a segment, matching the same inputs as the former
+/// regex without compiling an NFA/DFA from untrusted header text.
+pub(crate) struct ValidateOnly(String);
+
+impl ValidateOnly {
+    pub(crate) fn new(value: &str) -> Self {
+        Self(value.to_owned())
+    }
+
+    pub(crate) fn matches(&self, path: &str) -> bool {
+        self.0.split(',').any(|pattern| matches_dotted_pattern(pattern, path))
+    }
+}
+
+fn matches_dotted_pattern(pattern: &str, path: &str) -> bool {
+    let mut pat_segments = pattern.split('.');
+    let mut path_segments = path.split('.');
+    loop {
+        match (pat_segments.next(), path_segments.next()) {
+            (Some(pat), Some(seg)) => {
+                if !matches_segment(pat, seg) {
+                    return false;
+                }
+            }
+            (None, None) => return true,
+            _ => return false,
+        }
+    }
+}
+
+fn matches_segment(pattern: &str, segment: &str) -> bool {
+    if pattern == "*" {
+        return !segment.is_empty();
+    }
+    if !pattern.contains('*') {
+        return pattern == segment;
+    }
+    let (p, s) = (pattern.as_bytes(), segment.as_bytes());
+    let (mut pi, mut si) = (0, 0);
+    let mut star: Option<(usize, usize)> = None;
+    while si < s.len() || pi < p.len() {
+        if pi < p.len() && p[pi] == b'*' {
+            if si >= s.len() {
+                return false;
+            }
+            let ch_len = segment[si..].chars().next().map_or(1, char::len_utf8);
+            si += ch_len;
+            pi += 1;
+            star = Some((pi, si));
+        } else if pi < p.len() && si < s.len() && p[pi] == s[si] {
+            pi += 1;
+            si += 1;
+        } else if let Some((star_pi, star_si)) = star
+            && star_si < s.len()
+        {
+            let ch_len = segment[star_si..].chars().next().map_or(1, char::len_utf8);
+            let next_si = star_si + ch_len;
+            pi = star_pi;
+            si = next_si;
+            star = Some((star_pi, next_si));
+        } else {
+            return false;
+        }
+    }
+    true
+}
+
 #[derive(Default)]
 pub(crate) struct Validation {
     pub(crate) errors: InvalidInput,
-    only: Option<regex::Regex>,
+    only: Option<ValidateOnly>,
     stopped: Vec<String>,
     presentations: IndexMap<String, Presentation>,
     submitted_paths: IndexMap<String, String>,
+    // Paths that `merge_decode_errors` or `reject` may look up afterwards.
+    // Empty on valid requests with no conflicts, avoiding per-item allocations.
+    needed_exact: HashSet<String>,
+    needed_prefixes: HashSet<String>,
+    ancestor_failed: bool,
+    oversized: Vec<String>,
 }
 
 impl Validation {
+    fn new(
+        only: Option<ValidateOnly>,
+        failed_paths: &HashMap<String, DecodeFailure>,
+        request: Option<&Request>,
+    ) -> Self {
+        let mut validation = Self {
+            only,
+            ..Self::default()
+        };
+        for path in failed_paths.keys() {
+            validation.mark_needed(path);
+        }
+        if let Some(request) = request {
+            for conflict in request.conflicts() {
+                validation.mark_needed(&conflict.join("."));
+            }
+        }
+        validation
+    }
+
+    fn failed(&self, path: &str) -> bool {
+        self.errors.errors().contains_key(path) || self.oversized.iter().any(|list| list == path)
+    }
+
+    fn has_failed_ancestor(&self, mut path: &str) -> bool {
+        while let Some((parent, _)) = path.rsplit_once('.') {
+            if self.failed(parent) {
+                return true;
+            }
+            path = parent;
+        }
+        false
+    }
+
+    fn mark_needed(&mut self, path: &str) {
+        if path.is_empty() || !self.needed_exact.insert(path.to_owned()) {
+            return;
+        }
+        self.needed_prefixes.insert(path.to_owned());
+        let mut rest = path;
+        while let Some((prefix, _)) = rest.rsplit_once('.') {
+            if !self.needed_prefixes.insert(prefix.to_owned()) {
+                break;
+            }
+            rest = prefix;
+        }
+    }
+
+    fn needs_presentations_under(&self, prefix: &str) -> bool {
+        if self.needed_exact.is_empty() {
+            return false;
+        }
+        prefix.is_empty() || self.needed_prefixes.contains(prefix)
+    }
+
     fn includes(&self, path: &str) -> bool {
-        self.only.as_ref().is_none_or(|only| only.is_match(path))
+        self.only.as_ref().is_none_or(|only| only.matches(path))
+    }
+
+    fn remember_submitted_path(&mut self, declared_path: &str, submitted: &str) {
+        if self.needed_prefixes.is_empty() || !self.needed_prefixes.contains(declared_path) {
+            return;
+        }
+        self.submitted_paths
+            .insert(declared_path.to_owned(), submitted.to_owned());
+        let rewritten: Vec<String> = self
+            .needed_exact
+            .iter()
+            .filter_map(|needed| {
+                if needed == declared_path {
+                    Some(submitted.to_owned())
+                } else {
+                    needed
+                        .strip_prefix(declared_path)
+                        .and_then(|rest| rest.strip_prefix('.'))
+                        .map(|rest| format!("{submitted}.{rest}"))
+                }
+            })
+            .collect();
+        for path in rewritten {
+            self.mark_needed(&path);
+        }
     }
 
     fn remember_presentation(&mut self, path: &str, presentation: &Presentation) {
-        if presentation.label.is_some() || presentation.invalid.is_some() {
+        if (presentation.label.is_some() || presentation.invalid.is_some()) && self.needed_exact.contains(path) {
             self.presentations.insert(path.to_owned(), presentation.clone());
         }
     }
@@ -2768,8 +2972,11 @@ async fn validate_matching_rules(
         if !rule.implicit() && skips_ordinary_rules(field, nullable) {
             continue;
         }
-        // A field that already failed isn't looked up in the database, so it gets one error...
-        if rule.queries_database() && validation.errors.errors().contains_key(field.name) {
+        // A field that already failed, or that sits in a list or object that failed, isn't looked up in the...
+        // database, so it gets one error and a list over `max_items` can't run a query per item...
+        if rule.queries_database()
+            && (validation.ancestor_failed || validation.errors.errors().contains_key(field.name))
+        {
             continue;
         }
         let messages = rule.failures(field).await?;
@@ -2933,5 +3140,63 @@ where
             .await
             .map_err(|error| crate::Error::from(error).into_response())?;
         Ok(Self { input, request })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validate_only_matches_comma_and_segment_wildcards_without_regex() {
+        let only = ValidateOnly::new("email,items.*.name,a*b,*.end,tags.**");
+        assert!(only.matches("email"));
+        assert!(!only.matches("email.extra"));
+        assert!(only.matches("items.0.name"));
+        assert!(only.matches("items.foo.name"));
+        assert!(!only.matches("items..name"));
+        assert!(!only.matches("items.0.1.name"));
+        assert!(only.matches("axb"));
+        assert!(only.matches("aééb"));
+        assert!(!only.matches("ab"));
+        assert!(only.matches("first.end"));
+        assert!(!only.matches(".end"));
+        assert!(only.matches("tags.ab"));
+        assert!(!only.matches("tags.a"));
+
+        // Thousands of wildcards must match cleanly without compiling a regex NFA/DFA.
+        let huge = (0..4_000).map(|i| format!("*.f{i}.*")).collect::<Vec<_>>().join(",");
+        let only = ValidateOnly::new(&huge);
+        assert!(only.matches("a.f3999.b"));
+        assert!(!only.matches("a.f4000.b"));
+    }
+
+    #[tokio::test]
+    async fn valid_large_list_with_item_labels_stores_no_presentations() {
+        let mut items = Vec::with_capacity(5_000);
+        for _ in 0..5_000 {
+            items.push(InputValue::from("ok"));
+        }
+        let mut input = InputObject::new();
+        input.insert("items".into(), InputValue::array(items));
+
+        let rules = Rules::new()
+            .each_value("items", [Rule::string()])
+            .item_label("items", "item");
+        let empty_failures = HashMap::new();
+        let validation = rules
+            .validate_decoded(
+                &Decoded::Missing,
+                &input,
+                &empty_failures,
+                None,
+                ValidationMode::Request,
+                None,
+            )
+            .await
+            .unwrap();
+        assert!(validation.errors.is_empty());
+        assert!(validation.presentations.is_empty());
+        assert!(validation.submitted_paths.is_empty());
     }
 }

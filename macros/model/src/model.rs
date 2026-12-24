@@ -598,6 +598,14 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
                 &self.__connection
             }
 
+            fn __connection_mut(&mut self) -> &mut ::laravel::model::__Connection {
+                &mut self.__connection
+            }
+
+            fn __refresh(&mut self) -> #future<Output = #result<()>> + #send {
+                Self::refresh(self)
+            }
+
             fn __without_relations(&self) -> Self {
                 Self::without_relations(self)
             }

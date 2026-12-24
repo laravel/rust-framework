@@ -5,6 +5,17 @@
 
 extern crate self as laravel;
 
+// Cargo builds this crate before every other crate with a `database` feature, so this is the only error.
+#[cfg(all(
+    feature = "database",
+    not(any(
+        feature = "database-sqlite",
+        feature = "database-postgres",
+        feature = "database-mysql"
+    ))
+))]
+compile_error!("enable a database driver feature: `database-sqlite`, `database-postgres` or `database-mysql`");
+
 #[doc(hidden)]
 pub mod auth;
 #[doc(hidden)]
@@ -34,6 +45,7 @@ pub mod hash;
 pub mod html;
 #[doc(hidden)]
 pub mod http;
+pub mod lang;
 pub mod lottery;
 #[doc(hidden)]
 pub mod mail;

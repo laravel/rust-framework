@@ -20,7 +20,7 @@ use super::telemetry::REQUEST_TARGET;
 use crate::context::{App, Context, CutOff, InContext, Internals, LazyOrigin, RequestState};
 use crate::errors::{Handled, ResponseBoundary};
 use crate::http::middleware::TrustProxies;
-use crate::http::request::lazy_origin;
+use crate::http::request::{client_ip, lazy_origin};
 use crate::http::request_id::{self, RequestIdInternals};
 use crate::http::{ChainLayer, RequestId, call_next};
 use crate::session::Flash;
@@ -199,7 +199,7 @@ where
 /// The request's span, context, and log line, around everything else.
 ///
 /// The fast path (no trailing-slash check, no active request span or access log, not `/up` or
-/// live-reload) runs without allocating a `BoxFuture`.
+/// live-reload) runs without allocating a `BoxFuture` unless a handler registers an `on_finish` callback.
 #[derive(Clone)]
 struct KernelLayer(Arc<Kernel>);
 
@@ -224,6 +224,7 @@ struct KernelService<S> {
 struct ScopedFuture<F> {
     context: Context,
     fut: ManuallyDrop<F>,
+    finish_handed_off: bool,
 }
 
 impl<F> ScopedFuture<F> {
@@ -231,6 +232,7 @@ impl<F> ScopedFuture<F> {
         Self {
             context,
             fut: ManuallyDrop::new(fut),
+            finish_handed_off: false,
         }
     }
 }
@@ -252,6 +254,9 @@ impl<F> Drop for ScopedFuture<F> {
         self.context
             .clone()
             .sync_scope(|| unsafe { ManuallyDrop::drop(&mut self.fut) });
+        if !self.finish_handed_off {
+            self.context.close_finish();
+        }
     }
 }
 
@@ -271,13 +276,14 @@ where
 {
     type Output = Result<Response, Infallible>;
 
-    fn poll(self: Pin<&mut Self>, cx: &mut task::Context<'_>) -> Poll<Self::Output> {
+    fn poll(mut self: Pin<&mut Self>, cx: &mut task::Context<'_>) -> Poll<Self::Output> {
         // SAFETY: `fut` is structurally pinned and never moved out of `self`...
-        match unsafe { self.get_unchecked_mut() } {
+        match unsafe { self.as_mut().get_unchecked_mut() } {
             Self::Immediate(response) => Poll::Ready(Ok(response.take().expect("KernelFuture polled after Ready"))),
             Self::Fast { fut, id, cut_off } => {
                 let mut id = || id.take().expect("id taken once");
                 if cut_off.is_ready(&fut.context, cx) {
+                    fut.context.close_finish();
                     return Poll::Ready(Ok(with_request_id(stopped(), id())));
                 }
 
@@ -288,11 +294,28 @@ where
                         let mut response = response.map(|body| InContext::wrap(body, context.clone(), Span::none()));
                         warn_of_dropped_flash(&mut response, context, &Span::none());
 
+                        if let Some(finish) = context.finish() {
+                            let context = context.clone();
+                            let id = id();
+                            fut.finish_handed_off = true;
+                            self.set(Self::Slow(Box::pin(async move {
+                                let response = race_cut_off(&context, async {
+                                    finish.await;
+                                    response
+                                })
+                                .await
+                                .unwrap_or_else(stopped);
+                                Ok(with_request_id(response, id))
+                            })));
+                            return self.poll(cx);
+                        }
+
                         Poll::Ready(Ok(with_request_id(response, id())))
                     }
                     Poll::Ready(Err(never)) => match never {},
                     Poll::Pending => {
                         if cut_off.watch(&fut.context, cx) {
+                            fut.context.close_finish();
                             Poll::Ready(Ok(with_request_id(stopped(), id())))
                         } else {
                             Poll::Pending
@@ -451,7 +474,11 @@ impl Kernel {
 
         Context::new(
             Arc::clone(&self.app),
-            Some(RequestState::new(request, origin).with_id(id.as_header_value())),
+            Some(
+                RequestState::new(request, origin)
+                    .with_id(id.as_header_value())
+                    .with_client_ip(client_ip(request.extensions())),
+            ),
         )
     }
 }
@@ -525,7 +552,7 @@ where
     } else if handling.reload_stream {
         crate::view::reload::stream(&context).map(|body| InContext::wrap(body, context.clone(), Span::none()))
     } else {
-        let scoped = context.clone().scope(call_next(next, request));
+        let scoped = context.clone().run_work(call_next(next, request));
         let response = if has_span {
             race_cut_off(&context, scoped.instrument(span.clone())).await
         } else {
@@ -533,7 +560,10 @@ where
         };
         match response {
             Some(response) => response.map(|body| InContext::wrap(body, context.clone(), span.clone())),
-            None => stopped(),
+            None => {
+                context.close_finish();
+                stopped()
+            }
         }
     };
 

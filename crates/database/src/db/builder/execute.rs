@@ -11,13 +11,13 @@ use futures_util::stream::BoxStream;
 
 use super::compile::{Conflict, Returning, Sql, Statement, compile, whole_table};
 use super::expr::{
-    Aggregate, ColumnName, ColumnRef, Direction, Expr, ExprKind, IntoColumn, IntoExpr, Order, Selection, Source,
-    SourceKind, Values, col,
+    Aggregate, ColumnName, ColumnRef, Condition, Direction, Expr, ExprKind, IntoColumn, IntoExpr, Order, Selection,
+    Source, SourceKind, Values, col,
 };
 use super::{Builder, On, Select, Timestamps};
 use crate::Result;
 use crate::db::identifier::push_quoted;
-use crate::db::{AssertSqlSafe, Connection, Decode, Driver, FromRow, Query, Row, RowReader, read};
+use crate::db::{AssertSqlSafe, Connection, Decode, Driver, FromRow, Query, Row, RowReader, Value, read};
 use crate::error::ErrorInternals as _;
 
 /// The error a query returns when it needs a row and no row matches, such as [`Builder::sole`].
@@ -111,6 +111,9 @@ impl Execution {
         let mut query = self.connection.query(AssertSqlSafe(sql.text)).at(self.location);
         for value in sql.bindings {
             query = query.bind(value);
+        }
+        if !sql.pending_vectors.is_empty() {
+            query = query.with_pending_vectors(sql.pending_vectors);
         }
         if self.use_write_connection {
             query = query.use_write_connection();
@@ -454,10 +457,15 @@ impl QueryRef<'_> {
         async move { Ok(query.select_one().await?.map(|row| (row, reader))) }
     }
 
-    fn update_rows(&self, mut values: Values) -> impl Future<Output = Result<u64>> + use<> {
+    fn update_rows(
+        &self,
+        from: Option<(&Source, &Condition)>,
+        mut values: Values,
+    ) -> impl Future<Output = Result<u64>> + use<> {
         self.timestamps.updating(&mut values);
         let query = self.prepare(Statement::Update {
             query: self.select,
+            from,
             values: &values,
             returning: false,
         });
@@ -468,6 +476,7 @@ impl QueryRef<'_> {
         self.timestamps.updating(&mut values);
         self.prepare(Statement::Update {
             query: self.select,
+            from: None,
             values: &values,
             returning: true,
         })
@@ -805,9 +814,9 @@ impl Builder {
         })
     }
 
-    /// Stream pages of `size` rows ordered by an integer key column. Each page starts after the
-    /// last key of the previous page, so the pages stay correct when the loop body updates or
-    /// deletes rows.
+    /// Stream pages of `size` rows ordered by a key column, such as an integer, UUID, or ULID. Each
+    /// page starts after the last key of the previous page, so the pages stay correct when the loop
+    /// body updates or deletes rows.
     ///
     /// Pass the column name for ascending keys, or `col("id").desc()` for descending keys. The
     /// selected columns must include the key column, and `chunk_by_id` replaces the query's
@@ -840,8 +849,8 @@ impl Builder {
     ///
     /// # Errors
     /// When `size` is 0 or the key isn't a column name, the stream's first item is an error and no
-    /// query runs. The stream ends after the first error from a query, from decoding a key, or
-    /// from mapping a row.
+    /// query runs. The stream ends with an error if a page's last key is NULL, a query fails,
+    /// or a key or row can't be decoded.
     #[track_caller]
     pub fn chunk_by_id<T: FromRow + Send + 'static>(
         &self,
@@ -874,7 +883,7 @@ impl Builder {
                 Err(crate::error::fail("the `chunk_by_id` key must be a column name, such as `\"id\"`").at(location))?;
                 return;
             };
-            let mut after: Option<i64> = None;
+            let mut after: Option<Value<'static>> = None;
             let position = position.await?;
             loop {
                 let page_size = remaining.map_or(size, |remaining| remaining.min(size));
@@ -885,10 +894,10 @@ impl Builder {
                 page.limit = Some(page_size);
                 // The query's offset skips rows before the first page only...
                 page.offset = offset.take();
-                if let Some(after) = after {
+                if let Some(after) = &after {
                     page.filter.push(match direction {
-                        Direction::Asc => column.clone().gt(after),
-                        Direction::Desc => column.clone().lt(after),
+                        Direction::Asc => column.clone().gt(after.clone()),
+                        Direction::Desc => column.clone().lt(after.clone()),
                     });
                 }
                 let rows: Vec<Row> = execution.query(Statement::Select(&page)).select().await?;
@@ -896,7 +905,11 @@ impl Builder {
                 remaining = remaining.map(|remaining| remaining - rows.len() as u64);
                 let Some(last) = rows.last() else { break };
                 let index = position.map_or_else(|| key.as_str().into(), crate::db::ColumnIndex::Position);
-                after = Some(last.try_get::<i64>(index).map_err(|error| error.at(location))?);
+                let value = last.value(&index).map_err(|error| error.at(location))?;
+                if value.is_null() {
+                    Err(crate::error::fail(format!("`chunk_by_id` found NULL in `{key}`; use a non-null key column")).at(location))?;
+                }
+                after = Some(value);
                 let rows = rows
                     .iter()
                     .map(|row| read(row, Some(&connection)).map_err(|error| error.at(location)))
@@ -1009,9 +1022,8 @@ impl Builder {
     /// # Ok(()) }
     /// ```
     ///
-    /// MySQL updates the rows that conflict on any unique index, whatever `unique_by` names, and
-    /// needs version 8.0.19 or later. PostgreSQL and SQLite need a unique index on exactly the
-    /// `unique_by` columns.
+    /// The `unique_by` columns need a unique index. A row that conflicts on another unique index
+    /// fails the upsert with a unique violation. MySQL needs version 8.0.19 or later.
     ///
     /// # Errors
     /// Fails when `unique_by` or `updates` is empty, when the rows have different columns, or when
@@ -1181,6 +1193,7 @@ impl Builder {
             } else if !values.0.is_empty() {
                 let update = Statement::Update {
                     query: &matching,
+                    from: None,
                     values: &values,
                     returning: false,
                 };
@@ -1217,7 +1230,19 @@ impl<M> Builder<M> {
     /// it, and return how many changed.
     #[track_caller]
     pub(crate) fn update_rows(&self, values: Values) -> impl Future<Output = Result<u64>> + use<M> {
-        self.query_ref(self.call_site()).update_rows(values)
+        self.query_ref(self.call_site()).update_rows(None, values)
+    }
+
+    /// Update matching rows as [`update_rows`](Self::update_rows) does, with `values` that can read
+    /// the row of `source` that `on` pairs with each one.
+    #[track_caller]
+    pub(crate) fn update_rows_from(
+        &self,
+        source: &Source,
+        on: &Condition,
+        values: Values,
+    ) -> impl Future<Output = Result<u64>> + use<M> {
+        self.query_ref(self.call_site()).update_rows(Some((source, on)), values)
     }
 
     /// Update matching rows with `values` and return the first updated row as `T`, or `None` when
@@ -1422,6 +1447,7 @@ fn map_columns(expr: &mut Expr, map: &impl Fn(&mut ColumnRef)) {
             map_columns(right, map);
         }
         ExprKind::Function(_, inner) | ExprKind::JsonLength(inner) => map_columns(inner, map),
+        ExprKind::Raw(raw) => raw.exprs_mut().for_each(|expr| map_columns(expr, map)),
         _ => {}
     }
 }
@@ -1517,6 +1543,43 @@ impl Builder {
     #[track_caller]
     pub fn update(&self, values: Values) -> impl Future<Output = Result<u64>> + use<> {
         self.update_rows(values)
+    }
+
+    /// Update the matching rows with values from the rows of `source`, and return how many rows
+    /// changed.
+    ///
+    /// `source` may be a table, a subquery from [`db::sub`](super::sub), or raw SQL. `on` pairs its
+    /// rows with the table's rows, and rows without a pair don't change. When several rows of
+    /// `source` match one row, the database picks which of them to use. Qualify the columns that
+    /// `on`, `values`, and the query's filters read with their tables.
+    ///
+    /// ```no_run
+    /// # async fn example() -> laravel::Result<()> {
+    /// use laravel::db::{self, col, values};
+    ///
+    /// let returned = db::table("returns")
+    ///     .select(("product_id", col("quantity").sum().alias("quantity")))
+    ///     .group_by(["product_id"]);
+    ///
+    /// db::table("products")
+    ///     .update_from(
+    ///         db::sub(returned, "returned"),
+    ///         col("returned.product_id").eq(col("products.id")),
+    ///         values! { stock: col("products.stock") + col("returned.quantity") },
+    ///     )
+    ///     .await?;
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// # Errors
+    /// Fails in the same cases as [`Self::update`].
+    #[track_caller]
+    pub fn update_from<S, C>(&self, source: S, on: C, values: Values) -> impl Future<Output = Result<u64>> + use<S, C>
+    where
+        S: Into<Source>,
+        C: Into<Condition>,
+    {
+        self.update_rows_from(&source.into(), &on.into(), values)
     }
 
     /// Add `amount` to a column of the matching rows, and return how many rows changed.

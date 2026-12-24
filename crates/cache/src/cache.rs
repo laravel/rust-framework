@@ -30,7 +30,7 @@ use crate::container::{Container, Inject};
 pub use self::drivers::Factories;
 use self::drivers::Factory;
 pub use self::drivers::{Drivers, DriversInternals, StoreDefinition};
-pub use self::lock::{Block, Lock, LockTimeout, owner_token};
+pub use self::lock::{Block, Lock, LockTimeout, hand_off, owner_token};
 pub use self::memory::MemoryStore;
 pub use self::repository::Repository;
 pub use self::store::{DiscardStore, ErasedStore, Store, add_to_integer};
@@ -61,6 +61,11 @@ fn next_store_id() -> u64 {
     static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
     NEXT_ID.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Create an isolated in-memory repository for a scoped framework fake.
+pub fn memory_repository(name: &str) -> Repository {
+    Repository::new(name, "".into(), Arc::new(MemoryStore::default()), next_store_id())
 }
 
 /// Methods that Laravel's own crates use to build and check a [`CacheManager`].

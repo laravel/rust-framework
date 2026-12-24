@@ -20,9 +20,12 @@
 - [Joins](#joins)
 - [Unions](#unions)
 - [Raw expressions](#raw-expressions)
+    - [Capturing expressions](#capturing-expressions)
 - [Inserts](#inserts)
     - [Upserts](#upserts)
 - [Updates](#updates)
+    - [Update or insert](#update-or-insert)
+    - [Updating from another source](#updating-from-another-source)
 - [Deletes](#deletes)
 - [Connections and transactions](#connections-and-transactions)
     - [Pessimistic locking](#pessimistic-locking)
@@ -163,7 +166,7 @@ A `sum` of integers decodes into `i64` or `Decimal`, and a sum of decimals into 
 <a name="chunking-and-streaming"></a>
 ### Chunking and streaming
 
-When you need to work through thousands of rows, you don't want them all in memory at once. `chunk_by_id` returns a stream of pages of rows, ordered by an integer key. Each page starts after the last key of the previous one, so the loop may update or delete the rows it reads:
+When you need to work through thousands of rows, you don't want them all in memory at once. `chunk_by_id` returns a stream of pages of rows ordered by a unique, non-null key, such as an integer, UUID, ULID, or string. Each page starts after the last key of the previous one, so the loop may update or delete the rows it reads:
 
 ```rust
 use laravel::db::{self, col, values};
@@ -524,22 +527,22 @@ A query that uses another database's method fails when it runs. PostgreSQL stems
 <a name="vector-similarity"></a>
 ### Vector similarity
 
-Vector search finds rows by meaning rather than exact word matches. Store a vector embedding for each row (for example, an embedding returned by an AI model) and query for the rows closest to a target embedding. Vector queries run on PostgreSQL with the [pgvector](https://github.com/pgvector/pgvector) extension and on MariaDB 11.7 or later.
+Vector search finds rows by meaning rather than exact word matches. Store a vector embedding for each row and query for the rows closest to a target embedding. Vector queries run on PostgreSQL with the [pgvector](https://github.com/pgvector/pgvector) extension and on MariaDB 11.7 or later.
 
-To store an embedding, wrap it in `db::vector`:
+With the [AI SDK](ai.md#querying-embeddings) (`ai` feature) enabled, you can pass a plain string directly to `db::vector` when inserting rows, and Laravel generates the embedding automatically before running the query:
 
 ```rust
 use laravel::db::{self, values};
 
-// The embedding your AI provider returns for the document's text...
-let embedding: Vec<f32> = vec![0.12, -0.53, 0.88];
-
 db::table("documents")
-    .insert(values! { title: "Napa Valley wineries", embedding: db::vector(&embedding) })
+    .insert(values! {
+        title: "Napa Valley Guide",
+        embedding: db::vector("Napa Valley has great wine."),
+    })
     .await?;
 ```
 
-`similar_to(column, embedding, min_similarity)` filters to rows whose similarity to the embedding is at least `min_similarity`, ordering the closest matches first. Cosine similarity ranges from -1 to 1. Vectors pointing in the same direction score 1, perpendicular vectors score 0, and vectors pointing in opposite directions score -1:
+`similar_to(column, embedding, min_similarity)` filters to rows whose similarity to the target is at least `min_similarity`, ordering the closest matches first. Cosine similarity ranges from -1 to 1, where vectors pointing in the same direction score 1, perpendicular vectors score 0, and opposite vectors score -1. Passing a plain string generates and caches the search embedding automatically:
 
 ```rust
 #[derive(db::FromRow)]
@@ -549,13 +552,25 @@ pub struct Document {
 }
 
 let documents: Vec<Document> = db::table("documents")
+    .similar_to("embedding", "best wineries in Napa Valley", 0.4)
+    .limit(10)
+    .get()
+    .await?;
+```
+
+If you already have an embedding vector (such as an `ai::Embedding`, `Vec<f32>`, `&[f32]`, or a `db::Vector` read back from another row), pass it directly to `db::vector` or `similar_to` instead:
+
+```rust
+let embedding: Vec<f32> = vec![0.12, -0.53, 0.88];
+
+let documents: Vec<Document> = db::table("documents")
     .similar_to("embedding", &embedding, 0.4)
     .limit(10)
     .get()
     .await?;
 ```
 
-The embedding you search with must have as many dimensions as the column. For more control, `col("embedding").cosine_distance(&embedding)` is an expression you may select, filter, and order by. To read a stored vector back, decode it into `db::Vector`, which you may pass to `similar_to` as it is.
+The embedding you search with must have as many dimensions as the column. For more control, `col("embedding").cosine_distance(...)` accepts either a string or a vector and returns an expression you may select, filter, and order by. To learn more about generating, caching, and querying embeddings, check out the [AI SDK guide](ai.md#querying-embeddings).
 
 <a name="ordering-grouping-limit-and-offset"></a>
 ## Ordering, grouping, limit, and offset
@@ -738,6 +753,33 @@ let views = 1000;
 let popular = db::table("posts").filter(db::raw!("views > {views}") & col("draft").eq(false));
 ```
 
+<a name="capturing-expressions"></a>
+### Capturing expressions
+
+When you write a reusable helper for a database-specific function or operator, such as a PostGIS spatial check or a PostgreSQL `ltree` operator, you don't want to hard-code column names into the SQL string. Captures in `db::raw!` accept query expressions such as columns, conditions, subqueries, and other raw fragments in addition to bound values.
+
+Accept `impl db::IntoExpr` in your helper, convert each argument with `into_expr()`, and embed it in `db::raw!`. Laravel quotes column identifiers, binds values as parameters, and updates table aliases automatically, whether you pass `col(...)` or a typed [model](models.md) column:
+
+```rust
+use laravel::db::{self, Condition, IntoExpr, col};
+
+pub fn intersects(left: impl IntoExpr, right: impl IntoExpr) -> Condition {
+    let (left, right) = (left.into_expr(), right.into_expr());
+
+    db::raw!("st_intersects({left}, {right})").into()
+}
+
+let nearby = db::table("stores")
+    .filter(intersects(col("stores.location"), delivery_zone))
+    .get()
+    .await?;
+
+let nearby = Store::query()
+    .filter(intersects(Store::location, delivery_zone))
+    .get()
+    .await?;
+```
+
 When you need to construct raw SQL dynamically at runtime, wrap the string in `AssertSqlSafe` after verifying that it contains no untrusted user input. Laravel embeds the string verbatim without parameter bindings:
 
 ```rust
@@ -842,7 +884,7 @@ db::table("flights")
     .await?;
 ```
 
-On PostgreSQL and SQLite, the identifying columns must have a unique index. MySQL and MariaDB ignore the list of identifying columns and detect conflicts using every primary or unique index on the table.
+The identifying columns must have a unique index. When an incoming row conflicts with an existing row on another unique index, `upsert` fails with a unique violation.
 
 When you need to compute updated values from the existing row rather than replacing them outright, pass `values!` as the third argument and reference the incoming values with `db::excluded(column)`. Qualify existing columns with the table name so PostgreSQL can distinguish them from incoming values. For example, this upsert increments a page's view count when the path already exists:
 
@@ -880,6 +922,11 @@ To update a single field inside a JSON column without overwriting the rest of th
 db::table("users").filter(col("id").eq(1)).update(values! { "options->theme": "dark" }).await?;
 ```
 
+Table-level updates and deletes cannot include joins, `having`, unions, ordering, or limits. If you need to constrain a write using those clauses, filter by a subquery (`col("id").is_in(db::table(..))`) instead. [Model queries](models.md#deleting-models) wrap the query in a subquery for you automatically, so they support joins, ordering, and limits directly.
+
+<a name="update-or-insert"></a>
+### Update or insert
+
 If you want to update an existing record or insert it if no matching record exists, use `update_or_insert`. The first `values!` argument defines the attributes used to locate an existing row, and the second provides the values to update or insert:
 
 ```rust
@@ -893,7 +940,49 @@ db::table("users")
 
 Because `update_or_insert` checks for a matching row before writing, two concurrent requests may both insert. Prefer [`upsert`](#upserts) when you need atomic conflict handling.
 
-Table-level updates and deletes cannot include joins, `having`, unions, ordering, or limits. If you need to constrain a write using those clauses, filter by a subquery (`col("id").is_in(db::table(..))`) instead. [Model queries](models.md#deleting-models) wrap the query in a subquery for you automatically, so they support joins, ordering, and limits directly.
+<a name="updating-from-another-source"></a>
+### Updating from another source
+
+Sometimes each row needs a different new value, and those values come from another table or query. For example, a store that processes a day of returns at once needs to add a different quantity to each product's stock. Use `update_from` to update every product in one statement. Pass it the source of the values, the condition that pairs its rows with the table's rows, and the values to set:
+
+```rust
+use laravel::db::{self, col, values};
+
+let returned = db::table("returns")
+    .select(("product_id", col("quantity").sum().alias("quantity")))
+    .filter(col("processed_at").is_null())
+    .group_by(["product_id"]);
+
+db::table("products")
+    .update_from(
+        db::sub(returned, "returned"),
+        col("returned.product_id").eq(col("products.id")),
+        values! { stock: col("products.stock") + col("returned.quantity") },
+    )
+    .await?;
+```
+
+Products without a matching row keep their stock. Because the statement reads two sources, qualify each column you read with its table, as in `products.stock`. The source should have at most one row for each row you update, so group it first when it could have more. Model queries provide `update_from` too, and it sets the model's `updated_at` timestamp.
+
+If the new values are already in your application, such as the counts from a warehouse scan, you may pass them as a raw source instead. On PostgreSQL, `unnest` turns lists into rows:
+
+```rust
+let ids = vec![1_i64, 2, 3];
+let counts = vec![40_i64, 12, 0];
+
+let source = db::raw!(
+    "unnest(array[{...ids}]::bigint[], array[{...counts}]::bigint[]) \
+     as counted (id, stock)"
+);
+
+db::table("products")
+    .update_from(
+        source,
+        col("counted.id").eq(col("products.id")),
+        values! { stock: col("counted.stock") },
+    )
+    .await?;
+```
 
 <a name="deletes"></a>
 ## Deletes
@@ -973,6 +1062,9 @@ db::transaction(async |_| {
 
 Locking queries always run against the primary writer connection. SQLite does not support row-level locks, but because it permits only one writer at a time, you can safely retry contested transactions with [`db::transaction_with_attempts`](database.md#retrying-concurrency-failures).
 
+<a name="skipping-or-failing-on-locked-rows"></a>
+#### Skipping or failing on locked rows
+
 By default, a locking query waits until conflicting locks are released. Call `skip_locked()` to omit rows locked by other transactions, which is useful when multiple workers claim jobs from a shared table, or call `no_wait()` to fail immediately when a row is locked. On MySQL, both methods require MySQL 8.0 or later; on MariaDB, `skip_locked` requires MariaDB 10.6 or later:
 
 ```rust
@@ -981,6 +1073,34 @@ let next: Option<i64> = db::table("exports")
     .order_by("id")
     .skip_locked()
     .value("id")
+    .await?;
+```
+
+<a name="locking-specific-tables"></a>
+#### Locking specific tables
+
+When a query joins other tables, a lock covers the rows of every table it reads. If you only intend to change one of them, call `lock_only` with that table's name or alias, so other transactions may still lock the rest. For example, this query locks an order but not its customer. On MySQL, `lock_only` requires MySQL 8.0 or later, and MariaDB locks the rows of every table regardless:
+
+```rust
+let status: Option<String> = db::table("orders as o")
+    .join("customers as c", col("c.id").eq(col("o.customer_id")))
+    .filter(col("o.id").eq(42) & col("c.active").eq(true))
+    .lock_for_update()
+    .lock_only(["o"])
+    .value("o.status")
+    .await?;
+```
+
+<a name="non-key-updates"></a>
+#### Non-key updates
+
+On PostgreSQL, `lock_for_update` also makes other transactions wait before they insert a row whose foreign key references the locked row, such as a new order for a locked customer. If you won't change the locked row's key or delete the row, use `lock_for_no_key_update` to let those inserts through. MySQL and MariaDB have no such lock, so there it works like `lock_for_update`:
+
+```rust
+let credit: Option<i64> = db::table("customers")
+    .filter(col("id").eq(7))
+    .lock_for_no_key_update()
+    .value("credit")
     .await?;
 ```
 

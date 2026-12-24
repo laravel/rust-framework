@@ -8,8 +8,8 @@ use jiff::Timestamp;
 use super::{Store, add_to_integer};
 use crate::config::cache::DatabaseStore as DatabaseStoreConfig;
 use crate::container::{Container, ContainerInternals as _};
-use crate::db::{Builder, Connection, DatabaseManager, Driver, Values, col, values};
-use crate::error::Result;
+use crate::db::{Builder, Connection, DatabaseError, DatabaseManager, Driver, ErrorKind, Values, col, values};
+use crate::error::{Error, Result};
 
 pub(super) struct DatabaseStore {
     database: Arc<DatabaseManager>,
@@ -167,9 +167,7 @@ impl Store for DatabaseStore {
         let row = values
             .clone()
             .select(["value", "expiration"])
-            .into_query()
-            .retry_on_lost_connection()
-            .select_one_as::<(String, Timestamp)>()
+            .first::<(String, Timestamp)>()
             .await?;
         let Some((value, expiration)) = row else {
             return Ok(None);
@@ -290,9 +288,7 @@ impl Store for DatabaseStore {
             .values()?
             .select(["key", "value", "expiration"])
             .filter(col("key").is_in(keys))
-            .into_query()
-            .retry_on_lost_connection()
-            .select_as::<(String, String, Timestamp)>()
+            .get::<(String, String, Timestamp)>()
             .await?;
         let now = now();
         let found: HashMap<String, String> = rows
@@ -328,18 +324,17 @@ impl Store for DatabaseStore {
         self.prune_when_due();
         let locks = self.locks()?;
         let expiration = self.lock_expiration(ttl)?;
-        let inserted = locks
-            .insert_or_ignore(values! { key: name, owner: owner, expiration: expiration })
-            .await?;
+        let claim = values! { key: name, owner: owner, expiration: expiration };
+        if claimed(locks.insert_or_ignore(claim).await)? {
+            return Ok(true);
+        }
 
-        let acquired = inserted > 0
-            || locks
+        claimed(
+            locks
                 .filter(col("key").eq(name) & col("expiration").le(now()))
                 .update(values! { owner: owner, expiration: expiration })
-                .await?
-                > 0;
-
-        Ok(acquired)
+                .await,
+        )
     }
 
     async fn release_lock(&self, name: &str, owner: &str) -> Result<bool> {
@@ -375,6 +370,22 @@ impl Store for DatabaseStore {
             .value("owner")
             .await
     }
+}
+
+/// Whether a statement claimed a lock. MySQL can cancel a claim to break a deadlock between claims
+/// racing for a released lock, and a canceled claim lost that race.
+fn claimed(changed: Result<u64>) -> Result<bool> {
+    match changed {
+        Err(error) if is_deadlock(&error) => Ok(false),
+        changed => Ok(changed? > 0),
+    }
+}
+
+fn is_deadlock(error: &Error) -> bool {
+    error
+        .downcast_ref::<DatabaseError>()
+        .and_then(DatabaseError::as_server_error)
+        .is_some_and(|server| server.kind == ErrorKind::Deadlock)
 }
 
 fn now() -> Timestamp {

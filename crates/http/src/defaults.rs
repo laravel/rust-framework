@@ -24,6 +24,7 @@ impl Default for MiddlewareConfig {
                 .with(StartSession)
                 .with(PreventRequestForgery::default()),
             api: MiddlewareGroup::new(),
+            stateful_api: false,
             proxies: TrustProxies::default(),
         }
     }

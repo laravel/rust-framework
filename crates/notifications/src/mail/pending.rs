@@ -16,9 +16,9 @@ use crate::Result;
 use crate::context::{Context, Internals};
 use crate::foundation::shutdown::Background;
 use crate::foundation::telemetry::MAIL_TARGET;
-use crate::queue::{Attempt, Job, JobOptions, Placement, delivery};
-use crate::time::Moment;
+use crate::queue::{Attempt, Job, JobOptions, Placement, Retries, delivery};
 use crate::time::MomentInternals as _;
+use crate::time::{ExactDuration, Moment, ZonedDateTimeArithmetic};
 
 /// The recipients and mailer of an email that is waiting for its mailable.
 ///
@@ -29,6 +29,7 @@ use crate::time::MomentInternals as _;
 #[derive(Debug)]
 pub struct PendingMail {
     mailer: Option<String>,
+    locale: Option<String>,
     envelope: Envelope,
 }
 
@@ -36,6 +37,7 @@ impl PendingMail {
     pub(super) fn new() -> Self {
         Self {
             mailer: None,
+            locale: None,
             envelope: Envelope::default(),
         }
     }
@@ -63,6 +65,38 @@ impl PendingMail {
     /// If no mailer has this name, the send fails.
     pub fn mailer(mut self, name: impl Into<String>) -> Self {
         self.mailer = Some(name.into());
+        self
+    }
+
+    /// Build the email in this language, such as the one its recipient chose.
+    ///
+    /// Without a call to `locale`, the email is in the language that its [`to`](Self::to)
+    /// recipients [prefer](Address::with_locale), when they all prefer the same one, or else in
+    /// the sender's language.
+    ///
+    /// ```no_run
+    /// use laravel::mail::{self, Mailable, Message};
+    /// use laravel::lang;
+    ///
+    /// struct Welcome;
+    ///
+    /// impl Mailable for Welcome {
+    ///     fn build(&self) -> laravel::Result<Message> {
+    ///         Ok(Message::new().subject(lang::get!("Welcome!")).text(lang::get!("Thanks for signing up.")))
+    ///     }
+    /// }
+    ///
+    /// # async fn example() -> laravel::Result<()> {
+    /// mail::to("taylor@laravel.com").locale("es").queue(Welcome).await?;
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// The language covers the mailable's `build` and its views. The request or job that sends the
+    /// email keeps its own language. Text that you translate before you pass it to `send` or
+    /// `queue`, such as a subject given to [`Message::subject`](super::Message::subject), is
+    /// already in the sender's language.
+    pub fn locale(mut self, locale: impl Into<String>) -> Self {
+        self.locale = Some(locale.into());
         self
     }
 
@@ -119,9 +153,10 @@ impl PendingMail {
     /// current key or a previous key. Like other jobs, the delivery job waits for the current
     /// database transaction to commit.
     ///
-    /// The job makes up to three attempts. The second attempt runs ten seconds after the first,
-    /// and the third runs a minute after the second. When the provider rejects the email
-    /// permanently, such as with a `422` response, the job fails without another attempt.
+    /// The job makes up to `MAIL_TRIES` attempts and waits `MAIL_BACKOFF` between them. By default,
+    /// it makes three attempts. The second attempt runs ten seconds after the first, and the third
+    /// runs a minute after the second. When the provider rejects the email permanently, such as
+    /// with a `422` response, the job fails without another attempt.
     ///
     /// # Errors
     ///
@@ -138,6 +173,8 @@ impl PendingMail {
             mail: self,
             mailable,
             placement: Placement::default(),
+            tries: None,
+            backoff: None,
             caller: Location::caller(),
         }
     }
@@ -170,9 +207,10 @@ impl PendingMail {
     ///
     /// Panics outside an application context.
     #[track_caller]
-    pub fn send_background<M: Mailable>(self, mailable: M) -> Result<()> {
-        let context = Context::expect_for("laravel::mail::send_background()", Location::caller());
-        let rendered = self.render(&context, mailable)?;
+    pub fn send_background<M: Mailable>(mut self, mailable: M) -> Result<()> {
+        let context =
+            Context::expect_for("laravel::mail::send_background()", Location::caller()).with_locale(self.take_locale());
+        let rendered = context.clone().sync_scope(|| self.render(&context, mailable))?;
         let fakes = Arc::clone(&MailManager::of(&context).fakes);
 
         let start = move |admission: fn(&Context) -> Option<Background>| -> Result<()> {
@@ -202,6 +240,18 @@ impl PendingMail {
 }
 
 impl PendingMail {
+    /// The language to build the email in: the chosen one, or the one all `to` recipients prefer.
+    fn take_locale(&mut self) -> Option<String> {
+        self.locale.take().or_else(|| {
+            let (first, others) = self.envelope.to.split_first()?;
+
+            others
+                .iter()
+                .all(|address| address.locale() == first.locale())
+                .then(|| first.locale().map(ToOwned::to_owned))?
+        })
+    }
+
     /// Build and render the mailable for this envelope's recipients and mailer, which needs at
     /// least one recipient.
     pub(crate) fn render<M: Mailable>(self, context: &Context, mailable: M) -> Result<Rendered> {
@@ -245,11 +295,13 @@ impl<M: Mailable> IntoFuture for PendingSend<M> {
     type Output = Result<SentMessage>;
     type IntoFuture = BoxFuture<'static, Self::Output>;
 
-    fn into_future(self) -> Self::IntoFuture {
+    fn into_future(mut self) -> Self::IntoFuture {
         Box::pin(async move {
-            let context = Context::expect_for("laravel::mail::send()", self.caller);
+            let context =
+                Context::expect_for("laravel::mail::send()", self.caller).with_locale(self.mail.take_locale());
+            let send = async { self.mail.render(&context, self.mailable)?.send(&context).await };
 
-            self.mail.render(&context, self.mailable)?.send(&context).await
+            context.clone().scope(send).await
         })
     }
 }
@@ -257,12 +309,14 @@ impl<M: Mailable> IntoFuture for PendingSend<M> {
 /// A mailable that is queued when you await it.
 ///
 /// [`PendingMail::queue`] returns it and describes the delivery job. Before you await it, you may
-/// choose the queue connection, the queue, and a delay.
+/// choose the queue connection, the queue, a delay, and how the job retries.
 #[must_use = "an email is queued only when awaited"]
 pub struct PendingQueue<M> {
     mail: PendingMail,
     mailable: M,
     placement: Placement,
+    tries: Option<u32>,
+    backoff: Option<Vec<ExactDuration>>,
     caller: &'static Location<'static>,
 }
 
@@ -284,6 +338,33 @@ impl<M> PendingQueue<M> {
         self.placement.delay = Some(delay.into());
         self
     }
+
+    /// Try to send the email at most this many times instead of `MAIL_TRIES`. The value must be at
+    /// least one.
+    ///
+    /// ```no_run
+    /// use laravel::mail::{self, Message};
+    /// use laravel::time::ToSpan;
+    ///
+    /// # async fn example() -> laravel::Result<()> {
+    /// mail::to("taylor@laravel.com")
+    ///     .queue(Message::new().text("Hi"))
+    ///     .tries(8)
+    ///     .backoff([10.seconds(), 1.minutes(), 10.minutes()])
+    ///     .await?;
+    /// # Ok(()) }
+    /// ```
+    pub fn tries(mut self, tries: u32) -> Self {
+        self.tries = Some(tries);
+        self
+    }
+
+    /// Wait this long before each retry, in order, instead of `MAIL_BACKOFF`. The last delay
+    /// repeats once the list runs out.
+    pub fn backoff(mut self, delays: impl IntoIterator<Item = impl Into<ZonedDateTimeArithmetic>>) -> Self {
+        self.backoff = Some(JobOptions::new().backoff(delays).backoff);
+        self
+    }
 }
 
 impl<M> fmt::Debug for PendingQueue<M> {
@@ -292,6 +373,8 @@ impl<M> fmt::Debug for PendingQueue<M> {
             .field("mail", &self.mail)
             .field("mailable", &type_name::<M>())
             .field("placement", &self.placement)
+            .field("tries", &self.tries)
+            .field("backoff", &self.backoff)
             .finish()
     }
 }
@@ -300,14 +383,19 @@ impl<M: Mailable> IntoFuture for PendingQueue<M> {
     type Output = Result<()>;
     type IntoFuture = BoxFuture<'static, Self::Output>;
 
-    fn into_future(self) -> Self::IntoFuture {
+    fn into_future(mut self) -> Self::IntoFuture {
         Box::pin(async move {
-            let context = Context::expect_for("laravel::mail::queue()", self.caller);
+            let context =
+                Context::expect_for("laravel::mail::queue()", self.caller).with_locale(self.mail.take_locale());
+            let retries = queue_retries(&context, self.tries, self.backoff);
+            let queue = async {
+                self.mail
+                    .render(&context, self.mailable)?
+                    .queue(&context, &self.placement, retries, None)
+                    .await
+            };
 
-            self.mail
-                .render(&context, self.mailable)?
-                .queue(&context, &self.placement, None)
-                .await
+            context.clone().scope(queue).await
         })
     }
 }
@@ -338,6 +426,7 @@ impl Rendered {
         self,
         context: &Context,
         placement: &Placement,
+        retries: Retries,
         display_name: Option<&'static str>,
     ) -> Result<()> {
         let (connection, queue) = queue_placement(context, placement)?;
@@ -353,6 +442,7 @@ impl Rendered {
                     connection,
                     queue,
                     delay,
+                    retries,
                 };
                 recording.record(self.mailable, mailer, self.email, delivery);
                 Ok(())
@@ -364,7 +454,15 @@ impl Rendered {
             mailer,
             email: self.email.encrypt()?,
         };
-        delivery::dispatch(job, Some(display_name), connection, queue, placement.delay).await
+        delivery::dispatch(
+            job,
+            Some(display_name),
+            connection,
+            queue,
+            placement.delay,
+            Some(retries),
+        )
+        .await
     }
 }
 
@@ -378,6 +476,16 @@ pub(crate) fn queue_placement(context: &Context, placement: &Placement) -> Resul
         config.queue_connection.as_deref(),
         config.queue.as_deref(),
     )
+}
+
+/// How the delivery job retries, after `MAIL_TRIES` and `MAIL_BACKOFF` apply.
+pub(crate) fn queue_retries(context: &Context, tries: Option<u32>, backoff: Option<Vec<ExactDuration>>) -> Retries {
+    let config = &context.config().mail;
+
+    Retries {
+        tries: tries.unwrap_or(config.tries).max(1),
+        backoff: backoff.unwrap_or_else(|| config.backoff.clone()),
+    }
 }
 
 /// Build and render a mailable in a `mail.render` span.
