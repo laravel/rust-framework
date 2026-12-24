@@ -847,9 +847,9 @@ async fn mariadb_upserts_read_the_new_values_with_values() {
         written_sql(&mariadb(), upsert).await,
         [
             "insert into `users` (`email`, `name`) values (?, ?) on duplicate key update \
-             `name` = case when `users`.`email` = values(`email`) then `users`.`name` \
-             when exp(1000 + length('duplicate entry outside the unique columns of the upsert')) then null end, \
-             `name` = values(`name`)"
+             `name` = case when `users`.`email` = values(`email`) \
+             or exp(1000 + length('duplicate entry outside the unique columns of the upsert')) \
+             then values(`name`) end"
         ]
     );
 }
@@ -2331,6 +2331,45 @@ async fn query_builder_runs_on_postgres() -> laravel::Result<()> {
 #[ignore = "requires LARAVEL_TEST_MYSQL_URL pointing to a disposable MySQL or MariaDB database"]
 async fn query_builder_runs_on_mysql() -> laravel::Result<()> {
     execution_contract(definition(crate::support::mysql_or_mariadb_url().await?)).await
+}
+
+#[cfg(feature = "database-mysql")]
+#[tokio::test]
+#[ignore = "requires LARAVEL_TEST_MARIADB_URL pointing to a disposable MariaDB 10.7 or later database"]
+async fn whole_json_columns_compare_as_json_on_mariadb() -> laravel::Result<()> {
+    let app = app(definition(std::env::var("LARAVEL_TEST_MARIADB_URL")?));
+
+    app.scope(async || {
+        db::default_connection()?
+            .query("CREATE TEMPORARY TABLE qb_settings (id BIGINT AUTO_INCREMENT PRIMARY KEY, options JSON)")
+            .statement()
+            .await?;
+        let settings = || db::table("qb_settings");
+        settings()
+            .insert(values! { options: json!({ "theme": "dark", "size": 3 }) })
+            .await?;
+        settings().update(values! { "options->theme": "light" }).await?;
+
+        let options = json!({ "size": 3, "theme": "light" });
+        let other = json!({ "size": 3, "theme": "Light" });
+        for (condition, matches) in [
+            (col("options").eq(&options), 1),
+            (col("options").eq(&other), 0),
+            (col("options").ne(&options), 0),
+            (col("options").is_distinct_from(&options), 0),
+            (col("options").is_in([&other, &options]), 1),
+            (col("options").is_not_in([&other, &options]), 0),
+        ] {
+            assert_eq!(
+                settings().filter(condition.clone()).count().await?,
+                matches,
+                "{condition:?}"
+            );
+        }
+
+        Ok(())
+    })
+    .await
 }
 
 #[cfg(feature = "database-mysql")]
