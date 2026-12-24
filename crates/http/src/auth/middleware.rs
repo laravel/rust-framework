@@ -9,7 +9,7 @@ use http::{Method, StatusCode};
 
 use super::{Auth, AuthCache, Authenticatable, INTENDED, Registry, RequestGuard, RequestUser};
 use crate::cookie::EncryptCookies;
-use crate::error::{Error, Result};
+use crate::error::{Error, ErrorInternals as _, Result};
 use crate::http::{ChainLayer, Middleware, MiddlewareConfig, MiddlewareGroup, Next, Redirect, Request, Response};
 use crate::routing::url::route_to;
 use crate::session::{PreventRequestForgery, StartSession};
@@ -72,12 +72,13 @@ impl Middleware for StatefulApi {
 
 /// Middleware that requires an authenticated user. When you enable personal access tokens in
 /// `with_auth`, it accepts bearer tokens on `api` routes, and on routes that have neither a group nor
-/// a session. There it sends a `WWW-Authenticate: Bearer` challenge to guests. If the client sent a
-/// rejected bearer token, the challenge includes `error="invalid_token"`.
+/// a session. There it answers guests with a `401` and a `WWW-Authenticate: Bearer` challenge. If the
+/// client sent a rejected bearer token, the challenge includes `error="invalid_token"`.
 ///
-/// It sends a guest to the handler marked [`#[laravel::auth::page(login)]`](macro@super::page). For a `GET`
-/// request, the session remembers the page for [`Redirect::intended`]. A request that expects
-/// JSON, or any request in an application without a login page, gets a `401` instead.
+/// On other routes, it sends a guest to the handler marked
+/// [`#[laravel::auth::page(login)]`](macro@super::page). For a `GET` request, the session remembers
+/// the page for [`Redirect::intended`]. A request that expects JSON, or any request in an
+/// application without a login page, gets a `401` instead.
 ///
 /// ```no_run
 /// # use laravel::routing::Router;
@@ -156,7 +157,10 @@ pub(crate) fn redirect_guest(
     _status: StatusCode,
 ) -> Option<axum::response::Response> {
     error.downcast_ref::<Unauthenticated>()?;
-    if request.expects_json() {
+    let challenged = error
+        .headers()
+        .is_some_and(|headers| headers.contains_key(http::header::WWW_AUTHENTICATE));
+    if challenged || request.expects_json() {
         return None;
     }
     let login = built_registry(request.parts())?.pages.login?;
