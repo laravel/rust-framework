@@ -701,7 +701,8 @@ You may want to record when a user logs in or notify them when they reset their 
 | `TwoFactorChallenged<U>` | A login requires a second factor. |
 | `TwoFactorDisabled<U>` | The user removes their authenticator. |
 | `TwoFactorEnabled<U>` | The user confirms two-factor setup. |
-| `TwoFactorFailed<U>` | The user enters an invalid code during login. |
+| `TwoFactorFailed<U>` | Laravel rejects an invalid or already used code during login. |
+| `TwoFactorThrottled<U>` | The user exceeds the code attempt limit during login or setup. |
 | `UserAuthenticated<U>` | A request loads its user from a session or personal access token, or `login` or `attempt` logs a user in. |
 
 For example, if you've added a `last_login_at` column to your `users` table and `User` model, you may define a [listener](events.md#defining-listeners) in `src/listeners/` to update it each time a user logs in:
@@ -741,6 +742,7 @@ For login and security audit listeners, several events carry additional fields a
 
 - `LoggedIn` includes `event.remember`, which is `true` both when a user checks "remember me" at login and when a remember cookie signs them back in. To tell those cases apart, check [`via_remember`](#remembering-users) on the request. When a user has [two-factor authentication](two-factor-authentication.md) enabled, `CredentialsValidated` fires after their password matches, so wait for `LoggedIn` before recording a completed sign-in.
 - `AttemptingLogin`, `LoginFailed`, and `LoginThrottled` include `event.login` (the email address or username submitted, never the password). `LoginFailed` also includes `event.user` (`None` if no matching user was found), and a throttled attempt fires `LoginThrottled` with `event.ip` and `event.retry_after` instead of `AttemptingLogin` and `LoginFailed`.
+- `TwoFactorThrottled` includes `event.user` and `event.retry_after`, which tells you how long the user must wait before trying again. Laravel doesn't check the code or dispatch `TwoFactorFailed` when it throttles an attempt.
 
 Laravel [reports](errors.md#reporting-errors) listener errors without interrupting authentication, even when listeners run [after a transaction commits](events.md#database-transactions), and discards pending events if the transaction rolls back. Authenticating a user with a [request guard](#request-guards) or `acting_as` in a test doesn't dispatch login events.
 

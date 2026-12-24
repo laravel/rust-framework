@@ -322,7 +322,7 @@ The app should also send a name the user will recognize on their settings page, 
 Because `validate` only checks the email address and password, include an optional `code` field when your application supports [two-factor authentication](two-factor-authentication.md). If the user has enabled two-factor authentication and the request didn't include a code, respond with `{"two_factor": true}` so the app can prompt for an authenticator or recovery code and re-submit the request with `code`, which you verify using `two_factor.verify(&user, code).await?`:
 
 ```rust
-use laravel::auth::{Auth, Authenticatable, PersonalAccessToken, TwoFactor};
+use laravel::auth::{Auth, PersonalAccessToken, TwoFactor};
 use laravel::hash::Password;
 use laravel::prelude::*;
 use laravel::validation::invalid;
@@ -331,6 +331,7 @@ use serde_json::{Value, json};
 #[laravel::input]
 #[validate(anyone)]
 pub struct Login {
+    #[transform(lowercase)]
     #[validate(required, email)]
     email: String,
     #[validate(required)]
@@ -349,7 +350,7 @@ pub async fn store(
         invalid!(email => "These credentials do not match our records.");
     };
 
-    if user.two_factor().is_some() {
+    if user.has_two_factor() {
         let Some(code) = &form.code else {
             return Ok(Json(json!({ "two_factor": true })));
         };

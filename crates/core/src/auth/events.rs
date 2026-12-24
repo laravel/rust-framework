@@ -172,6 +172,15 @@ pub struct TwoFactorFailed<U> {
     pub user: U,
 }
 
+/// Dispatched when the rate limit blocks a code check during login or setup.
+#[derive(Clone, Debug)]
+pub struct TwoFactorThrottled<U> {
+    /// The user who reached the limit.
+    pub user: U,
+    /// How long the user must wait before trying again.
+    pub retry_after: ExactDuration,
+}
+
 /// Dispatched when a user confirms their authenticator app.
 #[derive(Clone, Debug)]
 pub struct TwoFactorEnabled<U> {

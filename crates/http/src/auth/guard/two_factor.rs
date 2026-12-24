@@ -9,7 +9,8 @@ use serde::{Deserialize, Serialize};
 
 use super::{Auth, Loaded, Provider, Stateful, TOKEN_LENGTH, fingerprint, fingerprint_matches, now};
 use crate::auth::events::{
-    RecoveryCodeUsed, RecoveryCodesGenerated, TwoFactorChallenged, TwoFactorDisabled, TwoFactorEnabled, TwoFactorFailed,
+    RecoveryCodeUsed, RecoveryCodesGenerated, TwoFactorChallenged, TwoFactorDisabled, TwoFactorEnabled,
+    TwoFactorFailed, TwoFactorThrottled,
 };
 use crate::auth::{self, Authenticatable, RememberToken, TwoFactorAuthenticatable, TwoFactorUpdate};
 use crate::error::{Error, Result};
@@ -329,14 +330,16 @@ async fn consume<U: TwoFactorAuthenticatable>(provider: &dyn Provider<U>, user: 
         return Err(invalid_code());
     };
     let Some(used) = credentials.consume(code.as_str().trim()) else {
-        emit(TwoFactorFailed { user: user.clone() }).await;
-        return Err(invalid_code());
+        return Err(failed(user).await);
     };
 
-    let user = provider
+    let Some(user) = provider
         .update_two_factor(user, TwoFactorUpdate::Store(&credentials))
         .await?
-        .ok_or_else(invalid_code)?;
+    else {
+        return Err(failed(user).await);
+    };
+
     rate_limit::clear(&key).await?;
     if let Code::Recovery = used {
         emit(RecoveryCodeUsed {
@@ -346,6 +349,11 @@ async fn consume<U: TwoFactorAuthenticatable>(provider: &dyn Provider<U>, user: 
         .await;
     }
     Ok(user)
+}
+
+async fn failed<U: Authenticatable>(user: &U) -> Error {
+    emit(TwoFactorFailed { user: user.clone() }).await;
+    invalid_code()
 }
 
 fn invalid_code() -> Error {
@@ -364,6 +372,12 @@ async fn limit<U: Authenticatable>(user: &U, purpose: &str) -> Result<String> {
         auth::id_string(&user.auth_id())?
     );
     if let Err(limited) = rate_limit::attempt(&key, Limit::per_minute(5)).await? {
+        emit(TwoFactorThrottled {
+            user: user.clone(),
+            retry_after: limited.retry_after(),
+        })
+        .await;
+
         let seconds = limited.retry_after_seconds();
         let message = lang::choice!(
             seconds,

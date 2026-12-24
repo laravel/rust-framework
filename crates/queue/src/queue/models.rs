@@ -163,6 +163,7 @@ user_event!(PasswordReset, M);
 user_event!(EmailVerified, M);
 user_event!(TwoFactorChallenged, M);
 user_event!(TwoFactorFailed, M);
+user_event!(TwoFactorThrottled, M, retry_after);
 user_event!(TwoFactorEnabled, M);
 user_event!(TwoFactorDisabled, M);
 user_event!(RecoveryCodesGenerated, M);

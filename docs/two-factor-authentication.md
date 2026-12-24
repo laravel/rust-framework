@@ -54,6 +54,8 @@ pub struct User {
 }
 ```
 
+To check whether a user has enabled two-factor authentication, call `user.has_two_factor()`. This method returns `false` until the user confirms setup.
+
 <a name="challenging-users-at-login"></a>
 ## Challenging users at login
 
@@ -247,7 +249,7 @@ pub async fn regenerate_recovery_codes(
 <a name="disabling-two-factor-authentication"></a>
 ### Disabling two-factor authentication
 
-To cancel a pending setup or turn off two-factor authentication completely, call `disable`. This removes the user's authenticator secret and all remaining recovery codes, and, like enabling two-factor authentication, signs the user out of their other browser sessions:
+To cancel a pending setup or turn off two-factor authentication, call `disable`. If the user has already confirmed setup, Laravel removes their authenticator secret and remaining recovery codes and signs them out of their other browser sessions:
 
 ```rust
 use laravel::auth::TwoFactor;
@@ -259,6 +261,8 @@ pub async fn disable(two_factor: TwoFactor<User>) -> laravel::Result<Redirect> {
     Ok(Redirect::back())
 }
 ```
+
+To pair a new phone, the user must first disable two-factor authentication. Calling `enable` while it's already on won't generate a new QR code. When the user [enables it again](#displaying-the-qr-code), ask them to scan the QR code with their new phone and [confirm setup](#confirming-setup). Until they do, their password alone is enough to sign in.
 
 <a name="testing"></a>
 ## Testing

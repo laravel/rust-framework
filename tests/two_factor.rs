@@ -4,8 +4,7 @@
 use std::sync::LazyLock;
 
 use laravel::auth::{
-    self, Auth, Authenticatable, Authenticate, Authenticated, RememberToken, TwoFactor, TwoFactorAuthenticatable,
-    TwoFactorCredentials, events,
+    self, Auth, Authenticatable, Authenticate, Authenticated, RememberToken, TwoFactor, TwoFactorCredentials, events,
 };
 use laravel::config::database::ConnectionConfig;
 use laravel::crypt::Encrypted;
@@ -70,7 +69,7 @@ async fn issue_token(
         laravel::validation::invalid!(email => "These credentials do not match our records.");
     };
 
-    if user.two_factor().is_some() {
+    if user.has_two_factor() {
         let Some(code) = &form.code else {
             return Ok(Json(json!({ "two_factor": true })));
         };
@@ -553,6 +552,9 @@ async fn two_sessions_cannot_redeem_the_same_recovery_code() -> laravel::Result<
     let first = log_in(&app, false).await;
     let second = log_in(&app, false).await;
     let code = &credentials.recovery_codes()[0];
+    let events = app
+        .scope(async || event::fake().only::<events::TwoFactorFailed<User>>())
+        .await;
 
     let (a, b) = tokio::join!(enter(&app, &first, code), enter(&app, &second, code));
     let (accepted, rejected) = if a.header("location") == Some("/dashboard") {
@@ -563,6 +565,7 @@ async fn two_sessions_cannot_redeem_the_same_recovery_code() -> laravel::Result<
 
     accepted.assert_authenticated().assert_redirect_to("/dashboard");
     rejected.assert_guest().assert_invalid(&["code"]);
+    events.assert_dispatched_times::<events::TwoFactorFailed<User>>(1);
 
     Ok(())
 }
@@ -574,16 +577,13 @@ async fn five_wrong_codes_a_minute_lock_the_challenge() -> laravel::Result<()> {
     let app = with_taylor(Some(&two_factor)).await?;
     let challenged = log_in(&app, false).await;
 
-    app.scope(async || {
-        let events = event::fake().only::<events::TwoFactorFailed<User>>();
-        for wrong in ["00000", "00000-00000", "11111", "22222", "33333"] {
-            enter(&app, &challenged, wrong)
-                .await
-                .assert_invalid_messages(&[("code", "The provided two-factor authentication code was invalid.")]);
-        }
-        events.assert_dispatched_times::<events::TwoFactorFailed<User>>(5);
-    })
-    .await;
+    let events = app.scope(async || event::fake()).await;
+    for wrong in ["00000", "00000-00000", "11111", "22222", "33333"] {
+        enter(&app, &challenged, wrong)
+            .await
+            .assert_invalid_messages(&[("code", "The provided two-factor authentication code was invalid.")]);
+    }
+    events.assert_not_dispatched::<events::TwoFactorThrottled<User>>();
 
     // Over the limit, even the right code is refused, and a new login doesn't reset it...
     let again = log_in(&app, false).await;
@@ -597,6 +597,13 @@ async fn five_wrong_codes_a_minute_lock_the_challenge() -> laravel::Result<()> {
         .json(json!({ "code": "000000" }))
         .await
         .assert_status(429);
+
+    events
+        .assert_dispatched_times::<events::TwoFactorFailed<User>>(5)
+        .assert_dispatched_times::<events::TwoFactorThrottled<User>>(2);
+    let throttled = &events.dispatched::<events::TwoFactorThrottled<User>>()[0];
+    assert_eq!(throttled.user.id, 1);
+    assert_eq!(throttled.retry_after, 12.seconds());
 
     app.travel(12.seconds());
     enter(&app, &again, &code(&app, &two_factor).await)
@@ -632,6 +639,29 @@ async fn challenges_end_after_ten_minutes_or_a_password_change() -> laravel::Res
         .with_cookies_from(&reset)
         .await
         .assert_redirect_to("/login");
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn setup_reports_throttled_codes_without_reporting_a_failed_login() -> laravel::Result<()> {
+    let app = with_taylor(None).await?;
+    let login = log_in(&app, false).await;
+    let setup = app.post("/settings/two-factor").with_cookies_from(&login).await;
+    let events = app.scope(async || event::fake()).await;
+
+    for status in [422, 422, 422, 422, 422, 429] {
+        app.post("/settings/two-factor/confirm")
+            .with_cookies_from(&setup)
+            .json(json!({ "code": "00000" }))
+            .await
+            .assert_status(status)
+            .assert_invalid(&["code"]);
+    }
+
+    events
+        .assert_dispatched_times::<events::TwoFactorThrottled<User>>(1)
+        .assert_not_dispatched::<events::TwoFactorFailed<User>>();
 
     Ok(())
 }
@@ -866,11 +896,13 @@ async fn stateless_api_routes_can_verify_two_factor_codes() -> laravel::Result<(
             .assert_invalid(&["code"]);
     }
 
+    let events = app.scope(async || event::fake()).await;
     app.post("/api/tokens")
         .json(TAYLOR.with_code(&recovery))
         .await
         .assert_status(429)
         .assert_invalid(&["code"]);
+    events.assert_dispatched_times::<events::TwoFactorThrottled<User>>(1);
 
     Ok(())
 }
