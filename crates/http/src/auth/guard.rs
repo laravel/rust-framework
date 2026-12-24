@@ -14,9 +14,9 @@ use super::events::{
     AttemptingLogin, CredentialsValidated, CurrentDeviceLoggedOut, LoggedIn, LoggedOut, LoginFailed, LoginThrottled,
     OtherDevicesLoggedOut, UserAuthenticated,
 };
-use super::{Ability, Authenticatable, ErasedGuard, Provider, Registry, ResolveProvider, SESSION_KEY};
+use super::{Ability, Authenticatable, ErasedGuard, Provider, Registry, ResolveProvider, SESSION_KEY, Scopes};
 #[cfg(feature = "database")]
-use super::{PersonalAccessToken, Scopes, tokens};
+use super::{PersonalAccessToken, bearer};
 use crate::container::Services;
 use crate::context::Internals;
 use crate::cookie::{Cookie, EncryptCookies, QueuedCookies, Removal};
@@ -68,7 +68,6 @@ impl<U: Authenticatable> ErasedGuard for Definition<U> {
         Box::pin(async move { Auth::<U>::of(request.parts()).await?.check().await })
     }
 
-    #[cfg(feature = "database")]
     fn scopes<'a>(&'a self, request: &'a Request) -> BoxFuture<'a, Result<Option<Scopes>>> {
         Box::pin(async move { Auth::<U>::of(request.parts()).await?.scopes().await })
     }
@@ -149,6 +148,7 @@ pub(crate) struct ErasedRequestUser {
     pub(crate) user_type: &'static str,
     pub(crate) id: serde_json::Value,
     pub(crate) password: Option<PasswordHash>,
+    pub(crate) acting_as: bool,
 }
 
 /// The [`GuestUser`] without its type, so stateless validation rules can tell a route protected by
@@ -214,6 +214,7 @@ impl<U: Authenticatable> RequestUser<U> {
                 user_type: std::any::type_name::<U>(),
                 id,
                 password: user.auth_password().cloned(),
+                acting_as,
             });
         }
         extensions.insert(Self { user, acting_as });
@@ -251,30 +252,23 @@ impl AuthCache {
 /// browser sessions, other users, or calls outside a request, returns `true`.
 #[must_use]
 pub(crate) fn user_token_can<U: Authenticatable>(user: &U, scope: &str) -> bool {
-    #[cfg(not(feature = "database"))]
-    {
-        let _ = (user, scope);
-        true
-    }
-    #[cfg(feature = "database")]
-    {
-        let Some(context) = crate::context::Context::current() else {
-            return true;
-        };
-        let auth = {
-            let cache = context.local::<AuthCache>();
-            let guard = cache.lock();
-            guard.get::<Auth<U>>().cloned()
-        };
-        let Some(auth) = auth else {
-            return true;
-        };
-        let loaded = auth.current().user.clone();
-        match loaded {
-            Loaded::Token(loaded_user, token) if loaded_user.auth_id() == user.auth_id() => token.scopes.allows(scope),
-            Loaded::Limited(loaded_user, scopes, _) if loaded_user.auth_id() == user.auth_id() => scopes.allows(scope),
-            _ => true,
-        }
+    let Some(context) = crate::context::Context::current() else {
+        return true;
+    };
+    let auth = {
+        let cache = context.local::<AuthCache>();
+        let guard = cache.lock();
+        guard.get::<Auth<U>>().cloned()
+    };
+    let Some(auth) = auth else {
+        return true;
+    };
+    let loaded = auth.current().user.clone();
+    match loaded {
+        #[cfg(feature = "database")]
+        Loaded::Token(loaded_user, token) if loaded_user.auth_id() == user.auth_id() => token.scopes.allows(scope),
+        Loaded::Limited(loaded_user, scopes, _) if loaded_user.auth_id() == user.auth_id() => scopes.allows(scope),
+        _ => true,
     }
 }
 
@@ -329,7 +323,7 @@ enum Guard<U: Authenticatable> {
     /// A route with a session and a session guard for `U`.
     Session(Stateful<U>),
     #[cfg(feature = "database")]
-    Bearer(LazyProvider<U>, Option<tokens::Presented>),
+    Bearer(LazyProvider<U>, Option<bearer::Presented>),
     /// A route with a request guard or `acting_as`, plus the session guard's provider when `U` is
     /// the session guard's user type.
     Request(Option<LazyProvider<U>>),
@@ -381,8 +375,7 @@ enum Loaded<U> {
     #[cfg(feature = "database")]
     Token(Arc<U>, Arc<PersonalAccessToken>),
     /// A user whose scopes something other than a personal access token limits, with the token when
-    /// a [`BearerTokens`](tokens::BearerTokens) issuer accepted one.
-    #[cfg(feature = "database")]
+    /// a [`BearerTokens`](super::BearerTokens) issuer accepted one.
     Limited(Arc<U>, Arc<Scopes>, Option<Arc<dyn std::any::Any + Send + Sync>>),
 }
 
@@ -555,7 +548,6 @@ impl<U: Authenticatable> Auth<U> {
         };
 
         let user = match preset {
-            #[cfg(feature = "database")]
             Some(user) if let Some(scopes) = extensions.get::<Scopes>() => {
                 Loaded::Limited(Arc::new(user), Arc::new(scopes.clone()), None)
             }
@@ -586,9 +578,9 @@ impl<U: Authenticatable> Auth<U> {
         match loaded {
             Loaded::NotYet => {}
             Loaded::Guest => return Ok(None),
-            Loaded::User(user) => return Ok(Some(U::clone(&user))),
+            Loaded::User(user) | Loaded::Limited(user, ..) => return Ok(Some(U::clone(&user))),
             #[cfg(feature = "database")]
-            Loaded::Token(user, _) | Loaded::Limited(user, ..) => return Ok(Some(U::clone(&user))),
+            Loaded::Token(user, _) => return Ok(Some(U::clone(&user))),
         }
 
         let user = self.load().await?;
@@ -620,15 +612,14 @@ impl<U: Authenticatable> Auth<U> {
     /// # Errors
     ///
     /// Fails when [`user`](Self::user) fails.
-    #[cfg(feature = "database")]
     pub async fn token_can(&self, scope: impl AsRef<str>) -> Result<bool> {
         Ok(self.scopes().await?.is_some_and(|scopes| scopes.allows(scope.as_ref())))
     }
 
-    #[cfg(feature = "database")]
     async fn scopes(&self) -> Result<Option<Scopes>> {
         self.user().await?;
         Ok(match &self.current().user {
+            #[cfg(feature = "database")]
             Loaded::Token(_, token) => Some(token.scopes.clone()),
             Loaded::Limited(_, scopes, _) => Some((**scopes).clone()),
             Loaded::User(_) => Some(Scopes::All),
@@ -892,7 +883,6 @@ impl<U: Authenticatable> Auth<U> {
         let loaded = match &self.current().user {
             #[cfg(feature = "database")]
             Loaded::Token(_, token) => Loaded::Token(updated, Arc::clone(token)),
-            #[cfg(feature = "database")]
             Loaded::Limited(_, scopes, token) => Loaded::Limited(updated, Arc::clone(scopes), token.clone()),
             _ => Loaded::User(updated),
         };
@@ -990,8 +980,8 @@ impl<U: Authenticatable> Auth<U> {
                 };
                 let loaded = Arc::new(user.clone());
                 self.set_user(match accepted {
-                    tokens::Accepted::Personal(token) => Loaded::Token(loaded, Arc::new(token)),
-                    tokens::Accepted::Issued(issued) => {
+                    bearer::Accepted::Personal(token) => Loaded::Token(loaded, Arc::new(token)),
+                    bearer::Accepted::Issued(issued) => {
                         Loaded::Limited(loaded, Arc::new(issued.scopes), Some(issued.token))
                     }
                 });
