@@ -550,7 +550,7 @@ async fn log_in(app: &Application, password: &str, remember: bool) -> TestRespon
         .await
 }
 
-#[cfg(feature = "database-sqlite")]
+#[cfg(feature = "database")]
 #[tokio::test]
 async fn a_route_that_accepts_only_tokens_challenges_guests_instead_of_opening_the_login_page() {
     let app = configure(&Arc::default())

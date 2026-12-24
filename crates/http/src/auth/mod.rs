@@ -761,8 +761,7 @@ impl Registry {
     #[cfg(feature = "database")]
     fn accepts_tokens(&self, extensions: &http::Extensions) -> bool {
         use crate::routing::{CurrentRoute, Group};
-        use crate::session::Session;
-        if self.tokens.is_none() {
+        if self.tokens.is_none() || extensions.get::<crate::session::Session>().is_some() {
             return false;
         }
         let group = extensions.get::<CurrentRoute>().map(CurrentRoute::group).or_else(|| {
@@ -772,13 +771,9 @@ impl Registry {
             })
             .flatten()
         });
-        match group {
-            Some(Some(Group::Api)) => true,
-            Some(None) => extensions.get::<Session>().is_none(),
-            // Global middleware run before the route is known, and a user they load from a token would stay...
-            // logged in on a `web` route...
-            Some(Some(Group::Web)) | None => false,
-        }
+        // Global middleware run before the route is known, and a user they load from a token would...
+        // stay logged in on a `web` route...
+        matches!(group, Some(Some(Group::Api) | None))
     }
 
     fn request_guard(&self, request: &Request) -> Option<&Arc<dyn ErasedGuard>> {

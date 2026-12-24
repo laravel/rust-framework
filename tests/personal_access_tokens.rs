@@ -390,8 +390,18 @@ async fn scopes_limit_what_a_token_may_do() -> laravel::Result<()> {
 #[tokio::test]
 async fn routes_without_a_group_or_session_accept_tokens() -> laravel::Result<()> {
     let (app, taylor, _) = with_users(configure().with_routing(|routing, _| {
+        routing.api(|route| {
+            route
+                .post("/session", me)
+                .middleware(laravel::session::StartSession)
+                .middleware(Authenticate);
+        });
         routing.routes(|route| {
             route.post("/rpc/user", me).middleware(Authenticate);
+            route
+                .post("/rpc/session", me)
+                .middleware(laravel::session::StartSession)
+                .middleware(Authenticate);
             route
                 .post("/rpc/orders", me)
                 .middleware(RequireScopes::all(["orders:read", "orders:create"]));
@@ -414,6 +424,16 @@ async fn routes_without_a_group_or_session_accept_tokens() -> laravel::Result<()
         .await
         .assert_unauthorized()
         .assert_header("www-authenticate", "Bearer");
+    app.post("/rpc/session")
+        .token(&reader)
+        .await
+        .assert_unauthorized()
+        .assert_header_missing("www-authenticate");
+    app.post("/api/session")
+        .token(&reader)
+        .await
+        .assert_unauthorized()
+        .assert_header_missing("www-authenticate");
     app.post("/rpc/orders").token(&admin).await.assert_ok();
     app.post("/rpc/orders")
         .token(&reader)
@@ -446,6 +466,7 @@ async fn routes_without_a_group_or_session_accept_tokens() -> laravel::Result<()
 #[tokio::test]
 async fn a_request_guards_scopes_limit_its_user() -> laravel::Result<()> {
     struct ApiKeys;
+    struct AdminKeys;
 
     impl laravel::auth::RequestGuard for ApiKeys {
         type User = User;
@@ -458,10 +479,19 @@ async fn a_request_guards_scopes_limit_its_user() -> laravel::Result<()> {
         }
     }
 
+    impl laravel::auth::RequestGuard for AdminKeys {
+        type User = User;
+
+        async fn user(&self, _: &mut Request) -> laravel::Result<Option<User>> {
+            User::find(1).await
+        }
+    }
+
     let (app, ..) = with_users(
         configure()
             .with_services(|services| {
                 services.instance(ApiKeys);
+                services.instance(AdminKeys);
             })
             .with_routing(|routing, _| {
                 routing.api(|route| {
@@ -469,6 +499,10 @@ async fn a_request_guards_scopes_limit_its_user() -> laravel::Result<()> {
                         route.get("/keys/can-cancel", can_cancel);
                         route
                             .post("/keys/orders", || async { "created" })
+                            .middleware(RequireScopes::all(["orders:create"]));
+                        route
+                            .post("/keys/admin/orders", || async { "created" })
+                            .middleware(Authenticate::via::<AdminKeys>())
                             .middleware(RequireScopes::all(["orders:create"]));
                     });
                 });
@@ -481,6 +515,7 @@ async fn a_request_guards_scopes_limit_its_user() -> laravel::Result<()> {
         .assert_forbidden()
         .assert_header_missing("www-authenticate");
     app.get("/api/keys/can-cancel").await.assert_see("false");
+    app.post("/api/keys/admin/orders").await.assert_ok();
 
     Ok(())
 }

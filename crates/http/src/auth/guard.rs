@@ -231,9 +231,9 @@ impl AuthCache {
 /// Whether the current request's token allows `scope` for `user`.
 ///
 /// Checks the loaded `Auth<U>` in the active request's [`AuthCache`]. When `user` is authenticated
-/// by a personal access token (or `acting_as(..).with_scopes(..)` in a test), returns whether
-/// that token allows `scope`. For browser sessions, other users, or calls outside a request,
-/// returns `true`.
+/// by a personal access token, a [`RequestGuard`](super::RequestGuard) that added [`Scopes`], or
+/// `acting_as(..).with_scopes(..)` in a test, returns whether those scopes allow `scope`. For
+/// browser sessions, other users, or calls outside a request, returns `true`.
 #[must_use]
 pub(crate) fn user_token_can<U: Authenticatable>(user: &U, scope: &str) -> bool {
     #[cfg(not(feature = "database"))]
@@ -293,8 +293,9 @@ pub(crate) fn user_token_can<U: Authenticatable>(user: &U, scope: &str) -> bool 
 /// A handler that only logged-in users reach can take [`Authenticated`] instead.
 ///
 /// `Auth` loads the user once per request. On `web` routes it checks the session, then the remember
-/// cookie. On `api` routes it accepts a bearer token when you enable personal access tokens.
-/// Changing a password invalidates other sessions and remember cookies, but leaves tokens valid.
+/// cookie. On `api` routes, and on routes with neither a group nor a session, it accepts a bearer
+/// token when you enable personal access tokens. Changing a password invalidates other sessions and
+/// remember cookies, but leaves tokens valid.
 ///
 /// On a route that [`Authenticate::via`](super::Authenticate::via) protects, the user is the one
 /// that the route's [`RequestGuard`](super::RequestGuard) authenticated. On such a route, when `U`
