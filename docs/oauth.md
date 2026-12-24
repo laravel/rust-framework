@@ -12,6 +12,7 @@
 - [Clients](#clients)
     - [Apps that register themselves](#apps-that-register-themselves)
     - [Creating clients](#creating-clients)
+    - [Connecting a partner](#connecting-a-partner)
     - [Managing clients](#managing-clients)
 - [The approval page](#the-approval-page)
     - [Customizing the page](#customizing-the-page)
@@ -63,7 +64,7 @@ Application::configure()
     })
 ```
 
-Apps find your server through the `APP_URL` environment variable, so set it to the address that users and apps see. In production, it must start with `https://`.
+Apps find your server through the `APP_URL` environment variable, so set it to the address that users and apps see. In production, it must start with `https://`. It can't have a path, because apps look for the server at the root of its domain.
 
 <a name="the-oauth-tables"></a>
 ### The OAuth tables
@@ -85,7 +86,7 @@ The tables work with integer, UUID, and ULID user IDs. Laravel stores only SHA-2
 <a name="offering-scopes"></a>
 ### Offering scopes
 
-Each call to `scope` names something an app may ask for, with the description your users read before they approve it. An app that asks for a scope you don't offer is refused, and an app that asks for no scopes gets a token without any.
+Each call to `scope` names something an app may ask for, with the description your users read before they approve it. An app that asks for a scope you don't offer is refused, and an app that asks for no scopes gets a token without any. Laravel ignores OpenID Connect scopes such as `openid` and `profile`, which some apps ask for by default.
 
 A [package](packages.md) may call `app.oauth().scope(..)` too. Its scopes join the ones your application offers.
 
@@ -129,13 +130,15 @@ A route that you register [without a middleware group](routing.md#the-default-ro
 })
 ```
 
-An app needs to know nothing but the route's URL. When it calls the route without a token, the `401` response tells it where to read about your server and which scopes to ask for:
+An app that supports OAuth discovery, as MCP clients do, needs only the route's URL. When it calls the route without a token, the `401` response tells it where to read about your server and which scopes to ask for:
 
 ```text
 WWW-Authenticate: Bearer resource_metadata="https://example.com/.well-known/oauth-protected-resource/rpc/orders", scope="orders:read orders:create"
 ```
 
-From there, the app finds your server, registers, and sends the user to approve it.
+From there, the app finds your server, registers, and sends the user to approve it. An app without discovery names the route in the `resource` parameter instead, as described in [connecting a partner](#connecting-a-partner).
+
+When the route's URI has parameters, each URL is a resource of its own: a token for `/teams/1/rpc` doesn't work on `/teams/2/rpc`. Routes with their own [domain](routing.md) don't accept OAuth tokens, unless they're in the `api` group.
 
 <a name="the-calling-app"></a>
 ### Finding out which app is calling
@@ -217,6 +220,22 @@ let ios = Client::create("Acme iOS")
 
 Show the secret right away, because Laravel stores only its hash. A redirect URI must match exactly. The one exception is the port of a loopback address such as `http://127.0.0.1/callback`, because command-line tools listen on any free port.
 
+<a name="connecting-a-partner"></a>
+### Connecting a partner
+
+Any OAuth 2 library can connect. Besides the client ID and secret, a partner may need these values:
+
+| Setting | Value |
+| --- | --- |
+| Issuer | Your `APP_URL`. Libraries with discovery find the rest |
+| Authorization URL | `https://example.com/oauth/authorize` |
+| Token URL | `https://example.com/oauth/token` |
+| PKCE | On, with `S256`. Some libraries leave it off for clients with a secret |
+| Scopes | Separated by spaces |
+| `resource` | Only for a [route outside the API](#routes-outside-the-api): its full URL, on the authorization request |
+
+An app must refresh its token from one place at a time, because [each refresh token works once](#token-lifetimes).
+
 <a name="managing-clients"></a>
 ### Managing clients
 
@@ -225,6 +244,7 @@ Show the secret right away, because Laravel stores only its hash. A redirect URI
 ```rust
 use laravel::db::col;
 use laravel::oauth::Client;
+use laravel::prelude::*;
 
 let clients = Client::query()
     .filter(col("registration").eq("app"))
@@ -237,8 +257,10 @@ let client = Client::find(&id).await?.or_abort(404)?;
 client.update().name("Invoices").await?;
 client.update().redirect_uris(["https://invoices.example.com/callback"]).await?;
 
-let secret = client.rotate_secret().await?; // The old secret stops working
-client.revoke().await?;                     // So does every token of the client
+let rotated = client.rotate_secret().await?; // The old secret stops working
+let secret = rotated.plain_secret();
+
+client.revoke().await?;                      // Every token of the client stops working
 ```
 
 A client serializes without its secret, so you may pass it to a page or return it as JSON.
@@ -248,10 +270,14 @@ A client serializes without its secret, so you may pass it to a page or return i
 
 When an app asks for access, Laravel shows a page with the app's name, the scopes it wants, and where the user goes next. A guest logs in first and then returns to the page. For this to work, end your login handler with [`Redirect::intended`](authentication.md).
 
+Each user can open the page 60 times a minute, which limits how many metadata documents they can make your server fetch.
+
 <a name="customizing-the-page"></a>
 ### Customizing the page
 
-To show your own page, pass a handler to `consent`. The handler takes a `Consent`, along with any other extractor:
+To change the built-in page, copy the framework's `resources/views/oauth/consent.html` to `resources/views/vendor/laravel/oauth/consent.html` in your application and edit it.
+
+To show another page instead, pass a handler to `consent`. The handler takes a `Consent`, along with any other extractor:
 
 ```rust
 use laravel::inertia::{self, Page, props};
@@ -332,6 +358,14 @@ pub async fn destroy(
 
 Each grant has the `client`, the `resource` it's for (such as `/api`), its `scopes`, and `created_at` and `last_used_at` timestamps. Revoking it stops all its tokens at once. `find` returns `None` for another user's grant.
 
+When you delete a user, revoke their grants too. Otherwise, a new user who gets the same ID, such as a reused username, also gets the old user's connected apps:
+
+```rust
+for grant in Grant::of(&user).await? {
+    grant.revoke().await?;
+}
+```
+
 <a name="tokens"></a>
 ## Tokens
 
@@ -360,12 +394,12 @@ fn oauth(env: &Env) -> OAuth {
 }
 ```
 
-A refresh token works once. If someone uses it again, Laravel assumes it was stolen and logs that device out. The user's other devices stay connected.
+A refresh token works once. If anyone uses it again, even the same app by mistake, Laravel assumes it was stolen and logs that device out. The user's other devices stay connected.
 
 <a name="pruning"></a>
 ### Pruning
 
-The `oauth:prune` command deletes expired tokens, grants that have no tokens left, and apps that registered themselves more than 30 days ago but have no users. [Schedule](scheduling.md) it in `src/console/mod.rs`:
+The `oauth:prune` command deletes expired tokens, grants that have no tokens left, and apps that registered themselves but have had no users for 30 days. [Schedule](scheduling.md) it in `src/console/mod.rs`:
 
 ```rust
 use laravel::schedule::{self, Schedule};
@@ -379,14 +413,14 @@ fn schedule(schedule: &mut Schedule) {
 <a name="events"></a>
 ## Events
 
-Laravel dispatches an [event](events.md) for each change, so you may email a user when an app connects or keep an audit log:
+Laravel dispatches [events](events.md), so you may email a user when an app connects or keep an audit log:
 
 | Event | When |
 | --- | --- |
 | `ClientRegistered` | A client was created or registered itself |
-| `GrantCreated` | A user approved an app for the first time |
+| `GrantCreated` | A user approved an app for a resource for the first time |
 | `AccessTokenIssued` | An app received an access token |
-| `GrantRevoked` | A user's grant was revoked |
+| `GrantRevoked` | A grant was revoked with `Grant::revoke`. Revoking a client removes its grants without this event |
 
 ```rust
 use laravel::event::Event;
@@ -410,6 +444,7 @@ To test a route, issue a token with `oauth::token`:
 
 ```rust
 use laravel::oauth::{self, Client};
+use laravel::testing::prelude::*;
 
 #[laravel::test]
 async fn apps_can_list_orders(app: Application) -> laravel::Result<()> {
@@ -427,10 +462,11 @@ async fn apps_can_list_orders(app: Application) -> laravel::Result<()> {
 
 Add `.resource("/rpc/orders")` for a [route outside the API](#routes-outside-the-api).
 
-To test the whole login, use `oauth::authorize`. It acts as the app, including the PKCE exchange. `oauth::fake()` serves metadata documents without a network request:
+To test the whole login, use `oauth::authorize`. It acts as the app, including the PKCE exchange. For a client with a secret, add `.secret(..)`. `oauth::fake()` serves metadata documents without a network request:
 
 ```rust
 use laravel::oauth;
+use laravel::testing::prelude::*;
 use serde_json::json;
 
 const CLAUDE: &str = "https://claude.ai/oauth/mcp-client.json";

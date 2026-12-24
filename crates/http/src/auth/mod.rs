@@ -792,20 +792,21 @@ impl Registry {
             return None;
         }
         let extensions = &parts.extensions;
-        let group = extensions.get::<CurrentRoute>().map(CurrentRoute::group).or_else(|| {
-            crate::context::Context::with_current(|context| {
-                let route = context.request()?.current_route()?;
-                Some(route.downcast_ref::<CurrentRoute>()?.group())
-            })
-            .flatten()
-        });
+        let (group, has_domain) =
+            CurrentRoute::with_from_parts(parts, |route| (route.group(), route.domain().is_some())).unzip();
         match group {
             Some(Some(Group::Api)) => Some(TokenResource::Api),
             Some(None) if extensions.get::<Session>().is_none() => {
                 let uri = extensions
                     .get::<axum::extract::OriginalUri>()
                     .map_or(&parts.uri, |original| &original.0);
-                Some(TokenResource::Route(uri.path().to_owned()))
+                let path = uri.path();
+                Some(TokenResource::Route(if has_domain == Some(true) {
+                    let origin = crate::http::request::origin(&parts.headers, &parts.uri);
+                    format!("{}{path}", crate::http::middleware::hosts::host_of(&origin))
+                } else {
+                    path.to_owned()
+                }))
             }
             // Global middleware run before the route is known, and a user they load from a token would stay...
             // logged in on a `web` route...
@@ -964,6 +965,19 @@ pub async fn user_id(request: &Request) -> Result<Option<(serde_json::Value, &'s
     let guard = registry.guard()?;
 
     Ok(guard.user_id(request).await?.map(|id| (id, guard.id_column())))
+}
+
+/// The ID of the session guard's user, for code that acts for that user type only. A request guard
+/// may have authenticated a user of another type, whose ID could also be one of the session guard's.
+///
+/// # Errors
+///
+/// Fails when there's no session guard, or the user can't be loaded.
+#[cfg(feature = "database")]
+pub async fn session_user_id(request: &Request) -> Result<Option<serde_json::Value>> {
+    let registry = services(&request.parts().extensions)?.resolve::<Registry>().await?;
+
+    registry.guard()?.user_id(request).await
 }
 
 /// The record of type `T` of the token that a [`BearerTokens`] issuer accepted for this request, or

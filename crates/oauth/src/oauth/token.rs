@@ -318,14 +318,18 @@ pub(super) async fn exchange(
     };
     let unknown = || Refusal::invalid_grant("The code or refresh token is invalid or expired.");
 
+    let Some(Stored { grant_id, .. }) = lookup(kind, plain_text).await? else {
+        return Ok(Err(unknown()));
+    };
     let exchanged = db::transaction(async |_| {
-        let Some(stored) = lookup(kind, plain_text).await? else {
-            return Ok(Err(unknown()));
-        };
-        let grant = Record::find(&stored.grant_id)
+        let grant = Record::lock(&grant_id)
             .await?
             .filter(|grant| grant.client_id == client.id);
         let Some(grant) = grant else {
+            return Ok(Err(unknown()));
+        };
+        // Another request may have used it before the lock...
+        let Some(stored) = lookup(kind, plain_text).await? else {
             return Ok(Err(unknown()));
         };
         let now = crate::now().timestamp();
@@ -345,12 +349,7 @@ pub(super) async fn exchange(
             Err(refusal) => return Ok(Err(refusal)),
         };
 
-        let used = tokens()
-            .filter(col("id").eq(stored.id))
-            .filter(col("used_at").is_null())
-            .update(values! { used_at: now })
-            .await?;
-        if used == 0 {
+        if stored.used_at.is_some() {
             tokens()
                 .filter(col("family").eq(&stored.family))
                 .filter(col("used_at").is_null())
@@ -359,6 +358,10 @@ pub(super) async fn exchange(
             tracing::warn!(client = %client.id, grant = %grant.id, "An OAuth code or refresh token was used twice");
             return Ok(Err(unknown()));
         }
+        tokens()
+            .filter(col("id").eq(stored.id))
+            .update(values! { used_at: now })
+            .await?;
 
         let tokens = issue(server, &grant.id, &stored.family, scopes, &stored.scopes).await?;
         Ok(Ok((grant, tokens)))
@@ -454,21 +457,25 @@ pub(super) async fn revoke(client: &Client, plain_text: &str) -> Result<()> {
             None => return Ok(()),
         },
     };
-    let owned = Record::find(&stored.grant_id)
-        .await?
-        .is_some_and(|grant| grant.client_id == client.id);
-    if !owned {
-        return Ok(());
-    }
 
-    let revoked = if refresh {
-        tokens().filter(col("family").eq(&stored.family))
-    } else {
-        tokens().filter(col("id").eq(stored.id))
-    };
-    revoked.delete().await?;
+    db::transaction(async |_| {
+        let owned = Record::lock(&stored.grant_id)
+            .await?
+            .is_some_and(|grant| grant.client_id == client.id);
+        if !owned {
+            return Ok(());
+        }
 
-    Ok(())
+        let revoked = if refresh {
+            tokens().filter(col("family").eq(&stored.family))
+        } else {
+            tokens().filter(col("id").eq(stored.id))
+        };
+        revoked.delete().await?;
+
+        Ok(())
+    })
+    .await
 }
 
 /// Issue tokens to a client in a test, as if the user had approved it. Await the result to store

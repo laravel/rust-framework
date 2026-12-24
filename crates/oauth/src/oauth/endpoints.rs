@@ -89,7 +89,8 @@ pub(super) async fn resource_metadata(request: Request) -> Result<Json<Value>> {
         .uri()
         .path()
         .strip_prefix(RESOURCE_METADATA_PREFIX)
-        .unwrap_or_default();
+        .filter(|path| !path.is_empty())
+        .unwrap_or("/");
     let resource = server.resource_at(path).ok_or_else(|| abort(404))?;
 
     Ok(Json(json!({
@@ -115,9 +116,10 @@ fn refuse(refusal: &Refusal) -> Response {
     }))
     .with_status(status);
     if status == StatusCode::UNAUTHORIZED {
-        response
-            .headers_mut()
-            .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Basic"));
+        response.headers_mut().insert(
+            header::WWW_AUTHENTICATE,
+            HeaderValue::from_static(r#"Basic realm="oauth""#),
+        );
     }
 
     uncached(response)
@@ -157,7 +159,8 @@ impl Form {
             .and_then(|value| value.to_str().ok())
             .and_then(basic_credentials);
         let (id, secret) = match basic {
-            Some((id, secret)) => (id, Some(secret)),
+            // A client without a secret may send an empty one (RFC 6749 §2.3.1)...
+            Some((id, secret)) => (id, Some(secret).filter(|secret| !secret.is_empty())),
             None => match fields.get("client_id") {
                 Some(id) => (id.clone(), fields.get("client_secret").cloned()),
                 None => return Ok(Err(Refusal::new("invalid_client", "The request names no client."))),
@@ -240,13 +243,17 @@ async fn exchange(server: &Server, form: &Form) -> Result<std::result::Result<Re
         Err(refusal) => return Ok(Err(refusal)),
     };
 
-    Ok(Ok(uncached(Response::new(Json(json!({
+    let mut body = json!({
         "access_token": tokens.plain_text(),
         "token_type": "Bearer",
         "expires_in": tokens.expires_in.as_secs(),
         "refresh_token": tokens.refresh_token(),
-        "scope": tokens.scopes.join(" "),
-    }))))))
+    });
+    if !tokens.scopes.is_empty() {
+        body["scope"] = tokens.scopes.join(" ").into();
+    }
+
+    Ok(Ok(uncached(Response::new(Json(body)))))
 }
 
 fn presented<'a>(server: &Server, form: &'a Form) -> std::result::Result<Presented<'a>, Refusal> {
@@ -355,7 +362,10 @@ fn registration(body: &[u8]) -> std::result::Result<Registered, Refusal> {
     if !["none", "client_secret_basic", "client_secret_post"].contains(&method.as_str()) {
         return Err(invalid(format!("This server doesn't support `{method}`.")));
     }
-    let name = registering.client_name.unwrap_or_else(|| "Unnamed app".to_owned());
+    let name = registering
+        .client_name
+        .and_then(|name| client::shown_name(&name))
+        .unwrap_or_else(|| "Unnamed app".to_owned());
     if name.chars().count() > client::MAX_ID {
         return Err(invalid("The `client_name` is too long.".to_owned()));
     }

@@ -102,9 +102,12 @@ pub(crate) fn tokens() -> TokenStream {
 
 /// The clients, grants, and tokens of the OAuth server.
 pub(crate) fn oauth() -> TokenStream {
+    // MySQL ignores case by default, so `https://host/a` and `https://host/A` would be one client...
     migration(quote! {
         tx.schema()
             .create("oauth_clients", |table| {
+                table.charset("utf8mb4");
+                table.collation("utf8mb4_bin");
                 table.string("id").primary();
                 table.string("name");
                 table.string("registration").length(32).index();
@@ -119,6 +122,8 @@ pub(crate) fn oauth() -> TokenStream {
 
         tx.schema()
             .create("oauth_grants", |table| {
+                table.charset("utf8mb4");
+                table.collation("utf8mb4_bin");
                 table.string("id").length(26).primary();
                 table.string("user_id").nullable();
                 table.string("client_id").index();
@@ -133,6 +138,8 @@ pub(crate) fn oauth() -> TokenStream {
 
         tx.schema()
             .create("oauth_tokens", |table| {
+                table.charset("utf8mb4");
+                table.collation("utf8mb4_bin");
                 table.id();
                 table.string("grant_id").length(26).index();
                 table.string("kind").length(16);

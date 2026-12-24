@@ -332,7 +332,8 @@ pub trait TokenStore: Send + Sync {
 pub enum TokenResource {
     /// Every route in the `api` group.
     Api,
-    /// The route at this path, which is in no group.
+    /// The route at this path, which is in no group. When the route has a domain, the host comes
+    /// before the path, as in `api.example.com/orders`.
     Route(String),
 }
 

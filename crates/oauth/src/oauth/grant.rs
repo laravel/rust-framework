@@ -122,11 +122,16 @@ impl Grant {
     /// Fails when the grant can't be deleted.
     pub async fn revoke(&self) -> Result<()> {
         db::transaction(async |_| {
+            table().filter(col("id").eq(&self.id)).delete().await?;
             db::table(token::TABLE)
                 .filter(col("grant_id").eq(&self.id))
                 .delete()
                 .await?;
-            table().filter(col("id").eq(&self.id)).delete().await?;
+            // `oauth:prune` counts an app's time without users from here...
+            Client::query()
+                .filter(col("id").eq(&self.client.id))
+                .update(values! { updated_at: crate::now().timestamp() })
+                .await?;
 
             Ok(())
         })
@@ -182,13 +187,21 @@ impl Record {
         table().filter(col("id").eq(id)).first::<Self>().await
     }
 
+    /// The grant, locked until the transaction ends. Its tokens change only while it's locked, so that
+    /// revoking a login finds the tokens that another request is issuing to it.
+    pub(super) async fn lock(id: &str) -> Result<Option<Self>> {
+        table().filter(col("id").eq(id)).lock_for_update().first::<Self>().await
+    }
+
     pub(super) async fn of(user_id: &str, client_id: &str, resource: &TokenResource) -> Result<Option<Self>> {
+        Self::matching(user_id, client_id, resource).first::<Self>().await
+    }
+
+    fn matching(user_id: &str, client_id: &str, resource: &TokenResource) -> Builder {
         table()
             .filter(col("user_id").eq(user_id))
             .filter(col("client_id").eq(client_id))
             .filter(col("resource").eq(stored_resource(resource)))
-            .first::<Self>()
-            .await
     }
 
     /// Record that the user approved these scopes, in addition to the ones they approved before,
@@ -209,7 +222,9 @@ impl Record {
                 created_at: super::stored_now()?,
             })
             .await?;
-        let mut grant = Self::of(user_id, client_id, resource)
+        let mut grant = Self::matching(user_id, client_id, resource)
+            .lock_for_update()
+            .first::<Self>()
             .await?
             .ok_or_else(|| fail("the OAuth grant was revoked while the user approved it"))?;
         for scope in scopes {

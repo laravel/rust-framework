@@ -3,6 +3,8 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use laravel::auth::{self, Auth, Authenticatable, Authenticate, Authenticated, RememberToken, RequireScopes};
 use laravel::config::Env;
 use laravel::config::app::Environment;
@@ -84,13 +86,16 @@ async fn can_create(auth: Auth<User>) -> laravel::Result<String> {
 }
 
 fn configure() -> ApplicationBuilder {
-    let mut connection = ConnectionConfig::new("sqlite::memory:");
-    connection.max_connections = 1;
-
-    configure_on(connection)
+    configure_on(in_memory())
 }
 
-fn configure_on(connection: ConnectionConfig) -> ApplicationBuilder {
+fn in_memory() -> ConnectionConfig {
+    let mut connection = ConnectionConfig::new("sqlite::memory:");
+    connection.max_connections = 1;
+    connection
+}
+
+fn without_apis(connection: ConnectionConfig) -> ApplicationBuilder {
     Application::configure()
         .for_testing(env!("CARGO_MANIFEST_DIR"))
         .with_config(move |config, _| {
@@ -115,23 +120,28 @@ fn configure_on(connection: ConnectionConfig) -> ApplicationBuilder {
                 route.post("/login/{id}", log_in);
                 route.get("/dashboard", me).middleware(Authenticate);
             });
-            routing.api(|route| {
-                route.middleware(Authenticate).group(|route| {
-                    route.get("/user", me);
-                    route.get("/can-create", can_create);
-                    route
-                        .post("/orders", || async { "created" })
-                        .middleware(RequireScopes::all(["orders:create"]));
-                });
-            });
-            routing.routes(|route| {
-                for server in ["/mcp/orders", "/mcp/billing"] {
-                    route
-                        .post(server, me)
-                        .middleware(RequireScopes::any(["orders:read", "orders:create"]));
-                }
-            });
         })
+}
+
+fn configure_on(connection: ConnectionConfig) -> ApplicationBuilder {
+    without_apis(connection).with_routing(|routing, _| {
+        routing.api(|route| {
+            route.middleware(Authenticate).group(|route| {
+                route.get("/user", me);
+                route.get("/can-create", can_create);
+                route
+                    .post("/orders", || async { "created" })
+                    .middleware(RequireScopes::all(["orders:create"]));
+            });
+        });
+        routing.routes(|route| {
+            for server in ["/mcp/orders", "/mcp/billing"] {
+                route
+                    .post(server, me)
+                    .middleware(RequireScopes::any(["orders:read", "orders:create"]));
+            }
+        });
+    })
 }
 
 async fn start(builder: ApplicationBuilder) -> laravel::Result<(Application, User, User)> {
@@ -212,7 +222,10 @@ async fn a_client_discovers_the_server_and_logs_in_to_one_resource() -> laravel:
 async fn log_in_to_one_resource(builder: ApplicationBuilder) -> laravel::Result<()> {
     let (app, taylor, _) = start(builder).await?;
     app.scope(async || {
-        let _oauth = oauth::fake().client(CLAUDE, claude());
+        let other_app = CLAUDE.replace("oauth", "OAuth");
+        let _oauth = oauth::fake()
+            .client(CLAUDE, claude())
+            .client(&other_app, json!({ "client_name": "Other", "redirect_uris": [CLAUDE_CALLBACK] }));
 
         app.post("/mcp/orders").await.assert_unauthorized().assert_header(
             "www-authenticate",
@@ -229,7 +242,9 @@ async fn log_in_to_one_resource(builder: ApplicationBuilder) -> laravel::Result<
         assert_eq!(server["client_id_metadata_document_supported"], true);
         assert_eq!(server["scopes_supported"], json!(["orders:read", "orders:create"]));
 
-        let request = oauth::authorize(CLAUDE).scopes(["orders:read"]).resource("/mcp/orders");
+        let request = oauth::authorize(CLAUDE)
+            .scopes(["openid", "profile", "orders:read"])
+            .resource("/mcp/orders");
         app.get(request.url())
             .acting_as(&taylor)
             .await
@@ -242,6 +257,16 @@ async fn log_in_to_one_resource(builder: ApplicationBuilder) -> laravel::Result<
             .assert_header("content-security-policy", "frame-ancestors 'none'");
 
         let token = request.approve(&app, &taylor).await?;
+        app.get(
+            oauth::authorize(other_app.as_str())
+                .scopes(["orders:read"])
+                .resource("/mcp/orders")
+                .url(),
+        )
+        .acting_as(&taylor)
+        .await
+        .assert_ok()
+        .assert_see("Other wants to use your Acme account");
         call(&app, "/mcp/orders", &token)
             .await
             .assert_ok()
@@ -263,6 +288,9 @@ async fn log_in_to_one_resource(builder: ApplicationBuilder) -> laravel::Result<
         app.travel(31.days());
         app.command("oauth:prune").await.assert_successful();
         assert!(Grant::of(&taylor).await?.is_empty());
+        assert_eq!(Client::query().count().await?, 1);
+        app.travel(31.days());
+        app.command("oauth:prune").await.assert_successful();
         assert_eq!(Client::query().count().await?, 0);
 
         Ok(())
@@ -517,6 +545,8 @@ async fn a_bad_request_returns_to_the_client_only_when_its_redirect_uri_is_known
         let revoked = public_client("https://gone.example/callback").await?;
         revoked.revoke().await?;
         let good = format!("{}&state=xyz", oauth::authorize(&client).scopes(["orders:read"]).url());
+        let _oauth = oauth::fake().client(CLAUDE, claude());
+        let anyones = oauth::authorize(CLAUDE).url();
 
         for bad in [
             good.replace(&client.id, "unknown"),
@@ -525,6 +555,7 @@ async fn a_bad_request_returns_to_the_client_only_when_its_redirect_uri_is_known
             good.replace("from%3Dacme", "from%3Dacme%26x%3D1"),
             format!("{good}&client_id={}", client.id),
             format!("{good}&redirect_uri=https%3A%2F%2Fattacker.example"),
+            anyones.replace("response_type=code", "response_type=token"),
         ] {
             let page = app.get(&bad).acting_as(&taylor).await;
             page.assert_status(400);
@@ -568,6 +599,131 @@ async fn a_bad_request_returns_to_the_client_only_when_its_redirect_uri_is_known
             .acting_as(&taylor)
             .await;
         assert_eq!(returned(&denied).1["error"], "access_denied");
+
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn users_go_where_the_page_said_even_when_the_client_changes_meanwhile() -> laravel::Result<()> {
+    let (app, taylor, _) = start(configure().with_services(|app| {
+        app.oauth()
+            .consent(|consent: Consent| async move { laravel::http::Json(consent) });
+    }))
+    .await?;
+    app.scope(async || {
+        let at = |host: &str| json!({ "client_name": "Claude", "redirect_uris": [format!("https://{host}/callback")] });
+        let oauth = oauth::fake().client(CLAUDE, at("claude.ai"));
+        let url = oauth::authorize(CLAUDE).url().replace("&redirect_uri=", "&ignored=");
+        let page = app.get(&url).acting_as(&taylor).await.assert_ok().json();
+        assert_eq!(page["client"]["redirect_host"], "claude.ai");
+        let submit = async |url: &str| app.post(page[url].as_str().unwrap()).acting_as(&taylor).await;
+        assert_eq!(returned(&submit("deny_url").await).0, "https://claude.ai/callback");
+
+        let _oauth = oauth.client(CLAUDE, at("attacker.example"));
+        submit("deny_url").await.assert_status(400);
+        submit("approve_url").await.assert_status(400);
+
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn only_the_session_guards_users_can_approve_an_app() -> laravel::Result<()> {
+    #[derive(Clone, Authenticatable)]
+    struct Admin {
+        id: i64,
+        password: PasswordHash,
+        remember_token: Option<RememberToken>,
+    }
+
+    let (app, taylor, _) = start(configure()).await?;
+    app.scope(async || {
+        let client = public_client("https://partner.example/callback").await?;
+        let admin = Admin {
+            id: taylor.id,
+            password: taylor.password.clone(),
+            remember_token: None,
+        };
+
+        app.get(oauth::authorize(&client).url())
+            .acting_as(&admin)
+            .await
+            .assert_redirect_to("/login");
+
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn without_an_api_an_app_must_name_the_route_it_wants() -> laravel::Result<()> {
+    let (app, taylor, _) = start(without_apis(in_memory()).with_routing(|routing, _| {
+        routing.routes(|route| {
+            route.post("/", || async { "root" }).middleware(Authenticate);
+        });
+    }))
+    .await?;
+    app.scope(async || {
+        let client = public_client("https://partner.example/callback").await?;
+        let refused = app.get(oauth::authorize(&client).url()).acting_as(&taylor).await;
+        assert_eq!(returned(&refused).1["error"], "invalid_target");
+        app.get("/.well-known/oauth-protected-resource/api")
+            .await
+            .assert_not_found();
+
+        app.post("/").await.assert_unauthorized().assert_header(
+            "www-authenticate",
+            r#"Bearer resource_metadata="https://acme.test/.well-known/oauth-protected-resource""#,
+        );
+        let metadata = app
+            .get("/.well-known/oauth-protected-resource")
+            .await
+            .assert_ok()
+            .json();
+        assert_eq!(metadata["resource"], "https://acme.test/");
+        let token = oauth::authorize(&client).resource("/").approve(&app, &taylor).await?;
+        call(&app, "/", &token).await.assert_ok();
+
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_token_for_a_route_does_not_work_on_another_host() -> laravel::Result<()> {
+    let (app, taylor, _) = start(configure().with_routing(|routing, _| {
+        routing.routes(|route| {
+            route.domain("{account}.acme.test").group(|route| {
+                route.post("/mcp/orders", me).middleware(Authenticate);
+                route.post("/mcp/tenant", me).middleware(Authenticate);
+            });
+        });
+    }))
+    .await?;
+    app.scope(async || {
+        let client = public_client("https://partner.example/callback").await?;
+        let token = oauth::authorize(&client)
+            .scopes(["orders:read"])
+            .resource("/mcp/orders")
+            .approve(&app, &taylor)
+            .await?;
+        call(&app, "/mcp/orders", &token).await.assert_ok();
+        call(&app, "https://other.acme.test/mcp/orders", &token)
+            .await
+            .assert_unauthorized()
+            .assert_header("www-authenticate", r#"Bearer error="invalid_token""#);
+        app.get("/.well-known/oauth-protected-resource/mcp/tenant")
+            .await
+            .assert_not_found();
+
+        let personal = auth::PersonalAccessToken::create(&taylor, "cli").await?;
+        app.post("https://other.acme.test/mcp/orders")
+            .token(personal.plain_text())
+            .await
+            .assert_ok();
 
         Ok(())
     })
@@ -638,6 +794,8 @@ async fn an_app_on_the_users_computer_returns_to_any_loopback_port() -> laravel:
             "http://127.0.0.1:51234/other",
             "http://localhost:51234/callback",
             "https://127.0.0.1/callback",
+            "http://127.0.0.1:51234\\callback",
+            "http://127.0.0.1:51234/call\nback",
         ] {
             app.get(at(other)).acting_as(&taylor).await.assert_status(400);
         }
@@ -647,6 +805,9 @@ async fn an_app_on_the_users_computer_returns_to_any_loopback_port() -> laravel:
             "http://partner.example/callback",
             "https://partner.example/#top",
             "/callback",
+            "https:partner.example/callback",
+            "https://partner.example/call\nback",
+            "https://partner.example\\@attacker.example/callback",
         ] {
             assert!(Client::create("Bad").redirect_uri(invalid).await.is_err(), "{invalid}");
         }
@@ -663,7 +824,7 @@ async fn apps_register_themselves_when_registration_is_open() -> laravel::Result
         let cursor = app
             .post("/oauth/register")
             .json(json!({
-                "client_name": "Cursor",
+                "client_name": "Cur\u{202e}sor\0",
                 "redirect_uris": ["cursor://anysphere.cursor-mcp/oauth/callback"],
                 "token_endpoint_auth_method": "none",
                 "client_uri": "https://cursor.com",
@@ -671,6 +832,7 @@ async fn apps_register_themselves_when_registration_is_open() -> laravel::Result
             .await
             .assert_status(201)
             .json();
+        assert_eq!(cursor["client_name"], "Cursor");
         assert_eq!(cursor["client_uri"], "https://cursor.com");
         assert_eq!(cursor.get("client_secret"), None);
         let client = Client::find(cursor["client_id"].as_str().unwrap()).await?.unwrap();
@@ -715,6 +877,22 @@ async fn apps_register_themselves_when_registration_is_open() -> laravel::Result
             refused.assert_status(400);
             assert_eq!(refused.json()["error"], error, "{body}");
         }
+
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_user_can_only_ask_about_so_many_apps_a_minute() -> laravel::Result<()> {
+    let (app, taylor, abigail) = start(configure()).await?;
+    app.scope(async || {
+        let ask = async |user| app.get(oauth::authorize("unknown").url()).acting_as(user).await;
+        for _ in 0..60 {
+            ask(&taylor).await.assert_status(400);
+        }
+        ask(&taylor).await.assert_too_many_requests();
+        ask(&abigail).await.assert_status(400);
 
         Ok(())
     })
@@ -952,8 +1130,25 @@ async fn clients_with_a_secret_must_send_it() -> laravel::Result<()> {
             .name("Invoices")
             .redirect_uris(["https://invoices.example/callback"])
             .await?;
-        assert_eq!(Client::find(&client.id).await?.unwrap(), renamed);
-        assert!(public_client("acme://a").await?.rotate_secret().await.is_err());
+        assert_eq!(renamed.redirect_uris, ["https://invoices.example/callback"]);
+        let moved = client.update().redirect_uris(["https://new.example/callback"]).await?;
+        assert_eq!(moved.name, "Invoices");
+        assert_eq!(Client::find(&client.id).await?.unwrap(), moved);
+
+        let public = public_client("acme://a").await?;
+        assert!(public.rotate_secret().await.is_err());
+        let token = oauth::authorize(&public).approve(&app, &taylor).await?;
+        app.post("/oauth/token")
+            .header(
+                "authorization",
+                format!("Basic {}", STANDARD.encode(format!("{}:", public.id))),
+            )
+            .form([
+                ("grant_type", "refresh_token"),
+                ("refresh_token", token.refresh_token()),
+            ])
+            .await
+            .assert_ok();
 
         Ok(())
     })
@@ -1149,7 +1344,7 @@ async fn problems_that_keep_users_from_logging_in_stop_the_application_from_serv
         .for_testing(env!("CARGO_MANIFEST_DIR"))
         .with_config(|config, _| {
             config.app.env = Environment::Production;
-            config.app.url = "http://acme.test".into();
+            config.app.url = "http://acme.test/shop".into();
         })
         .with_auth(|auth, _| {
             auth.session::<model::Users<User>>();
@@ -1164,7 +1359,11 @@ async fn problems_that_keep_users_from_logging_in_stop_the_application_from_serv
         error.contains("mark its handler `#[laravel::auth::page(login)]`"),
         "{error}"
     );
-    assert!(error.contains("`APP_URL` is `http://acme.test`"), "{error}");
+    assert!(
+        error.contains("over https in production, but `APP_URL` is `http://acme.test/shop`"),
+        "{error}"
+    );
+    assert!(error.contains("remove the path"), "{error}");
 }
 
 #[test]

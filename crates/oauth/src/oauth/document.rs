@@ -209,7 +209,10 @@ fn parse(id: &str, document: Value) -> Result<std::result::Result<Client, String
             problem.trim_end_matches('.')
         ));
     }
-    let name = document.client_name.unwrap_or_else(|| id.to_owned());
+    let name = document
+        .client_name
+        .and_then(|name| client::shown_name(&name))
+        .unwrap_or_else(|| id.to_owned());
 
     Ok(Ok(Client {
         id: id.to_owned(),

@@ -11,10 +11,11 @@ use super::events::{ClientRegistered, GrantCreated};
 use super::grant::Record;
 use super::server::Server;
 use super::token::{self, Challenge, Refusal};
-use crate::auth::{TokenResource, unauthenticated, user_id};
+use crate::auth::{TokenResource, session_user_id, unauthenticated};
 use crate::db;
 use crate::error::{Error, Result, abort_with, fail};
 use crate::event::emit;
+use crate::http::middleware::Throttle;
 use crate::http::{Middleware, Next, Redirect, Request, Response};
 use crate::lang;
 
@@ -124,7 +125,8 @@ struct Authorization {
 enum Problem {
     /// Users can't be sent to the client, because it or its redirect URI isn't known to be valid.
     Page(String),
-    /// The client learns about it at its redirect URI.
+    /// The client learns about it at its redirect URI. Anyone can register a client, so users go there
+    /// without a click only when you created the client (RFC 9700 §4.11.2).
     Redirect(String),
 }
 
@@ -182,6 +184,7 @@ impl Authorization {
                 resource,
                 code_challenge,
             }),
+            Err(refusal) if client.registration != Registration::App => Err(Problem::Page(refusal.description)),
             Err(refusal) => Err(Problem::Redirect(return_to(
                 server,
                 &redirect_uri,
@@ -228,7 +231,13 @@ impl Authorization {
             Some(url) => server
                 .resource(url)
                 .ok_or_else(|| Refusal::new("invalid_target", format!("`{url}` isn't a resource of this server.")))?,
-            None => TokenResource::Api,
+            None if Server::has_api() => TokenResource::Api,
+            None => {
+                return Err(Refusal::new(
+                    "invalid_target",
+                    "This server has no API, so the request needs a `resource`: the URL to use.",
+                ));
+            }
         };
         let scopes = server
             .requested(single("scope")?.unwrap_or_default())
@@ -304,6 +313,13 @@ impl Authorization {
             None => self.redirect_uri.clone(),
         };
 
+        // The client's metadata document can change while the user reads the page, so the form names
+        // the redirect URI that the page shows...
+        let query = form_urlencoded::Serializer::new(String::new())
+            .extend_pairs(form_urlencoded::parse(query.as_bytes()).filter(|(name, _)| name != "redirect_uri"))
+            .append_pair("redirect_uri", &self.redirect_uri)
+            .finish();
+
         let mut warnings = Vec::new();
         if self.client.registration != Registration::App {
             warnings.push(match document_host(&self.client) {
@@ -369,10 +385,15 @@ fn return_to(server: &Server, redirect_uri: &str, state: Option<&str>, parameter
     format!("{redirect_uri}{separator}{}", query.finish())
 }
 
+/// Limits how many metadata documents a user can make the server fetch from other sites.
+pub(super) fn throttle() -> Throttle {
+    Throttle::per_minute(60).bucket("oauth:authorize")
+}
+
 /// The ID of the logged-in user, or the error that sends a guest to the login page.
 async fn logged_in(request: &Request) -> Result<String> {
-    match user_id(request).await? {
-        Some((id, _)) => crate::auth::id_string(&id),
+    match session_user_id(request).await? {
+        Some(id) => crate::auth::id_string(&id),
         None => Err(unauthenticated()),
     }
 }

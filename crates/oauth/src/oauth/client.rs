@@ -13,7 +13,7 @@ use super::config::Registration as Policy;
 use super::document;
 use super::events::ClientRegistered;
 use super::server::Server;
-use crate::db::{self, Builder, FromRow, Row, col, values};
+use crate::db::{self, Builder, FromRow, Row, Values, col, values};
 use crate::error::{Result, fail};
 use crate::event::emit;
 use crate::str::try_random;
@@ -123,6 +123,10 @@ impl Client {
     ///
     /// Fails when the client can't be read.
     pub async fn find(id: &str) -> Result<Option<Self>> {
+        // PostgreSQL fails on a NUL byte...
+        if id.contains('\0') {
+            return Ok(None);
+        }
         Self::query().filter(col("id").eq(id)).first::<Self>().await
     }
 
@@ -257,8 +261,9 @@ impl Client {
     pub(super) fn redirects_to(&self, uri: &str) -> bool {
         self.redirect_uris.iter().any(|registered| {
             registered == uri
-                || loopback_without_port(registered)
-                    .is_some_and(|registered| loopback_without_port(uri).as_ref() == Some(&registered))
+                || redirect_problem(uri).is_none()
+                    && loopback_without_port(registered)
+                        .is_some_and(|registered| loopback_without_port(uri).as_ref() == Some(&registered))
         })
     }
 
@@ -296,6 +301,13 @@ fn loopback_without_port(uri: &str) -> Option<Url> {
 
 /// Why users can't be sent to `uri` with a code, or `None` when they can.
 pub(super) fn redirect_problem(uri: &str) -> Option<String> {
+    // Parsing drops or rewrites these, so users would go somewhere else than the text says...
+    if !uri.bytes().all(|byte| byte.is_ascii_graphic() && byte != b'\\') {
+        return Some(format!(
+            "`{}` has characters that a URI can't have.",
+            uri.escape_debug()
+        ));
+    }
     let Ok(url) = Url::parse(uri) else {
         return Some(format!("`{uri}` isn't an absolute URI."));
     };
@@ -303,6 +315,10 @@ pub(super) fn redirect_problem(uri: &str) -> Option<String> {
         return Some(format!("`{uri}` has a fragment."));
     }
     match url.scheme() {
+        // A browser reads `https:partner.example` as a path of the current site...
+        "http" | "https" if !uri[url.scheme().len()..].starts_with("://") => {
+            Some(format!("`{uri}` isn't an absolute URI."))
+        }
         "https" => None,
         "http" if is_loopback(&url) => None,
         "http" => Some(format!("`{uri}` must use https.")),
@@ -311,6 +327,20 @@ pub(super) fn redirect_problem(uri: &str) -> Option<String> {
         | "wss" | "ftp" => Some(format!("`{uri}` can't receive a code.")),
         _ => None,
     }
+}
+
+/// The name that a client gave itself, without the characters that could make it read as other text.
+pub(super) fn shown_name(name: &str) -> Option<String> {
+    let name: String = name
+        .chars()
+        .filter(|character| {
+            !character.is_control()
+                && !matches!(character, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        })
+        .collect();
+    let name = name.trim();
+
+    (!name.is_empty()).then(|| name.to_owned())
 }
 
 fn check_redirects(uris: &[String]) -> Result<()> {
@@ -438,17 +468,20 @@ impl PendingUpdate<'_> {
     }
 
     async fn store(self) -> Result<Client> {
-        let mut client = self.client.clone();
+        let mut changes = Values::new().set("updated_at", crate::now().timestamp());
         if let Some(name) = self.name {
-            client.name = name;
+            changes = changes.set("name", name);
         }
         if let Some(uris) = self.redirect_uris {
             check_redirects(&uris)?;
-            client.redirect_uris = uris;
+            changes = changes.set("redirect_uris", serde_json::to_string(&uris)?);
         }
-        client.store().await?;
+        let id = &self.client.id;
+        Client::query().filter(col("id").eq(id)).update(changes).await?;
 
-        Ok(client)
+        Client::find(id)
+            .await?
+            .ok_or_else(|| fail(format!("the OAuth client `{id}` was deleted")))
     }
 }
 
