@@ -315,18 +315,18 @@ fn schedule(schedule: &mut Schedule) {
 <a name="mobile-apps"></a>
 ## Authenticating mobile apps
 
-Instead of asking users to copy a token to their phone, you may let them sign in with their email address and password. First, register a [rate-limited](rate-limiting.md) login route in `src/routes/api.rs`, outside the routes protected by `Authenticate`:
+Instead of asking users to copy a token to their phone, you may let them sign in with their email address and password. Register a login route in `src/routes/api.rs`, outside the routes protected by `Authenticate`; Laravel [limits password attempts](authentication.md#throttling-login-attempts) for you:
 
 ```rust
-use laravel::http::middleware::Throttle;
-
-route.post("/tokens", tokens::store).middleware(Throttle::per_minute(5));
+route.post("/tokens", tokens::store);
 ```
 
-In your `tokens::store` handler, use `validate` to check the credentials without starting a session. The app should also send a name the user will recognize on their settings page, such as "Taylor's iPhone":
+The app should also send a name the user will recognize on their settings page, such as "Taylor's iPhone".
+
+Because `validate` only checks the email address and password, include an optional `code` field when your application supports [two-factor authentication](two-factor-authentication.md). If the user has enabled two-factor authentication and the request didn't include a code, respond with `{"two_factor": true}` so the app can prompt for an authenticator or recovery code and re-submit the request with `code`, which you verify using `two_factor.verify(&user, code).await?`:
 
 ```rust
-use laravel::auth::{Auth, PersonalAccessToken};
+use laravel::auth::{Auth, PersonalAccessToken, TwoFactor};
 use laravel::hash::Password;
 use laravel::prelude::*;
 use laravel::validation::invalid;
@@ -335,21 +335,32 @@ use serde_json::{Value, json};
 #[laravel::input]
 #[validate(anyone)]
 pub struct Login {
+    #[transform(lowercase)]
     #[validate(required, email)]
     email: String,
     #[validate(required)]
     password: Password,
     #[validate(required, max_length(255))]
     device_name: String,
+    code: Option<Password>,
 }
 
 pub async fn store(
     auth: Auth<User>,
+    two_factor: TwoFactor<User>,
     form: Valid<Login>,
 ) -> laravel::Result<Json<Value>> {
     let Some(user) = auth.validate(&form.email, &form.password).await? else {
         invalid!(email => "These credentials do not match our records.");
     };
+
+    if user.has_two_factor() {
+        let Some(code) = &form.code else {
+            return Ok(Json(json!({ "two_factor": true })));
+        };
+
+        two_factor.verify(&user, code).await?;
+    }
 
     let token = PersonalAccessToken::create(&user, &form.device_name).await?;
 
@@ -357,7 +368,7 @@ pub async fn store(
 }
 ```
 
-If the credentials are incorrect, Laravel returns a `422` response with the validation error. Otherwise, the app should save the token in the device's secure storage and send it as a [bearer token](#protecting-routes) on subsequent requests.
+`two_factor.verify` checks both authenticator and recovery codes, marks the code as used, and enforces the same five-attempts-per-minute limit as web challenges. Invalid credentials or codes return a `422` validation error, and too many attempts return a `429`. Once the app receives a token, save it in the device's secure storage and send it as a [bearer token](#protecting-routes) on subsequent requests.
 
 <a name="logging-out"></a>
 ### Logging out
