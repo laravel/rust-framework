@@ -43,7 +43,8 @@ pub struct GrantCreated {
     pub grant: Grant,
 }
 
-/// Dispatched when a [`Grant`] is revoked.
+/// Dispatched when a [`Grant`] is revoked with [`Grant::revoke`]. [`Client::revoke`] removes a client's
+/// grants without it.
 #[derive(Debug, Clone)]
 pub struct GrantRevoked {
     /// The grant, which no longer exists.

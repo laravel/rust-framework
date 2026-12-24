@@ -5,10 +5,10 @@ use jiff::SignedDuration;
 use super::client::{Client, Registration};
 use super::{grant, token};
 use crate::console::{Commands, Console, clap};
-use crate::db::{self, col};
+use crate::db::{self, col, values};
 use crate::error::Result;
 
-/// How long an app that registered itself stays a client while no user approves it.
+/// How long an app that registered itself stays a client without users.
 const UNUSED: SignedDuration = SignedDuration::from_hours(30 * 24);
 
 #[doc(hidden)]
@@ -67,10 +67,12 @@ impl Prune {
             .filter(col("expires_at").lt(now))
             .delete()
             .await?;
-        let grants = grant::table()
-            .filter(!col("id").is_in(db::table(token::TABLE).select(["grant_id"])))
-            .delete()
+        let unused = grant::table().filter(!col("id").is_in(db::table(token::TABLE).select(["grant_id"])));
+        Client::query()
+            .filter(col("id").is_in(unused.clone().select(["client_id"])))
+            .update(values! { updated_at: now })
             .await?;
+        let grants = unused.delete().await?;
         let clients = Client::query()
             .filter(col("registration").ne(Registration::App.as_str()))
             .filter(col("revoked_at").is_null())

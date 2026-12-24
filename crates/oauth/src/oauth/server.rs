@@ -7,6 +7,7 @@ use futures_util::future::BoxFuture;
 use url::Url;
 
 use super::authorize::{self, Authorize};
+use super::client::MAX_ID;
 use super::config::OAuth as Settings;
 use super::endpoints;
 use super::token;
@@ -15,10 +16,11 @@ use crate::config::app::{App, Environment};
 use crate::context::{Context, Internals as _};
 use crate::error::{Result, fail};
 use crate::http::middleware::Throttle;
-use crate::routing::table::is_ungrouped;
+use crate::routing::table::{has_api, is_ungrouped};
 use crate::routing::{Handler, RouteTable, Router};
 
-/// The scopes that OpenID Connect defines, which this server may support later.
+/// The scopes that OpenID Connect defines, which this server may support later. Some clients ask for
+/// them by default, so it ignores them until then.
 const RESERVED: [&str; 6] = ["openid", "profile", "email", "address", "phone", "offline_access"];
 
 type AddRoutes = Box<dyn FnOnce(&mut Router)>;
@@ -87,7 +89,10 @@ impl OAuthConfig {
         T: 'static,
     {
         self.consent = Some(Box::new(move |route| {
-            route.get(authorize::PATH, handler).middleware(Authorize);
+            route
+                .get(authorize::PATH, handler)
+                .middleware(authorize::throttle())
+                .middleware(Authorize);
         }));
         self
     }
@@ -101,7 +106,7 @@ impl OAuthConfig {
         api_prefix: &str,
     ) -> (Installed, impl FnOnce(&mut Router) + use<>) {
         let server = Server {
-            issuer: app.url.clone(),
+            issuer: app.url.trim_end_matches('/').to_owned(),
             production: app.env == Environment::Production,
             api_prefix: format!("/{}", api_prefix.trim_matches('/')),
             scopes: self.scopes,
@@ -114,13 +119,20 @@ impl OAuthConfig {
                 Some(consent) => consent(route),
                 #[cfg(feature = "minijinja")]
                 None => {
-                    route.get(authorize::PATH, authorize::page).middleware(Authorize);
+                    route
+                        .get(authorize::PATH, authorize::page)
+                        .middleware(authorize::throttle())
+                        .middleware(Authorize);
                 }
                 #[cfg(not(feature = "minijinja"))]
                 None => {}
             }
-            route.post(authorize::APPROVE, authorize::approve);
-            route.post(authorize::DENY, authorize::deny);
+            route
+                .post(authorize::APPROVE, authorize::approve)
+                .middleware(authorize::throttle());
+            route
+                .post(authorize::DENY, authorize::deny)
+                .middleware(authorize::throttle());
         };
 
         (Installed(Arc::new(server)), pages)
@@ -143,6 +155,11 @@ pub fn __routes(route: &mut Router) {
         route.on(
             &endpoints::GET,
             endpoints::RESOURCE_METADATA,
+            endpoints::resource_metadata,
+        );
+        route.on(
+            &endpoints::GET,
+            endpoints::RESOURCE_METADATA_PREFIX,
             endpoints::resource_metadata,
         );
         // Hosted clients, such as Claude, call these for all their users from a few addresses...
@@ -187,6 +204,12 @@ impl Installed {
                  the `minijinja` feature for the built-in page"
                     .to_owned(),
             );
+        }
+        if Url::parse(&server.issuer).is_ok_and(|url| url.path() != "/") {
+            problems.push(format!(
+                "OAuth clients look for the server at the root of its domain, but `APP_URL` is `{}`: remove the path",
+                server.issuer
+            ));
         }
         if server.production && !server.issuer.starts_with("https://") {
             problems.push(format!(
@@ -235,13 +258,20 @@ impl Server {
 
     /// The resource at this path: the API, or a route in no group.
     pub(super) fn resource_at(&self, path: &str) -> Option<TokenResource> {
-        if path == self.api_prefix {
+        if path == self.api_prefix && Self::has_api() {
             return Some(TokenResource::Api);
+        }
+        if path.len() > MAX_ID {
+            return None;
         }
 
         Context::with_current(|context| is_ungrouped(context.part::<RouteTable>(), path))
             .unwrap_or_default()
             .then(|| TokenResource::Route(path.to_owned()))
+    }
+
+    pub(super) fn has_api() -> bool {
+        Context::with_current(|context| has_api(context.part::<RouteTable>())).unwrap_or_default()
     }
 
     /// The resource that a client names by its URL.
@@ -263,12 +293,11 @@ impl Server {
     }
 
     /// The scopes that a client asks for, or the first one that this server doesn't offer.
-    /// `offline_access` asks for a refresh token, which every client gets.
     pub(super) fn requested(&self, scopes: &str) -> std::result::Result<Vec<String>, String> {
         let mut requested: Vec<String> = Vec::new();
         for scope in scopes
             .split(' ')
-            .filter(|scope| !scope.is_empty() && *scope != "offline_access")
+            .filter(|scope| !scope.is_empty() && !RESERVED.contains(scope))
         {
             if !self.offers(scope) {
                 return Err(scope.to_owned());
@@ -312,6 +341,11 @@ impl BearerTokens for Server {
         let TokenResource::Route(path) = resource else {
             return None;
         };
+        // The metadata of a route with a domain would have to be on that domain...
+        if !path.starts_with('/') {
+            return None;
+        }
+        let path = if path == "/" { "" } else { path };
         let metadata = self.url(&format!("{}{path}", endpoints::RESOURCE_METADATA_PREFIX));
 
         Some(format!(
