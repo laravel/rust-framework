@@ -199,11 +199,12 @@ If a beta feature also expects its own field in the request body, pass it under 
 use laravel::ai::{self, ProviderOptions};
 use serde_json::json;
 
+let options = ProviderOptions::new()
+    .set("anthropic", "fallbacks", json!("default"));
+
 let response = ai::prompt("What drives the vacancy loss in this deal?")
     .provider("anthropic")
-    .provider_options(
-        ProviderOptions::new().set("anthropic", "fallbacks", json!("default")),
-    )
+    .provider_options(options)
     .await?;
 ```
 
