@@ -76,15 +76,16 @@ impl Middleware for RequireScopes {
     async fn handle(&self, request: Request, next: Next) -> Result<Response> {
         let (Requirement::All(required) | Requirement::Any(required)) = &self.0;
         let guarded = request.extension::<super::ErasedRequestUser>().is_some();
-        let scopes = if guarded {
-            request.extension::<Scopes>().cloned().unwrap_or(Scopes::All)
+        let (scopes, challenge_bearer) = if guarded {
+            (request.extension::<Scopes>().cloned().unwrap_or(Scopes::All), false)
         } else {
-            registry(&request)
-                .await?
+            let registry = registry(&request).await?;
+            let scopes = registry
                 .guard()?
                 .scopes(&request)
                 .await?
-                .ok_or_else(|| super::middleware::reject_guest_without_scopes(request.parts(), required))?
+                .ok_or_else(|| super::middleware::reject_guest_for_scopes(request.parts(), required))?;
+            (scopes, registry.token_resource(request.parts()).is_some())
         };
         let allowed = match &self.0 {
             Requirement::All(required) => required.iter().all(|scope| scopes.allows(scope)),
@@ -92,7 +93,7 @@ impl Middleware for RequireScopes {
         };
         if !allowed {
             let error = crate::abort_with(403, "Invalid scope provided.");
-            if guarded {
+            if !challenge_bearer {
                 return Err(error);
             }
             return Err(error.with_header(

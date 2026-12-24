@@ -120,12 +120,11 @@ pub fn unauthenticated() -> Error {
 /// A request guard supplies its own challenge, even when the application also accepts personal access tokens.
 #[track_caller]
 pub(super) fn reject_guest(parts: &Parts) -> Error {
-    reject_guest_without_scopes(parts, &[])
+    reject_guest_for_scopes(parts, &[])
 }
 
-/// Rejects a guest on a route that needs `scopes`, which the challenge names.
 #[track_caller]
-pub(super) fn reject_guest_without_scopes(parts: &Parts, scopes: &[String]) -> Error {
+pub(super) fn reject_guest_for_scopes(parts: &Parts, scopes: &[String]) -> Error {
     #[cfg(feature = "database")]
     if parts.extensions.get::<super::ErasedGuestUser>().is_none()
         && let Some(registry) = built_registry(parts)
@@ -451,6 +450,9 @@ impl<G: RequestGuard> Middleware for AuthenticateVia<G> {
             .extension::<RequestUser<G::User>>()
             .is_some_and(|user| user.acting_as)
         {
+            #[cfg(feature = "database")]
+            request.extensions_mut().remove::<super::Scopes>();
+
             match self.authenticate(&mut request).await? {
                 Some(user) => {
                     forget_cached::<G::User>(&request);
@@ -529,11 +531,19 @@ pub struct RequireVerifiedEmail;
 impl Middleware for RequireVerifiedEmail {
     async fn handle(&self, request: Request, next: Next) -> Result<Response> {
         let registry = registry(&request).await?;
+        #[cfg(feature = "database")]
+        let token_route = request.extension::<super::ErasedRequestUser>().is_none()
+            && registry.token_resource(request.parts()).is_some();
+        #[cfg(not(feature = "database"))]
+        let token_route = false;
 
         let notice = match registry.guard()?.email_verified(&request).await? {
             Some(true) => return Ok(next.run(request).await),
             None => return Err(reject_guest(request.parts())),
-            Some(false) => registry.pages.verification_notice.filter(|_| !request.expects_json()),
+            Some(false) => registry
+                .pages
+                .verification_notice
+                .filter(|_| !token_route && !request.expects_json()),
         };
         let Some(notice) = notice else {
             return Err(crate::abort_with(403, "Your email address is not verified."));

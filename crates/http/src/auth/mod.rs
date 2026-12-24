@@ -787,16 +787,15 @@ impl Registry {
     #[cfg(feature = "database")]
     fn token_resource(&self, parts: &http::request::Parts) -> Option<TokenResource> {
         use crate::routing::{CurrentRoute, Group};
-        use crate::session::Session;
-        if self.tokens.is_none() && self.issuer.is_none() {
+        let extensions = &parts.extensions;
+        if (self.tokens.is_none() && self.issuer.is_none()) || extensions.get::<crate::session::Session>().is_some() {
             return None;
         }
-        let extensions = &parts.extensions;
         let (group, has_domain) =
             CurrentRoute::with_from_parts(parts, |route| (route.group(), route.domain().is_some())).unzip();
         match group {
             Some(Some(Group::Api)) => Some(TokenResource::Api),
-            Some(None) if extensions.get::<Session>().is_none() => {
+            Some(None) => {
                 let uri = extensions
                     .get::<axum::extract::OriginalUri>()
                     .map_or(&parts.uri, |original| &original.0);
@@ -808,9 +807,9 @@ impl Registry {
                     path.to_owned()
                 }))
             }
-            // Global middleware run before the route is known, and a user they load from a token would stay...
-            // logged in on a `web` route...
-            Some(None | Some(Group::Web)) | None => None,
+            // Global middleware run before the route is known, and a user they load from a token would...
+            // stay logged in on a `web` route...
+            Some(Some(Group::Web)) | None => None,
         }
     }
 
