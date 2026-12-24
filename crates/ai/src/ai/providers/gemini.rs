@@ -1436,6 +1436,7 @@ impl GeminiStreamState {
             finish_reason,
             raw_finish_reason,
             usage,
+            raw_usage: interaction["usage"].clone(),
             provider: self.provider.clone(),
             model: self.model.clone(),
             response_id,
@@ -1530,6 +1531,7 @@ fn parse_response(provider: &str, fallback_model: &str, payload: &Value, stored:
         finish_reason,
         raw_finish_reason,
         usage,
+        raw_usage: payload["usage"].clone(),
         provider: provider.to_owned(),
         model: payload
             .get("model")
