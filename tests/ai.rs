@@ -28,10 +28,6 @@ fn test_app() -> Application {
         .create()
 }
 
-// ---------------------------------------------------------------------------
-// 1. Prompts, agents, fakes, and structured output
-// ---------------------------------------------------------------------------
-
 #[derive(Default)]
 struct SupportAgent {
     tenant_id: u64,
@@ -127,7 +123,6 @@ async fn fake_prevent_stray_prompts_rejects_unscripted_agents() {
 
 #[tokio::test]
 async fn structured_output_schema_validation_and_retry_once() {
-    // Verify generated JSON Schema shape first...
     let schema = TicketTriage::schema();
     assert_eq!(schema["type"], "object");
     assert_eq!(schema["additionalProperties"], false);
@@ -198,10 +193,6 @@ async fn ad_hoc_agent_with_structured_output() {
     })
     .await;
 }
-
-// ---------------------------------------------------------------------------
-// 2. Tools: #[tool], agent binding, DI, concurrency, errors, repair, client tools
-// ---------------------------------------------------------------------------
 
 #[derive(Clone)]
 struct BillingService {
@@ -282,7 +273,6 @@ async fn tool_binding_injection_safe_errors_and_direct_call() {
             counter: Arc::new(AtomicUsize::new(0)),
         };
 
-        // Direct unit-test invocation of a `#[tool]` function without touching any model!
         let direct = lookup_order(
             &agent,
             Inject::from(Arc::new(BillingService {
@@ -298,7 +288,6 @@ async fn tool_binding_injection_safe_errors_and_direct_call() {
         assert_eq!(direct["prefix"], "DIRECT");
         assert_eq!(direct["order_id"], 42);
 
-        // Full multi-step tool loop with parallel calls + safe error handling...
         let fake = ai::fake().script::<OpsAgent>([
             Reply::calls(vec![
                 ("lookup_order".into(), json!({ "order_id": 7 })),
@@ -437,10 +426,6 @@ async fn other_tasks_stay_out_of_a_waiting_agents_spans() {
         .await;
 }
 
-// ---------------------------------------------------------------------------
-// 3. Loop customization: prepare_step, StepMiddleware, Stop, prune_messages
-// ---------------------------------------------------------------------------
-
 struct ShortCircuitCache {
     cached_reply: String,
     completed: Arc<AtomicUsize>,
@@ -571,10 +556,6 @@ async fn declarative_stop_conditions_set_stopped_by() {
     })
     .await;
 }
-
-// ---------------------------------------------------------------------------
-// 4. Tool approvals: pause, approve, edit, reject, mismatch 409
-// ---------------------------------------------------------------------------
 
 #[derive(Default)]
 struct RefundAgent {
@@ -956,10 +937,6 @@ async fn unparsed_arguments_are_repaired_before_approval_when_no_parameter_is_re
     .await;
 }
 
-// ---------------------------------------------------------------------------
-// 5. Steering
-// ---------------------------------------------------------------------------
-
 #[tokio::test]
 async fn live_steering_delivers_queued_followup_task() {
     let app = test_app();
@@ -977,10 +954,6 @@ async fn live_steering_delivers_queued_followup_task() {
     })
     .await;
 }
-
-// ---------------------------------------------------------------------------
-// 6. Streaming: Event<T>, SSE, Vercel UI stream, AG-UI, and broadcast
-// ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn streaming_events_sse_vercel_ag_ui_and_broadcast() {
@@ -1063,10 +1036,6 @@ async fn streaming_events_sse_vercel_ag_ui_and_broadcast() {
     })
     .await;
 }
-
-// ---------------------------------------------------------------------------
-// 7. Wire-level provider adapters (Anthropic, OpenAI, OpenAI-compatible), failover & custom driver
-// ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn anthropic_wire_adapter_sends_expected_request_and_parses_json_and_sse() {
@@ -3370,10 +3339,6 @@ async fn custom_provider_driver_registered_via_app_ai_extend() {
     .await;
 }
 
-// ---------------------------------------------------------------------------
-// 8. Database conversations (SQLite)
-// ---------------------------------------------------------------------------
-
 #[cfg(feature = "database-sqlite")]
 #[tokio::test]
 async fn database_conversations_persist_turns_and_enforce_ownership() {
@@ -3560,12 +3525,6 @@ async fn database_conversations_persist_turns_and_enforce_ownership() {
     .await;
 }
 
-// ---------------------------------------------------------------------------
-// 8b. Ergonomics: declarative struct `#[ai::agent]`, infallible `#[ai::tool]`,
-//     mixed `ai::tools![...]`, single-item `.tool`/`.stop_when`/`.middleware`/
-//     `without_any_tools()`, `Response` Display/AsRef/IntoResponse, typed `Agent::fake()`
-// ---------------------------------------------------------------------------
-
 /// Multiply two integers without returning a `Result`.
 #[ai::tool]
 async fn multiply_infallible(a: i64, b: i64) -> i64 {
@@ -3708,10 +3667,6 @@ async fn ergonomics_declarative_agent_infallible_tools_single_items_and_typed_fa
     })
     .await;
 }
-
-// ---------------------------------------------------------------------------
-// 9. Live OpenAI Responses API smoke test (ignored by default; needs OPENAI_API_KEY)
-// ---------------------------------------------------------------------------
 
 #[derive(Default)]
 struct LiveMathAgent;
@@ -4848,10 +4803,6 @@ async fn attachment_helpers_resolve_base_path_storage_disk_and_overrides() {
     })
     .await;
 }
-
-// ---------------------------------------------------------------------------
-// Embeddings
-// ---------------------------------------------------------------------------
 
 fn encode_f32_base64(values: &[f32]) -> String {
     use base64::Engine as _;
@@ -7013,12 +6964,10 @@ async fn transcription_openai_gemini_eleven_and_failover() {
             .unwrap_err();
         assert!(err.to_string().contains("diarization"), "unexpected error: {err}");
 
-        // OpenAI plain transcription
         let oai = ai::transcribe(sample.clone()).language("en").await.unwrap();
         assert_eq!(oai.text, "Hello from OpenAI");
         assert_eq!(oai.usage.audio_seconds, Some(3.5));
 
-        // OpenAI diarized transcription
         let oai_diarized = ai::transcribe(sample.clone())
             .diarize()
             .model("gpt-4o-transcribe-diarize")
@@ -7173,7 +7122,6 @@ async fn media_fakes_and_direct_uploaded_file_attachments_work_across_ai_sdk() {
         classifications.assert_classified_times(1);
         prompts.assert_prompted::<ai::AnonymousAgent>(|r| r.text == "Describe this");
 
-        // Stray prevention works on all three media fakes
         let strict_img = ai::fake_images().prevent_stray_images();
         strict_img.assert_nothing_generated();
         assert!(ai::image("unscripted").await.is_err());
@@ -8066,7 +8014,6 @@ async fn anthropic_and_openai_sampling_tool_choice_none_citations_and_cloud_422(
             .await
             .expect("openai sync failed");
 
-        // Verify wire request bodies.
         let recorded = http_fake.recorded();
         let ant_body: Value = serde_json::from_slice(recorded[0].0.body()).unwrap();
         assert!(ant_body.get("temperature").is_none(), "Claude 5.x must omit temperature: {ant_body}");
