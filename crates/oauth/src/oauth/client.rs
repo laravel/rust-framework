@@ -21,7 +21,7 @@ use crate::time::Timestamp;
 
 pub(super) const TABLE: &str = "oauth_clients";
 
-/// The longest client ID and redirect URI the tables hold.
+/// The longest client ID the tables hold.
 pub(super) const MAX_ID: usize = 255;
 
 /// How an app became a client.
@@ -203,15 +203,14 @@ impl Client {
                 .filter(col("id").eq(&self.id))
                 .update(values! { revoked_at: crate::now().timestamp() })
                 .await?;
-            let grants = db::table(super::grant::TABLE).filter(col("client_id").eq(&self.id));
+            // Grants before their tokens, in the order that a refresh locks them...
+            let grants = super::grant::table().filter(col("client_id").eq(&self.id));
+            let ids: Vec<String> = grants.clone().lock_for_update().pluck("id").await?;
             db::table(super::token::TABLE)
-                .filter(col("grant_id").is_in(grants.select(["id"])))
+                .filter(col("grant_id").is_in(ids))
                 .delete()
                 .await?;
-            db::table(super::grant::TABLE)
-                .filter(col("client_id").eq(&self.id))
-                .delete()
-                .await?;
+            grants.delete().await?;
 
             Ok(())
         })
@@ -251,6 +250,16 @@ impl Client {
                 ["id"],
                 ["name", "redirect_uris", "metadata", "updated_at"],
             )
+            .await?;
+
+        Ok(())
+    }
+
+    /// Restart the time that the client may go without users before `oauth:prune` deletes it.
+    pub(super) async fn touch(&self) -> Result<()> {
+        Self::query()
+            .filter(col("id").eq(&self.id))
+            .update(values! { updated_at: crate::now().timestamp() })
             .await?;
 
         Ok(())

@@ -344,12 +344,10 @@ pub(super) async fn exchange(
                 )));
             }
         }
-        let scopes = match check(&presented, &stored)? {
-            Ok(scopes) => scopes,
-            Err(refusal) => return Ok(Err(refusal)),
-        };
-
-        if stored.used_at.is_some() {
+        let checked = check(&presented, &stored)?;
+        // Whoever copied a code still needs its verifier to log the client out, but a refresh token is
+        // enough, whatever scopes come with it...
+        if stored.used_at.is_some() && (checked.is_ok() || kind == Kind::Refresh) {
             tokens()
                 .filter(col("family").eq(&stored.family))
                 .filter(col("used_at").is_null())
@@ -358,6 +356,10 @@ pub(super) async fn exchange(
             tracing::warn!(client = %client.id, grant = %grant.id, "An OAuth code or refresh token was used twice");
             return Ok(Err(unknown()));
         }
+        let scopes = match checked {
+            Ok(scopes) => scopes,
+            Err(refusal) => return Ok(Err(refusal)),
+        };
         tokens()
             .filter(col("id").eq(stored.id))
             .update(values! { used_at: now })

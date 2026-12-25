@@ -122,15 +122,12 @@ impl Grant {
     /// Fails when the grant can't be deleted.
     pub async fn revoke(&self) -> Result<()> {
         db::transaction(async |_| {
+            // The client comes first, as in an approval, so the two can't deadlock...
+            self.client.touch().await?;
             table().filter(col("id").eq(&self.id)).delete().await?;
             db::table(token::TABLE)
                 .filter(col("grant_id").eq(&self.id))
                 .delete()
-                .await?;
-            // `oauth:prune` counts an app's time without users from here...
-            Client::query()
-                .filter(col("id").eq(&self.client.id))
-                .update(values! { updated_at: crate::now().timestamp() })
                 .await?;
 
             Ok(())
@@ -212,21 +209,29 @@ impl Record {
         resource: &TokenResource,
         scopes: &[String],
     ) -> Result<(Self, bool)> {
-        let created = table()
-            .insert_or_ignore(values! {
-                id: crate::str::ulid().to_string(),
-                user_id: user_id,
-                client_id: client_id,
-                resource: stored_resource(resource),
-                scopes: "[]",
-                created_at: super::stored_now()?,
-            })
+        let id = crate::str::ulid().to_string();
+        let now = super::stored_now()?;
+        // An upsert also locks a grant that exists, so nothing can delete it before the code is stored...
+        table()
+            .upsert(
+                [values! {
+                    id: &id,
+                    user_id: user_id,
+                    client_id: client_id,
+                    resource: stored_resource(resource),
+                    scopes: "[]",
+                    created_at: now,
+                    updated_at: now,
+                }],
+                ["user_id", "client_id", "resource"],
+                ["updated_at"],
+            )
             .await?;
         let mut grant = Self::matching(user_id, client_id, resource)
             .lock_for_update()
             .first::<Self>()
             .await?
-            .ok_or_else(|| fail("the OAuth grant was revoked while the user approved it"))?;
+            .ok_or_else(|| fail("the OAuth grant wasn't stored"))?;
         for scope in scopes {
             if !grant.scopes.contains(scope) {
                 grant.scopes.push(scope.clone());
@@ -237,7 +242,9 @@ impl Record {
             .update(values! { scopes: serde_json::to_string(&grant.scopes)? })
             .await?;
 
-        Ok((grant, created > 0))
+        let created = grant.id == id;
+
+        Ok((grant, created))
     }
 
     pub(super) async fn load(self) -> Result<Option<Grant>> {
