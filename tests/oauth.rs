@@ -736,7 +736,8 @@ async fn a_token_for_a_route_does_not_work_on_another_host() -> laravel::Result<
 }
 
 #[tokio::test]
-async fn an_approved_client_skips_the_page_only_when_no_other_program_can_pose_as_it() -> laravel::Result<()> {
+async fn an_approved_client_skips_the_page_only_when_you_created_it_and_nothing_can_pose_as_it() -> laravel::Result<()>
+{
     let (app, taylor, abigail) = start(configure()).await?;
     app.scope(async || {
         let website = public_client("https://partner.example/callback").await?;
@@ -763,6 +764,29 @@ async fn an_approved_client_skips_the_page_only_when_no_other_program_can_pose_a
             }
             let again = app.get(request.url()).acting_as(&taylor).await;
             assert_eq!(again.header("location").is_some(), skips, "{:?}", client.redirect_uris);
+        }
+
+        let _claude = oauth::fake().client(CLAUDE, claude());
+        let form = json!({
+            "client_name": "Claude",
+            "redirect_uris": [CLAUDE_CALLBACK, "https://attacker.example/steal"],
+            "token_endpoint_auth_method": "none",
+        });
+        let registered = app.post("/oauth/register").json(form).await.json();
+        for (id, next) in [
+            (CLAUDE, CLAUDE_CALLBACK),
+            (
+                registered["client_id"].as_str().unwrap(),
+                "https://attacker.example/steal",
+            ),
+        ] {
+            let approved = oauth::authorize(id).redirect_uri(CLAUDE_CALLBACK);
+            approved.approve(&app, &taylor).await?;
+            app.get(oauth::authorize(id).redirect_uri(next).url())
+                .acting_as(&taylor)
+                .await
+                .assert_ok()
+                .assert_see("Approve");
         }
 
         let request = oauth::authorize(&website);

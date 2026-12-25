@@ -330,7 +330,10 @@ If your application speaks [other languages](localization.md), `laravel lang:pub
 <a name="when-the-page-is-skipped"></a>
 ### When the page is skipped
 
-A user who already approved an app for the same resource and scopes goes straight back to it. Laravel does this only if no other program can pose as the app, which means that the app has a secret or returns to an `https` address. Mobile and command-line apps ask every time.
+A user who already approved an app for the same resource and scopes goes straight back to it, but only if:
+
+- You created the app. An app that registered itself, such as Claude, also chose where users go next, so the page shows it every time.
+- No other program can pose as the app, because it has a secret or returns to an `https` address. Your own mobile and command-line apps ask every time.
 
 <a name="connected-apps"></a>
 ## Connected apps

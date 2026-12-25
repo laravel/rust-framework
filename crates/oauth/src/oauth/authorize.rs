@@ -246,12 +246,15 @@ impl Authorization {
         Ok((scopes, resource, code_challenge.to_owned()))
     }
 
-    /// Whether only this client can receive the code. Any program on the user's computer can listen
-    /// on a loopback address or register a URI scheme, so a client without a secret can be another
-    /// program that uses its ID (RFC 8252 §8.6).
+    /// Whether you chose where the code goes, and only this client can receive it there. A client that
+    /// registered itself also chose its redirect URIs, so the user has to see each one. Any program on
+    /// the user's computer can listen on a loopback address or register a URI scheme, so a client
+    /// without a secret can be another program that uses its ID (RFC 8252 §8.6).
     fn proves_identity(&self) -> bool {
-        !self.client.is_public()
-            || Url::parse(&self.redirect_uri).is_ok_and(|uri| uri.scheme() == "https" && !client::is_loopback(&uri))
+        self.client.registration == Registration::App
+            && (!self.client.is_public()
+                || Url::parse(&self.redirect_uri)
+                    .is_ok_and(|uri| uri.scheme() == "https" && !client::is_loopback(&uri)))
     }
 
     async fn is_approved(&self, user_id: &str) -> Result<bool> {
