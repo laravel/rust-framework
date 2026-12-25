@@ -113,7 +113,20 @@ A web page at another origin also needs [CORS](routing.md#cors) headers to read 
 <a name="authentication"></a>
 ### Authentication
 
-Clients such as Claude log in with OAuth. Turn on Laravel's [OAuth server](oauth.md) with the `oauth` feature, and add `RequireScopes` to the route `servers.web` returns:
+A server is open to anyone until you add middleware to the route that `servers.web` returns. Choose how clients prove who they act for:
+
+| Credential | Use it when | Middleware |
+| --- | --- | --- |
+| [OAuth token](#oauth) | Clients such as Claude log in by themselves | `RequireScopes` |
+| [Personal access token](#personal-access-tokens) | A user pastes a token into their client | `RequireScopes` |
+| [JWT, or your own credential](#jwts) | Another service already issues it | `Authenticate::via` |
+
+Laravel's OAuth and personal access tokens aren't JWTs. They're random strings that Laravel looks up by their hash on each request, so revoking one stops it at once. A server accepts both kinds without extra setup.
+
+<a name="oauth"></a>
+#### OAuth
+
+Turn on Laravel's [OAuth server](oauth.md) with the `oauth` feature, and add `RequireScopes` to the route:
 
 ```rust
 use laravel::auth::RequireScopes;
@@ -129,7 +142,14 @@ use laravel::auth::RequireScopes;
 })
 ```
 
-That's all a client needs. It calls the server, learns from the `401` response where to log in and which scopes to ask for, and sends the user to approve it. The token it gets works only for this server. Users paste your server's URL into their client, with nothing else to configure.
+Users paste your server's URL into their client, with nothing else to configure:
+
+1. The client calls the server and gets a `401` response, which says where to log in and which scopes to ask for.
+2. The client registers itself with your application, then opens the approval page in the user's browser.
+3. The user logs in and approves the client.
+4. The client calls the server with its access token, and refreshes the token when it expires.
+
+The token works only for this server, not for your API or another MCP server. You may let users see and disconnect their clients on a [settings page](oauth.md#connected-apps).
 
 The middleware decides who may call the server. To limit one tool, check the scope with [`when`](#conditional-tools), and the tool is hidden from clients without it:
 
@@ -149,13 +169,72 @@ async fn can_import(auth: Auth<User>) -> laravel::Result<bool> {
 }
 ```
 
-The same middleware accepts [personal access tokens](api-authentication.md), for a client whose user pastes a token into its settings. For your own credentials, use a [request guard](authentication.md#request-guards):
+<a name="personal-access-tokens"></a>
+#### Personal access tokens
+
+If your users only connect their own scripts or editors, you don't need OAuth. Turn on [personal access tokens](api-authentication.md) with `auth.tokens()`, and create one with the scopes the server needs:
+
+```rust
+use laravel::auth::PersonalAccessToken;
+
+let token = PersonalAccessToken::create(&user, "Cursor")
+    .scopes(["weather:read"])
+    .await?;
+
+token.plain_text(); // show it to the user once
+```
+
+The user adds it to their client's settings as an `Authorization: Bearer` header. `RequireScopes`, `when`, and `token_can` work as they do for OAuth. Unlike an OAuth token, a personal access token isn't tied to one server: it works wherever its scopes allow, and without `scopes` it has every scope.
+
+<a name="jwts"></a>
+#### JWTs and your own credentials
+
+To accept a credential that another service issues, write a [request guard](authentication.md#request-guards). This one checks a JWT with the [`jsonwebtoken`](https://docs.rs/jsonwebtoken) crate:
+
+```rust
+use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode};
+use laravel::auth::RequestGuard;
+use laravel::container::singleton;
+use laravel::prelude::*;
+use serde::Deserialize;
+
+use crate::models::User;
+
+#[singleton]
+pub struct CompanyTokens;
+
+#[derive(Deserialize)]
+struct Claims {
+    sub: i64,
+}
+
+impl RequestGuard for CompanyTokens {
+    type User = User;
+
+    async fn user(&self, request: &mut Request) -> laravel::Result<Option<User>> {
+        let key = DecodingKey::from_rsa_pem(include_bytes!("../../company.pem"))?;
+        let mut validation = Validation::new(Algorithm::RS256);
+        validation.set_issuer(&["https://login.example.com"]);
+        validation.set_audience(&["https://example.com/mcp/weather"]);
+        validation.set_required_spec_claims(&["exp", "iss", "aud"]);
+
+        let token = request.bearer_token().unwrap_or_default();
+        let Ok(token) = decode::<Claims>(token, &key, &validation) else {
+            return Err(laravel::abort(401).with_header("WWW-Authenticate", "Bearer"));
+        };
+
+        User::find(token.claims.sub).await
+    }
+}
+```
 
 ```rust
 servers
     .web("/mcp/weather", weather::server)
-    .middleware(Authenticate::via::<ApiKeys>());
+    .middleware(Authenticate::via::<CompanyTokens>());
 ```
+
+Always check the audience. Otherwise a token issued for another service works on yours. A JWT stays valid until it expires, so your application can't revoke it early.
 
 <a name="tools"></a>
 ## Tools
