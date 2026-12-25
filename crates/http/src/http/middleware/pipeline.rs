@@ -7,7 +7,7 @@ use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::task::{Context, Poll};
+use std::task::{Context, Poll, ready};
 
 use axum::response::IntoResponse;
 use axum::routing::{MethodRouter, Route};
@@ -429,25 +429,16 @@ impl Future for ChainFuture {
     type Output = std::result::Result<axum::response::Response, Infallible>;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        // SAFETY: we never move `fut` out of `self`; each inner future is structurally pinned.
-        match unsafe { &mut self.get_unchecked_mut().0 } {
-            ChainFutureInner::Immediate(response) => Poll::Ready(Ok(response.take().expect("polled after completion"))),
-            ChainFutureInner::Direct { fut, after } => match unsafe { Pin::new_unchecked(fut) }.poll(cx) {
-                Poll::Pending => Poll::Pending,
-                Poll::Ready(Ok(mut response)) => {
-                    after.apply_reverse(response.headers_mut());
-                    Poll::Ready(Ok(response))
-                }
-                Poll::Ready(Err(never)) => match never {},
-            },
-            ChainFutureInner::Async { fut, after } => match fut.as_mut().poll(cx) {
-                Poll::Pending => Poll::Pending,
-                Poll::Ready(mut response) => {
-                    after.apply_reverse(response.headers_mut());
-                    Poll::Ready(Ok(response))
-                }
-            },
-        }
+        let (mut response, after) = match &mut self.get_mut().0 {
+            ChainFutureInner::Immediate(response) => {
+                return Poll::Ready(Ok(response.take().expect("polled after completion")));
+            }
+            ChainFutureInner::Direct { fut, after } => (ready!(Pin::new(fut).poll(cx))?, after),
+            ChainFutureInner::Async { fut, after } => (ready!(fut.as_mut().poll(cx)), after),
+        };
+
+        after.apply_reverse(response.headers_mut());
+        Poll::Ready(Ok(response))
     }
 }
 
