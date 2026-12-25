@@ -99,21 +99,22 @@ impl Middleware for RequireScopes {
             let registry = super::services(&request.parts().extensions)?
                 .resolve::<Registry>()
                 .await?;
-            if !registry.accepts_tokens(&request.parts().extensions) {
+            if !registry.accepts_tokens(request.parts()) {
                 return Err(error);
             }
             return Err(error.with_header(
                 http::header::WWW_AUTHENTICATE,
-                challenge(Some("insufficient_scope"), required),
+                registry.challenge(request.parts(), Some("insufficient_scope"), required),
             ));
         }
         Ok(next.run(request).await)
     }
 }
 
-/// A `Bearer` challenge with an error code and the scopes that the route needs. The scopes are
-/// separated by spaces inside a quoted string, so it names none when one can't be written there.
-pub(super) fn challenge(error: Option<&str>, scopes: &[String]) -> String {
+/// A `Bearer` challenge with an error code, an issuer's own parameter, and the scopes that the
+/// route needs. The scopes are separated by spaces inside a quoted string, so it names none when
+/// one can't be written there.
+pub(super) fn challenge(error: Option<&str>, parameter: Option<String>, scopes: &[String]) -> String {
     let nameable = |scope: &String| {
         !scope.is_empty()
             && scope
@@ -124,6 +125,7 @@ pub(super) fn challenge(error: Option<&str>, scopes: &[String]) -> String {
     if let Some(error) = error {
         parameters.push(format!(r#"error="{error}""#));
     }
+    parameters.extend(parameter);
     if !scopes.is_empty() && scopes.iter().all(nameable) {
         parameters.push(format!(r#"scope="{}""#, scopes.join(" ")));
     }

@@ -1109,9 +1109,20 @@ fn register(
         )));
     }
 
-    let (auth, auth_problems) = std::mem::take(&mut registrar.auth)
+    #[cfg(feature = "oauth")]
+    let oauth = crate::oauth::install(&mut registrar);
+    #[cfg_attr(
+        not(feature = "oauth"),
+        expect(unused_mut, reason = "only OAuth adds problems of its own")
+    )]
+    let (auth, mut auth_problems) = std::mem::take(&mut registrar.auth)
         .finish()
         .map_err(StartupError::Auth)?;
+    #[cfg(feature = "oauth")]
+    if let Some(oauth) = oauth {
+        auth_problems.extend(oauth.__problems(auth.pages.login.is_some()));
+        registrar.part(oauth);
+    }
     let auth_pages = auth.pages;
     let auth = Arc::new(auth);
     registrar.instance_as::<dyn crate::http::identity::Identify>(Arc::clone(&auth) as _);

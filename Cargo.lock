@@ -2481,6 +2481,7 @@ dependencies = [
  "laravel-rust-macros",
  "laravel-rust-model-macros",
  "laravel-rust-notifications",
+ "laravel-rust-oauth",
  "laravel-rust-queue",
  "laravel-rust-queue-macros",
  "laravel-rust-redis",
@@ -2986,6 +2987,33 @@ dependencies = [
  "tracing",
  "url",
  "uuid",
+]
+
+[[package]]
+name = "laravel-rust-oauth"
+version = "0.5.0"
+dependencies = [
+ "axum",
+ "base64 0.23.1",
+ "clap",
+ "futures-util",
+ "hex",
+ "http",
+ "jiff",
+ "laravel-rust",
+ "laravel-rust-cache",
+ "laravel-rust-client",
+ "laravel-rust-console",
+ "laravel-rust-core",
+ "laravel-rust-database",
+ "laravel-rust-http",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "subtle",
+ "tokio",
+ "tracing",
+ "url",
 ]
 
 [[package]]
