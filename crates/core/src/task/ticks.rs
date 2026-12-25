@@ -342,7 +342,7 @@ pub fn start(context: &Context, host: Host) {
         return;
     }
     let ticks = registered(app);
-    let execution = Execution::current();
+    let execution = Context::current().and_then(|context| context.local::<execution::Running>().0.get().cloned());
     let loops = (0..ticks.ticks.len())
         .map(|index| tokio::spawn(repeat(Arc::clone(&ticks), index, Arc::clone(app), execution.clone())))
         .collect();

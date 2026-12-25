@@ -1,4 +1,4 @@
-//! The command or job that a context runs, and the trace ID that Laravel Cloud knows it by.
+//! The request, command, or job that is running, and the trace ID that Laravel Cloud knows it by.
 
 use std::sync::{Arc, OnceLock};
 
@@ -14,6 +14,9 @@ pub struct Running(pub OnceLock<Arc<Execution>>);
 
 #[derive(Debug)]
 pub enum Execution {
+    /// The request's context, which already holds the request. Recording this in that context's
+    /// [`Running`] would keep the context alive forever.
+    Request(Context),
     Command {
         trace_id: String,
         started_at: Timestamp,
@@ -46,34 +49,28 @@ impl Execution {
         }
     }
 
-    pub fn current() -> Option<Arc<Self>> {
-        Self::of(&Context::current()?)
+    /// The nearest execution that the current code runs for, from the current context through its
+    /// parents.
+    pub(crate) fn enclosing() -> Option<Arc<Self>> {
+        std::iter::successors(Context::current(), Context::parent).find_map(|context| {
+            if context.request().is_some() {
+                return Some(Arc::new(Self::Request(context)));
+            }
+
+            context.local::<Running>().0.get().cloned()
+        })
     }
 
-    pub(crate) fn of(context: &Context) -> Option<Arc<Self>> {
-        context.local::<Running>().0.get().cloned()
-    }
-
-    pub(crate) fn trace_id(&self) -> &str {
+    /// `None` for a request without a `Cloud-Request-ID` header.
+    pub(crate) fn trace_id(&self) -> Option<&str> {
         match self {
-            Self::Command { trace_id, .. } | Self::Job { trace_id, .. } => trace_id,
+            Self::Request(context) => context.request()?.cloud_request_id(),
+            Self::Command { trace_id, .. } | Self::Job { trace_id, .. } => Some(trace_id),
         }
     }
 }
 
-/// The context of the request, command, or job that the current code runs for: the nearest that is a
-/// request or has an [`Execution`], from the current one through its parents.
-pub(crate) fn enclosing_context() -> Option<Context> {
-    std::iter::successors(Context::current(), Context::parent)
-        .find(|context| context.request().is_some() || Execution::of(context).is_some())
-}
-
 /// The trace ID of what is running, which the jobs it dispatches carry.
 pub fn trace_id() -> Option<String> {
-    let context = enclosing_context()?;
-
-    match context.request() {
-        Some(request) => request.cloud_request_id().map(str::to_owned),
-        None => Execution::of(&context).map(|execution| execution.trace_id().to_owned()),
-    }
+    Execution::enclosing()?.trace_id().map(str::to_owned)
 }

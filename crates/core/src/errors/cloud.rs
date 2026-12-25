@@ -12,7 +12,7 @@ use serde_json::{Map, Value, json};
 
 use crate::config::Config;
 use crate::config::cloud::ErrorMonitoring;
-use crate::context::execution::{Execution, enclosing_context};
+use crate::context::execution::Execution;
 use crate::context::{Context, Internals as _, RequestState};
 use crate::error::{Error, Frame};
 use crate::foundation::cloud::Socket;
@@ -93,7 +93,6 @@ impl CloudReporter {
 
     fn event(&self, error: &Error) -> Value {
         let context = Context::current();
-        let enclosing = enclosing_context();
 
         // `_cloud_event` comes first: Laravel Cloud picks events out of the socket by that prefix...
         let mut event = json!({
@@ -102,13 +101,13 @@ impl CloudReporter {
             "timestamp": timestamp(crate::clock::system_timestamp()),
             "laravel_context": context.as_ref().map(|context| context.values().logged.clone()).unwrap_or_default(),
         });
-        if let Some(request) = enclosing.as_ref().and_then(|context| context.request()) {
-            event["trace_id"] = request.cloud_request_id().into();
-            event["execution_type"] = "request".into();
-            event["execution_context"] = self.request_context(request);
-        } else if let Some(execution) = enclosing.as_ref().and_then(Execution::of) {
+        if let Some(execution) = Execution::enclosing() {
             event["trace_id"] = execution.trace_id().into();
             match &*execution {
+                Execution::Request(context) => {
+                    event["execution_type"] = "request".into();
+                    event["execution_context"] = context.request().map(|request| self.request_context(request)).into();
+                }
                 Execution::Command {
                     started_at, name, line, ..
                 } => {
