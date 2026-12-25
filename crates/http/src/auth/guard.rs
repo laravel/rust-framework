@@ -786,7 +786,7 @@ impl<U: Authenticatable> Auth<U> {
                 .await?;
         }
 
-        self.log_out(state)?;
+        self.clear_session(state)?;
         if let Some(user) = user {
             emit(LoggedOut { user }).await;
         }
@@ -807,7 +807,7 @@ impl<U: Authenticatable> Auth<U> {
         let state = self.stateful("logout_current_device")?;
         let user = self.user().await?;
 
-        self.log_out(state)?;
+        self.clear_session(state)?;
         if let Some(user) = user {
             emit(CurrentDeviceLoggedOut { user }).await;
         }
@@ -930,7 +930,7 @@ impl<U: Authenticatable> Auth<U> {
         let loaded = match &self.current().user {
             #[cfg(feature = "database")]
             Loaded::Token(_, token) => Loaded::Token(updated, Arc::clone(token)),
-            Loaded::Limited(_, abilities) => Loaded::Limited(updated, Arc::clone(abilities)),
+            Loaded::Limited(_, scopes) => Loaded::Limited(updated, Arc::clone(scopes)),
             _ => Loaded::User(updated),
         };
         self.set_user(loaded);
@@ -967,6 +967,38 @@ impl<U: Authenticatable> Auth<U> {
         Ok(())
     }
 
+    async fn limit_login(&self, login: &str, limit: Limit) -> Result<String> {
+        let ip = self.0.ip;
+        let key = format!(
+            "login:{}:{}:{}|{}",
+            limit.max(),
+            limit.millis(),
+            login.trim().ascii().to_lowercase(),
+            ip_network(ip)
+        );
+
+        if let Err(error) = rate_limit::attempt(&key, limit).await? {
+            emit(LoginThrottled {
+                login: login.to_owned(),
+                ip,
+                retry_after: error.retry_after(),
+            })
+            .await;
+
+            let seconds = error.retry_after_seconds();
+            let message = lang::choice!(
+                seconds,
+                "Too many login attempts. Please try again in :seconds second.",
+                "Too many login attempts. Please try again in :seconds seconds.",
+                seconds = seconds,
+            );
+
+            return Err(Error::new(429, InvalidInput::new().with(U::LOGIN_FIELD, message)));
+        }
+
+        Ok(key)
+    }
+
     /// Checks a login and password for [`validate`](Self::validate) and [`attempt`](Self::attempt),
     /// rehashing the password of a valid user when it needs it.
     async fn check_credentials(provider: &dyn Provider<U>, login: &str, password: &Password) -> Result<Checked<U>> {
@@ -992,7 +1024,7 @@ impl<U: Authenticatable> Auth<U> {
         Ok(Checked::Valid(user))
     }
 
-    fn log_out(&self, state: &Stateful<U>) -> Result<()> {
+    fn clear_session(&self, state: &Stateful<U>) -> Result<()> {
         self.forget_remember_cookie(state);
         state.session.invalidate()?;
         let replaced = std::mem::replace(
@@ -1066,34 +1098,29 @@ impl<U: Authenticatable> Auth<U> {
             return Ok(None);
         }
 
-        let user = state.provider.find(&remembered.id).await?.filter(|user| {
+        let Some(user) = state.provider.find(&remembered.id).await?.filter(|user| {
             user.remember_token()
                 .is_some_and(|token| bool::from(token.as_bytes().ct_eq(remembered.token.as_bytes())))
                 && fingerprint_matches(state, user, &remembered.fingerprint)
-        });
+        }) else {
+            self.forget_remember_cookie(state);
+            return Ok(None);
+        };
 
-        match user {
-            Some(user) => {
-                self.start_session(state, &user)?;
-                {
-                    let mut current = self.current();
-                    current.remember_token = Some(remembered.token.clone());
-                    current.via_remember = true;
-                }
-                self.set_user(Loaded::User(Arc::new(user.clone())));
-                emit(LoggedIn {
-                    user: user.clone(),
-                    remember: true,
-                })
-                .await;
-
-                Ok(Some(user))
-            }
-            None => {
-                self.forget_remember_cookie(state);
-                Ok(None)
-            }
+        self.start_session(state, &user)?;
+        {
+            let mut current = self.current();
+            current.remember_token = Some(remembered.token.clone());
+            current.via_remember = true;
         }
+        self.set_user(Loaded::User(Arc::new(user.clone())));
+        emit(LoggedIn {
+            user: user.clone(),
+            remember: true,
+        })
+        .await;
+
+        Ok(Some(user))
     }
 
     fn start_session(&self, state: &Stateful<U>, user: &U) -> Result<()> {
@@ -1344,43 +1371,7 @@ impl<U: Authenticatable> PendingAttempt<'_, U> {
         self.limit = limit;
         self
     }
-}
 
-impl<U: Authenticatable> Auth<U> {
-    async fn limit_login(&self, login: &str, limit: Limit) -> Result<String> {
-        let ip = self.0.ip;
-        let key = format!(
-            "login:{}:{}:{}|{}",
-            limit.max(),
-            limit.millis(),
-            login.trim().ascii().to_lowercase(),
-            ip_network(ip)
-        );
-
-        if let Err(error) = rate_limit::attempt(&key, limit).await? {
-            emit(LoginThrottled {
-                login: login.to_owned(),
-                ip,
-                retry_after: error.retry_after(),
-            })
-            .await;
-
-            let seconds = error.retry_after_seconds();
-            let message = lang::choice!(
-                seconds,
-                "Too many login attempts. Please try again in :seconds second.",
-                "Too many login attempts. Please try again in :seconds seconds.",
-                seconds = seconds,
-            );
-
-            return Err(Error::new(429, InvalidInput::new().with(U::LOGIN_FIELD, message)));
-        }
-
-        Ok(key)
-    }
-}
-
-impl<U: Authenticatable> PendingAttempt<'_, U> {
     async fn run(self) -> Result<U> {
         let state = self.auth.stateful("attempt")?;
         let key = self.auth.limit_login(self.login, self.limit).await?;

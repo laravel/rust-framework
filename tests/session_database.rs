@@ -14,8 +14,8 @@ use laravel::lottery::Lottery;
 use laravel::testing::MakesHttpRequests;
 use laravel::time::ToSpan;
 use serde_json::json;
-use tokio::sync::Notify;
 
+use crate::session_stores::{self, Gate};
 use crate::support::TempDir;
 
 const TABLE: &str = "laravel_sessions";
@@ -63,13 +63,6 @@ impl UserProvider for Users {
     }
 }
 
-/// Holds `/slow` requests after they've read the session, until the test releases them.
-#[derive(Default)]
-struct Gate {
-    started: Notify,
-    release: Notify,
-}
-
 fn create_table(connection: &Connection) -> String {
     let (payload, time) = match connection.driver() {
         db::Driver::MySql | db::Driver::MariaDb => ("MEDIUMTEXT", "DATETIME(6)"),
@@ -110,38 +103,8 @@ async fn application(connection: ConnectionConfig, lottery: Lottery) -> laravel:
         })
         .with_routing(|routing, _| {
             routing.web(|route| {
-                #[derive(serde::Deserialize, laravel::validation::Validate)]
-                struct Remembered {
-                    #[serde(default)]
-                    name: String,
-                }
-                route.post("/remember", |request: Request| async move {
-                    let session = request.session()?;
-                    session.put("name", request.parse::<Remembered>()?.name);
-                    Ok::<_, laravel::Error>(session.id())
-                });
-                route.get("/show", |request: Request| async move {
-                    Ok::<_, laravel::Error>(laravel::http::Json(json!({
-                        "id": request.session()?.id(),
-                        "name": request.session()?.get::<String>("name"),
-                    })))
-                });
-                route.get("/slow", |request: Request| async move {
-                    let gate = laravel::resolve::<Gate>().await?;
-                    gate.started.notify_one();
-                    gate.release.notified().await;
-                    Ok::<_, laravel::Error>(request.session()?.id())
-                });
-                route.post("/login", |request: Request| async move {
-                    let session = request.session()?;
-                    session.regenerate()?;
-                    Ok::<_, laravel::Error>(session.id())
-                });
-                route.post("/logout", |request: Request| async move {
-                    let session = request.session()?;
-                    session.invalidate()?;
-                    Ok::<_, laravel::Error>(session.id())
-                });
+                session_stores::routes(route);
+
                 route.post("/auth/login", |auth: Auth<User>, request: Request| async move {
                     auth.login(&User).await?;
                     Ok::<_, laravel::Error>(request.session()?.id())
@@ -359,14 +322,7 @@ async fn session_contract(app: &Application) -> laravel::Result<()> {
         .await
         .assert_json(json!({ "id": login_id, "name": "Jess" }));
 
-    let gate = app.resolve::<Gate>().await;
-    let (_, new_id) = tokio::join!(app.get("/slow").with_cookies_from(&login), async {
-        gate.started.notified().await;
-        let new_id = app.post("/logout").with_cookies_from(&login).await.text();
-        gate.release.notify_one();
-        new_id
-    });
-    assert_ne!(new_id, login_id);
+    let new_id = session_stores::assert_logout_during_request(app, &login).await;
     let ids = rows(app).await?.into_iter().map(|(id, _)| id).collect::<Vec<_>>();
     assert!(
         ids.contains(&new_id) && !ids.contains(&login_id),

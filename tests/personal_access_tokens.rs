@@ -1000,7 +1000,6 @@ async fn user_token_can_works_in_policies_for_tokens_sessions_and_tests() -> lar
     let read_only = token_for(&app, &taylor, &["orders:read"]).await?;
     let writable = token_for(&app, &taylor, &["orders:update"]).await?;
 
-    // Token with scope and matching owner succeeds; missing scope or wrong owner fails...
     app.post(format!("/api/orders/{}", taylor.id))
         .token(&writable)
         .await
@@ -1014,7 +1013,6 @@ async fn user_token_can_works_in_policies_for_tokens_sessions_and_tests() -> lar
         .await
         .assert_forbidden();
 
-    // Browser session passes user.token_can(..) while still enforcing ownership...
     let session = log_in_on_the_web(&app, &taylor).await;
     app.post(format!("/api/orders/{}", taylor.id))
         .with_cookies_from(&session)
@@ -1025,7 +1023,6 @@ async fn user_token_can_works_in_policies_for_tokens_sessions_and_tests() -> lar
         .await
         .assert_forbidden();
 
-    // Test acting_as with_scopes respects user.token_can(..)...
     app.post(format!("/api/orders/{}", taylor.id))
         .acting_as(&taylor)
         .with_scopes(["orders:read"])
