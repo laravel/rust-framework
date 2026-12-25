@@ -46,6 +46,13 @@ impl MiddlewareConfig {
 #[derive(Clone, Copy)]
 pub(super) struct StatefulGuest;
 
+/// Makes a request that comes without HTTP, such as an MCP client's over stdio, a guest's instead of
+/// one that no guard protects.
+#[doc(hidden)]
+pub fn __mark_guest(extensions: &mut http::Extensions) {
+    extensions.insert(StatefulGuest);
+}
+
 struct StatefulApi(ChainLayer);
 
 impl StatefulApi {

@@ -33,7 +33,7 @@ pub use self::guard::{
 pub use self::guard::{AuthCache, RequestUser, pending_two_factor_code};
 use self::guard::{ErasedGuestUser, ErasedRequestUser};
 #[doc(hidden)]
-pub use self::middleware::unauthenticated;
+pub use self::middleware::{__mark_guest, unauthenticated};
 pub use self::middleware::{
     Authenticate, AuthenticateVia, RedirectIfAuthenticated, RequirePassword, RequireVerifiedEmail,
 };

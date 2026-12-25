@@ -87,6 +87,15 @@ required-features = ["database-sqlite"]
 name = "testing_attribute"
 path = "tests/testing_attribute.rs"
 
+[[example]]
+name = "mcp_conformance"
+required-features = ["mcp"]
+
+[[test]]
+name = "mcp"
+path = "tests/mcp.rs"
+required-features = ["mcp"]
+
 [[test]]
 name = "feature_names"
 path = "tests/feature_names.rs"
@@ -103,10 +112,12 @@ required-features = ["ai"]
 
 [features]
 default = ["inertia", "minijinja"]
+## Model Context Protocol servers for AI clients: `laravel::mcp`.
+mcp = ["dep:laravel_mcp"]
 ## S3-compatible object storage, with the AWS default credential chain.
 s3 = ["dep:aws-sdk-s3", "dep:aws-smithy-http-client", "laravel_http/s3", "laravel_queue/s3", "laravel_notifications/s3"]
 ## First-party Inertia support: `laravel::inertia`.
-inertia = ["dep:inertia-laravel-rust", "laravel_core/inertia", "laravel_database/inertia", "laravel_http/inertia", "laravel_queue/inertia", "laravel_events/inertia", "laravel_notifications/inertia", "laravel_workflow/inertia", "laravel_schedule/inertia", "laravel_feature/inertia", "laravel_ai?/inertia", "laravel_oauth?/inertia"]
+inertia = ["dep:inertia-laravel-rust", "laravel_core/inertia", "laravel_database/inertia", "laravel_http/inertia", "laravel_queue/inertia", "laravel_events/inertia", "laravel_notifications/inertia", "laravel_workflow/inertia", "laravel_schedule/inertia", "laravel_feature/inertia", "laravel_ai?/inertia", "laravel_mcp?/inertia", "laravel_oauth?/inertia"]
 ## The built-in view engine: MiniJinja, for `.html` views in Jinja's syntax.
 minijinja = ["dep:minijinja", "laravel_http/minijinja", "laravel_feature/minijinja", "laravel_oauth?/minijinja"]
 ## Named, lazy database connections: `laravel::db`. Enable it through a driver feature below.
@@ -136,6 +147,7 @@ opentelemetry = ["dep:opentelemetry", "dep:opentelemetry_sdk", "dep:opentelemetr
 
 [dependencies]
 laravel_feature.workspace = true
+laravel_mcp = { workspace = true, optional = true }
 laravel_schedule.workspace = true
 laravel_workflow.workspace = true
 laravel_notifications.workspace = true
@@ -223,6 +235,7 @@ laravel_workflow = { workspace = true, features = ["testing"] }
 async-stream.workspace = true
 async-trait.workspace = true
 axum = { workspace = true, features = ["multipart"] }
+base64.workspace = true
 hex.workspace = true
 hmac.workspace = true
 md-5.workspace = true
@@ -264,6 +277,7 @@ laravel_client = { package = "laravel-rust-client", path = "crates/client", vers
 laravel_cache = { package = "laravel-rust-cache", path = "crates/cache", version = "=0.5.0", default-features = false }
 laravel_search = { package = "laravel-rust-search", path = "crates/search", version = "=0.5.0", default-features = false }
 laravel_ai = { package = "laravel-rust-ai", path = "crates/ai", version = "=0.5.0", default-features = false }
+laravel_mcp = { package = "laravel-rust-mcp", path = "crates/mcp", version = "=0.5.0", default-features = false }
 laravel_oauth = { package = "laravel-rust-oauth", path = "crates/oauth", version = "=0.5.0", default-features = false }
 laravel_reverb = { package = "laravel-rust-reverb", path = "crates/reverb", version = "=0.5.0", default-features = false }
 laravel_redis = { package = "laravel-rust-redis", path = "crates/redis", version = "=0.5.0", default-features = false }
@@ -278,6 +292,7 @@ laravel-rust-model-macros = { path = "macros/model", version = "=0.5.0" }
 laravel-rust-http-macros = { path = "macros/http", version = "=0.5.0" }
 laravel-rust-validation-macros = { path = "macros/validation", version = "=0.5.0" }
 laravel-rust-queue-macros = { path = "macros/queue", version = "=0.5.0" }
+laravel-rust-mcp-macros = { path = "macros/mcp", version = "=0.5.0" }
 laravel-rust-ai-macros = { path = "macros/ai", version = "=0.5.0" }
 
 aes = "0.9"
@@ -353,6 +368,7 @@ quote = "1"
 redis = { version = "1.7", default-features = false, features = ["acl", "cluster-async", "connection-manager", "geospatial", "script", "streams", "tokio-comp", "tokio-rustls-comp"] }
 regex = "1"
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "multipart", "stream"] }
+rmcp = { version = "3.11", default-features = false, features = ["server", "transport-streamable-http-server", "transport-io", "skills-fs"] }
 rstest = { version = "0.26", default-features = false }
 rusqlite = { version = "0.43.0", default-features = false, features = ["bundled", "cache"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std"] }
