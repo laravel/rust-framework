@@ -474,17 +474,22 @@ async fn using_a_refresh_token_twice_logs_that_login_out() -> laravel::Result<()
             .scopes(["orders:read"])
             .approve(&app, &taylor)
             .await?;
-        let widened = exchange(
-            &app,
-            &[
-                ("grant_type", "refresh_token"),
-                ("client_id", &client.id),
-                ("refresh_token", reader.refresh_token()),
-                ("scope", "orders:create"),
-            ],
-        )
-        .await;
-        assert_eq!(widened.json()["error"], "invalid_scope");
+        let widen = [
+            ("grant_type", "refresh_token"),
+            ("client_id", &client.id),
+            ("refresh_token", reader.refresh_token()),
+            ("scope", "orders:create"),
+        ];
+        assert_eq!(exchange(&app, &widen).await.json()["error"], "invalid_scope");
+        let renewed = refresh(&app, &client.id, reader.refresh_token())
+            .await
+            .assert_ok()
+            .json();
+        assert_eq!(exchange(&app, &widen).await.json()["error"], "invalid_grant");
+        app.get("/api/user")
+            .token(renewed["access_token"].as_str().unwrap())
+            .await
+            .assert_unauthorized();
 
         Ok(())
     })
