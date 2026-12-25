@@ -433,26 +433,35 @@ mod tests {
         assert_eq!(*log.lock().unwrap(), ["a2", "b", "a3"]);
     }
 
-    #[tokio::test]
-    async fn replacing_a_keyed_callback_drops_the_previous_one_outside_the_lock() {
-        struct DropRegisters;
+    #[test]
+    fn replacing_a_keyed_callback_drops_the_previous_one_outside_the_lock() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        struct DropRegisters(mpsc::Sender<()>);
 
         impl Drop for DropRegisters {
             fn drop(&mut self) {
                 on_finish(|| async { Ok(()) });
+                self.0.send(()).unwrap();
             }
         }
 
-        context()
-            .run_work(async {
-                let guard = DropRegisters;
+        let (registered, done) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let guard = DropRegisters(registered);
+            context().sync_scope(|| {
                 on_finish_for("k", move || async move {
-                    let _ = guard;
+                    drop(guard);
                     Ok(())
                 });
                 on_finish_for("k", || async { Ok(()) });
-            })
-            .await;
+            });
+        });
+
+        done.recv_timeout(Duration::from_secs(5))
+            .expect("dropping the replaced callback can register another callback");
+        worker.join().unwrap();
     }
 
     #[tokio::test]
