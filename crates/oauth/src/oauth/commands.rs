@@ -11,6 +11,9 @@ use crate::error::Result;
 /// How long an app that registered itself stays a client without users.
 const UNUSED: SignedDuration = SignedDuration::from_hours(30 * 24);
 
+/// How long a grant stays without tokens. An approval can be storing its code while `oauth:prune` runs.
+const APPROVING: SignedDuration = SignedDuration::from_hours(1);
+
 #[doc(hidden)]
 pub fn __register_commands(commands: &mut Commands) {
     commands.add::<CreateClient>().add::<Prune>();
@@ -67,7 +70,9 @@ impl Prune {
             .filter(col("expires_at").lt(now))
             .delete()
             .await?;
-        let unused = grant::table().filter(!col("id").is_in(db::table(token::TABLE).select(["grant_id"])));
+        let unused = grant::table()
+            .filter(col("updated_at").lt(now - APPROVING))
+            .filter(!col("id").is_in(db::table(token::TABLE).select(["grant_id"])));
         Client::query()
             .filter(col("id").is_in(unused.clone().select(["client_id"])))
             .update(values! { updated_at: now })

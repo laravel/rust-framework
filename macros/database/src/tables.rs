@@ -131,6 +131,7 @@ pub(crate) fn oauth() -> TokenStream {
                 table.text("scopes");
                 table.timestamp("last_used_at").nullable();
                 table.timestamp("created_at");
+                table.timestamp("updated_at");
 
                 table.unique(["user_id", "client_id", "resource"]);
             })

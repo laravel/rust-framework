@@ -1093,6 +1093,12 @@ async fn clients_revoke_their_own_tokens() -> laravel::Result<()> {
         revoke(&client, renewed["refresh_token"].as_str().unwrap()).await;
         assert!(!works(renewed["access_token"].as_str().unwrap()).await);
 
+        app.command("oauth:prune").await.assert_successful();
+        assert_eq!(Grant::of(&taylor).await?.len(), 1);
+        app.travel(2.hours());
+        app.command("oauth:prune").await.assert_successful();
+        assert!(Grant::of(&taylor).await?.is_empty());
+
         Ok(())
     })
     .await

@@ -274,6 +274,9 @@ impl Authorization {
         let (grant, created, code) = db::transaction(async |_| {
             if self.client.registration == Registration::MetadataDocument {
                 self.client.store().await?;
+            } else {
+                // `oauth:prune` can run now, and must see that the client has a user again...
+                self.client.touch().await?;
             }
             let (grant, created) = Record::approve(user_id, &self.client.id, &self.resource, &self.scopes).await?;
             let code = token::issue_code(&grant, &self.scopes, &challenge).await?;
