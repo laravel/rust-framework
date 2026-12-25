@@ -27,7 +27,7 @@ use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, Stream
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _};
 
-use super::extract::{Extracts, allowed};
+use super::extract::{Extracts, allowed, permitted};
 use super::primitives::{Prompt, Resource, Tool, When};
 use super::registry::{self, Discovered};
 use super::request::{Call, Completion};
@@ -48,6 +48,16 @@ use crate::{Error, Result};
 pub use super::skills::SkillEntry;
 
 type Provider<T> = Arc<dyn Fn(Parts) -> BoxFuture<'static, Result<Vec<T>>> + Send + Sync>;
+/// The methods whose results carry a cache hint.
+const CACHEABLE: [&str; 6] = [
+    "tools/list",
+    "prompts/list",
+    "resources/list",
+    "resources/templates/list",
+    "resources/read",
+    "skills/list",
+];
+
 type Method = Arc<dyn Fn(Parts, Value) -> BoxFuture<'static, Result<Value>> + Send + Sync>;
 
 /// An icon for a server, tool, prompt, or resource. A path without a scheme is a file in
@@ -274,7 +284,9 @@ impl Server {
         self
     }
 
-    /// Lets clients cache the results of `method`, such as `tools/list`, for `ttl`.
+    /// Lets clients cache the results of `method`, such as `tools/list`, for `ttl`. With
+    /// [`CacheScope::Public`], a shared cache may give one user's result to another. Results that depend
+    /// on a `when` or a provider are always sent as [`CacheScope::Private`].
     ///
     /// # Panics
     ///
@@ -283,6 +295,13 @@ impl Server {
     pub fn cache(&mut self, method: &str, ttl: jiff::Span, scope: CacheScope) -> &mut Self {
         let ttl = std::time::Duration::try_from(ttl).expect("a cache lifetime has no calendar units");
         let ttl = u64::try_from(ttl.as_millis()).unwrap_or(u64::MAX);
+        if !CACHEABLE.contains(&method) {
+            self.problems.push(format!(
+                "the server `{}` can't cache `{method}`, only {}",
+                self.path,
+                CACHEABLE.join(", ")
+            ));
+        }
         self.cache.insert(method.to_owned(), (ttl, scope));
         self
     }
@@ -624,6 +643,10 @@ impl Gated for Resource {
     }
 }
 
+async fn provided<T>(provider: &Provider<T>, parts: &Parts) -> Result<Vec<T>> {
+    Ok(permitted(provider(parts.clone()).await)?.unwrap_or_default())
+}
+
 /// The first primitive that `matches` and that the request may use, running only the conditions
 /// of the primitives that match.
 async fn find<T: Gated>(
@@ -638,7 +661,7 @@ async fn find<T: Gated>(
         }
     }
     for provider in providers {
-        for item in provider(parts.clone()).await? {
+        for item in provided(provider, parts).await? {
             if matches(&item) && allowed(item.when(), parts).await? {
                 return Ok(Some(item));
             }
@@ -719,7 +742,7 @@ impl Built {
             }
         }
         for provider in &self.tool_providers {
-            for tool in provider(parts.clone()).await? {
+            for tool in provided(provider, parts).await? {
                 if allowed(tool.when.as_ref(), parts).await? {
                     tools.push(tool);
                 }
@@ -742,7 +765,7 @@ impl Built {
             }
         }
         for provider in &self.prompt_providers {
-            for prompt in provider(parts.clone()).await? {
+            for prompt in provided(provider, parts).await? {
                 if allowed(prompt.when.as_ref(), parts).await? {
                     prompts.push(prompt);
                 }
@@ -760,7 +783,7 @@ impl Built {
             }
         }
         for provider in &self.resource_providers {
-            for resource in provider(parts.clone()).await? {
+            for resource in provided(provider, parts).await? {
                 if allowed(resource.when.as_ref(), parts).await? {
                     resources.push(resource);
                 }
@@ -821,9 +844,30 @@ impl Built {
     }
 
     fn cache_hint(&self, method: &str) -> (Option<u64>, Option<CacheScope>) {
-        self.cache
-            .get(method)
-            .map_or((None, None), |(ttl, scope)| (Some(*ttl), Some(*scope)))
+        self.cache.get(method).map_or((None, None), |(ttl, scope)| {
+            let scope = if self.varies(method) {
+                CacheScope::Private
+            } else {
+                *scope
+            };
+            (Some(*ttl), Some(scope))
+        })
+    }
+
+    /// Whether callers may get different answers, which a shared cache would mix up.
+    fn varies(&self, method: &str) -> bool {
+        match method {
+            "tools/list" => !self.tool_providers.is_empty() || self.tools.iter().any(|tool| tool.when.is_some()),
+            "prompts/list" => {
+                !self.prompt_providers.is_empty() || self.prompts.iter().any(|prompt| prompt.when.is_some())
+            }
+            "skills/list" => self.skills.vary(),
+            _ => {
+                !self.resource_providers.is_empty()
+                    || self.resources.iter().any(|resource| resource.when.is_some())
+                    || self.skills.vary()
+            }
+        }
     }
 
     async fn list_tools(
@@ -985,7 +1029,7 @@ impl Built {
             .collect();
         for provider in &self.resource_providers {
             candidates.extend(
-                provider(parts.clone())
+                provided(provider, parts)
                     .await?
                     .into_iter()
                     .filter(|resource| resource.matches(uri).is_some()),
@@ -1206,6 +1250,8 @@ impl Handler {
                 parts.extensions.insert(Ok::<_, KeyError>(encrypter.clone()));
             }
             parts.extensions.insert(crate::auth::AuthCache::default());
+            crate::auth::__mark_guest(&mut parts.extensions);
+            crate::http::middleware::__clean_input(&mut parts.extensions);
         }
         parts.extensions.insert(Call {
             meta: serde_json::to_value(&context.meta).unwrap_or(Value::Null),
@@ -1394,6 +1440,7 @@ impl rmcp::ServerHandler for Handler {
 pub struct Registry {
     web: BTreeMap<String, &'static str>,
     local: BTreeMap<String, &'static str>,
+    problems: Vec<String>,
     built: Mutex<HashMap<&'static str, Shared>>,
 }
 
@@ -1409,12 +1456,15 @@ impl fmt::Debug for Registry {
 impl Registry {
     #[doc(hidden)]
     pub fn __web<F: Function<M>, M>(&mut self, path: &str, server: &F) {
-        self.web.insert(path.to_owned(), path_of(server));
+        self.web
+            .insert(format!("/{}", path.trim_start_matches('/')), path_of(server));
     }
 
     #[doc(hidden)]
     pub fn __local<F: Function<M>, M>(&mut self, name: &str, server: &F) {
-        self.local.insert(name.to_owned(), path_of(server));
+        if self.local.insert(name.to_owned(), path_of(server)).is_some() {
+            self.problems.push(format!("two local MCP servers are named `{name}`"));
+        }
     }
 
     pub(crate) fn current(helper: &str) -> Arc<Self> {
@@ -1642,7 +1692,7 @@ pub fn __check(registry: &Registry, config: &Config) -> std::result::Result<(), 
     servers.sort_unstable();
     servers.dedup();
 
-    let mut problems = Vec::new();
+    let mut problems = registry.problems.clone();
     let mut used = Vec::new();
     for server in servers {
         match registry.built(server, config) {
@@ -1847,7 +1897,7 @@ pub(crate) fn summary(
             .filter(|resource| resource.app.is_some())
             .map(|resource| resource.spec.uri.clone())
             .collect(),
-        skills: built.skills.names().into_iter().map(|(name, _)| name).collect(),
+        skills: built.skills.names(),
         dynamic: !built.tool_providers.is_empty()
             || !built.prompt_providers.is_empty()
             || !built.resource_providers.is_empty(),

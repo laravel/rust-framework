@@ -4,6 +4,7 @@
 use laravel_rust_macro_support::{is_named, require_async, type_argument};
 use proc_macro2::TokenStream as Tokens;
 use quote::{format_ident, quote, quote_spanned};
+use syn::ext::IdentExt as _;
 use syn::parse::{Parse, ParseStream};
 use syn::punctuated::Punctuated;
 use syn::spanned::Spanned as _;
@@ -89,6 +90,28 @@ const EXTRACTORS: [&str; 10] = [
 fn is_extractor(ty: &Type) -> bool {
     let ty = type_argument(ty, "Option").unwrap_or(ty);
     EXTRACTORS.iter().any(|name| is_named(ty, name))
+}
+
+/// The name that `#[serde(rename = "..")]` gives a parameter.
+fn renamed(attrs: &[Attribute]) -> Option<String> {
+    let mut name = None;
+    for attribute in attrs.iter().filter(|attribute| attribute.path().is_ident("serde")) {
+        // Serde's derive reports the options it doesn't know...
+        let _ = attribute.parse_nested_meta(|meta| {
+            if meta.input.peek(syn::Token![=]) {
+                let value: Expr = meta.value()?.parse()?;
+                if meta.path.is_ident("rename")
+                    && let Expr::Lit(literal) = &value
+                    && let syn::Lit::Str(text) = &literal.lit
+                {
+                    name = Some(text.value());
+                }
+            }
+            Ok(())
+        });
+    }
+
+    name
 }
 
 fn parameters(function: &mut ItemFn) -> syn::Result<Vec<Parameter>> {
@@ -465,10 +488,11 @@ pub(crate) fn expand(kind: Kind, options: Options, mut function: ItemFn) -> syn:
         .filter_map(|parameter| match parameter {
             Parameter::Input {
                 ident,
+                attrs,
                 complete: Some(complete),
                 ..
             } => {
-                let argument = ident.to_string();
+                let argument = renamed(attrs).unwrap_or_else(|| ident.unraw().to_string());
                 Some(quote!(.complete(#argument, #complete)))
             }
             _ => None,
@@ -576,7 +600,7 @@ pub(crate) fn expand(kind: Kind, options: Options, mut function: ItemFn) -> syn:
             for (variable, _) in &variables {
                 if !parameters
                     .iter()
-                    .any(|parameter| matches!(parameter, Parameter::Input { ident, .. } if ident == variable))
+                    .any(|parameter| matches!(parameter, Parameter::Input { ident, .. } if ident.unraw() == variable))
                 {
                     return Err(syn::Error::new_spanned(
                         uri.as_ref(),
@@ -602,7 +626,7 @@ pub(crate) fn expand(kind: Kind, options: Options, mut function: ItemFn) -> syn:
                 let binding = format_ident!("__laravel_argument_{index}");
                 match parameter {
                     Parameter::Input { ident, ty, .. } => {
-                        let variable = ident.to_string();
+                        let variable = ident.unraw().to_string();
                         let Some(position) = variables.iter().position(|(name, _)| *name == variable) else {
                             return Err(syn::Error::new_spanned(
                                 ident,

@@ -251,7 +251,12 @@ impl Skills {
         Ok(None)
     }
 
-    pub(crate) fn names(&self) -> Vec<(String, String)> {
+    /// Whether some callers don't see every skill.
+    pub(crate) fn vary(&self) -> bool {
+        self.0.iter().any(|loaded| loaded.when.is_some())
+    }
+
+    pub(crate) fn names(&self) -> Vec<String> {
         self.0
             .iter()
             .flat_map(|loaded| {
@@ -260,7 +265,7 @@ impl Skills {
                     .skills()
                     .into_iter()
                     .filter(|skill| loaded.serves(&skill.uri))
-                    .map(|skill| (skill.name().to_owned(), skill.uri.clone()))
+                    .map(|skill| skill.name().to_owned())
             })
             .collect()
     }

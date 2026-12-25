@@ -130,7 +130,8 @@ impl Progress {
     ///
     /// # Errors
     ///
-    /// Fails when the notification can't be sent, such as when the client disconnected.
+    /// Never fails: a notification that can't be sent is logged. When the client disconnects, the tool
+    /// stops at its next `.await`.
     pub async fn report(&self, progress: usize, total: usize, message: impl Into<String>) -> Result<()> {
         if let (Some(token), Some(peer)) = (&self.token, &self.peer) {
             let mut params = ProgressNotificationParam::new(token.clone(), progress as f64);

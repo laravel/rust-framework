@@ -71,9 +71,12 @@ The server function's doc comment is the server's instructions. The name default
 | `tool(f)`, `prompt(f)`, `resource(f)` | Add a primitive from another module, or one built at runtime |
 | `without(f)` | Remove a primitive that discovery found |
 | `per_page(15)` | Page size of the list methods |
-| `cache("tools/list", 30.seconds(), CacheScope::Public)` | Cache hints for clients |
+| `cache("tools/list", 30.seconds(), CacheScope::Private)` | How long clients may [cache a result](#caching) |
 | `icon(Icon::new("mcp/server.png"))` | An icon |
 | `method("custom/method", handler)` | Answer a custom JSON-RPC method, which only the route's middleware protects |
+
+<a name="caching"></a>
+With `CacheScope::Public`, a shared cache may serve one user's result to another, so use it only for results that are the same for everyone. Laravel sends results that depend on a `when` or a provider as `Private`.
 
 <a name="registering-servers"></a>
 ## Registering servers
@@ -299,12 +302,16 @@ pub async fn import(files: Vec<String>, progress: Progress) -> laravel::Result<S
 }
 ```
 
-`progress.notify(method, params)` sends any other notification. `report` does nothing when the client sent no progress token. When the client cancels, the tool's future is dropped.
+`progress.notify(method, params)` sends any other notification. `report` does nothing when the client sent no progress token.
+
+When the client cancels, the tool stops at its next `.await`. Over HTTP, a client cancels by closing the connection.
+
+Each call runs in its own task, so a transaction that middleware opens doesn't cover it. Start [transactions](database.md#transactions) inside the tool.
 
 <a name="conditional-tools"></a>
 ### Conditional tools
 
-`when` names an async function whose arguments are extractors. A hidden tool isn't listed, and calling it returns `-32602`. When a hidden resource's URI also matches a template, the template answers, so give the template its own `when`.
+`when` names an async function whose arguments are extractors. A hidden tool isn't listed, and calling it returns `-32602`. An extractor that needs a user, such as `Authenticated<User>`, hides it from guests. The client of a local server is always a guest. When a hidden resource's URI also matches a template, the template answers, so give the template its own `when`.
 
 ```rust
 #[mcp::tool(when = subscribed)]
@@ -439,7 +446,7 @@ Take `mcp::Request` for the request's `_meta`, the URI being read, the HTTP head
 <a name="checks-at-boot"></a>
 ## Checks at boot
 
-A server advertises only the capabilities of the primitives it registers. The application doesn't start when a primitive's name is empty, two primitives of a server share a name or URI, a primitive belongs to no server, a tool's input isn't an object, a tool renders an app outside its server, or a skill doesn't load.
+A server advertises only the capabilities of the primitives it registers. The application doesn't start when a primitive's name is empty, two primitives of a server share a name or URI, two local servers share a name, `cache` names a method without cache hints, a primitive belongs to no server, a tool's input isn't an object, a tool renders an app outside its server, or a skill doesn't load.
 
 <a name="console-commands"></a>
 ## Console commands

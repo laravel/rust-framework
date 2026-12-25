@@ -98,7 +98,7 @@ impl Inspector {
         let (handle, _, web) = match &self.handle {
             Some(handle) => servers
                 .into_iter()
-                .find(|(registered, _, _)| registered == handle)
+                .find(|(registered, _, _)| registered.trim_start_matches('/') == handle.trim_start_matches('/'))
                 .ok_or_else(|| crate::error::fail(format!("no MCP server is registered as `{handle}`")))?,
             None if servers.len() == 1 => servers.into_iter().next().expect("one server"),
             None => {

@@ -7,8 +7,8 @@ use std::future::Future;
 use axum::extract::FromRequestParts;
 use axum::response::IntoResponse;
 use futures_util::future::BoxFuture;
-use http::Method;
 use http::request::Parts;
+use http::{Method, StatusCode};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
@@ -256,7 +256,16 @@ pub(crate) fn parse<T: DeserializeOwned>(name: &str, value: &str) -> Result<T> {
 
 pub(crate) async fn allowed(when: Option<&super::primitives::When>, parts: &Parts) -> Result<bool> {
     match when {
-        Some(when) => when(parts.clone()).await,
+        Some(when) => Ok(permitted(when(parts.clone()).await)?.unwrap_or(false)),
         None => Ok(true),
+    }
+}
+
+/// The result, or `None` when a condition or provider needs a user, or more scopes, than the request
+/// has. What it guards is then hidden, and the rest of the list isn't.
+pub(crate) fn permitted<T>(result: Result<T>) -> Result<Option<T>> {
+    match result {
+        Err(error) if matches!(error.status(), StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) => Ok(None),
+        result => result.map(Some),
     }
 }

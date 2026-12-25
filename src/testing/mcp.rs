@@ -420,14 +420,21 @@ impl TestMcpResponse {
         self
     }
 
-    /// Asserts that the result's text doesn't contain `text`.
+    /// Asserts that the result's text, or the message of a JSON-RPC error, doesn't contain `text`.
     ///
     /// # Panics
     ///
     /// Panics when the assertion fails.
     #[track_caller]
     pub fn assert_dont_see(&self, text: &str) -> &Self {
-        if self.texts().iter().any(|candidate| candidate.contains(text)) {
+        let error = self.result.as_ref().err().and_then(|error| error["message"].as_str());
+        if self
+            .texts()
+            .iter()
+            .map(String::as_str)
+            .chain(error)
+            .any(|candidate| candidate.contains(text))
+        {
             panic!(
                 "expected the result not to contain `{text}`, but it's {}\n\nat {}",
                 self.describe(),

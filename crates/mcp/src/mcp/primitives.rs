@@ -659,6 +659,8 @@ impl Resource {
                 Segment::Literal(literal) => rest = rest.strip_prefix(literal)?,
                 Segment::Variable(name) => {
                     let end = match segments.get(index + 1) {
+                        // A value may contain the text that ends the URI...
+                        Some(Segment::Literal(last)) if index + 2 == segments.len() => rest.strip_suffix(last)?.len(),
                         Some(Segment::Literal(next)) => rest.find(next)?,
                         _ => rest.len(),
                     };

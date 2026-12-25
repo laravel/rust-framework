@@ -79,6 +79,15 @@ fn defer_transform(transform: &Transform, request: &mut axum::extract::Request, 
         .push(transform.clone());
 }
 
+/// Cleans the input of a request that comes without HTTP, such as an MCP client's over stdio, as the
+/// default global middleware does.
+#[doc(hidden)]
+pub fn __clean_input(extensions: &mut http::Extensions) {
+    let transforms = extensions.get_or_insert_default::<Transforms>();
+    transforms.push(TrimStrings::default().transform);
+    transforms.push(ConvertEmptyStringsToNull::default().transform);
+}
+
 fn build_trim_transform(except: Arc<[String]>) -> Transform {
     Transform::Strings(Arc::new(move |path, value| {
         value.trim_in_place(

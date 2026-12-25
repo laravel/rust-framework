@@ -8,13 +8,19 @@ mod weather {
     use laravel::container::Inject;
     use laravel::http::Json;
     use laravel::mcp::schemars::JsonSchema;
-    use laravel::mcp::{self, Completion, Messages, Progress, Server, Structured, Tool};
+    use laravel::mcp::{self, CacheScope, Completion, Messages, Progress, Server, Structured, Tool};
+    use laravel::prelude::*;
     use serde_json::Value;
 
     /// This server provides weather information.
     #[mcp::server]
     pub fn server(server: &mut Server) {
         server.version("1.0.0").skill("skills/release-checklist");
+        server.cache("tools/list", 30.seconds(), CacheScope::Public).cache(
+            "prompts/list",
+            30.seconds(),
+            CacheScope::Public,
+        );
         server.tool(
             Tool::new("forecast-eu")
                 .description("Forecast for Europe.")
@@ -110,6 +116,23 @@ mod weather {
         Completion::matching(["french", "german", "finnish"], &value)
     }
 
+    /// Describes a map.
+    #[mcp::prompt]
+    pub async fn describe_map(
+        #[complete(languages)] r#type: String,
+        #[complete(languages)]
+        #[serde(rename = "language")]
+        spoken: String,
+    ) -> Messages {
+        Messages::new().user(format!("{} {spoken}", r#type))
+    }
+
+    /// A map.
+    #[mcp::resource("weather://maps/{type}.png")]
+    pub async fn map(r#type: String) -> String {
+        r#type
+    }
+
     /// One city.
     #[mcp::resource("weather://cities/{city}")]
     pub async fn city(city: String) -> Json<Value> {
@@ -147,7 +170,6 @@ mod weather {
     }
 }
 
-/// A base path with the skill and the view the tests serve.
 mod alerts {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -228,13 +250,22 @@ mod faulty {
 
 #[cfg(feature = "database-sqlite")]
 mod blog {
-    use laravel::mcp::{self, Server};
+    use laravel::auth::{Auth, Authenticatable, Authenticated, RememberToken};
+    use laravel::hash::PasswordHash;
+    use laravel::mcp::{self, Server, Tool};
     use laravel::model::{BelongsTo, model};
+    use serde_json::Value;
 
     #[model]
+    #[derive(Authenticatable)]
     pub struct User {
         pub id: i64,
+        #[auth(username)]
         pub name: String,
+        #[serde(skip)]
+        pub password: PasswordHash,
+        #[serde(skip)]
+        pub remember_token: Option<RememberToken>,
     }
 
     #[model]
@@ -247,7 +278,27 @@ mod blog {
     }
 
     #[mcp::server]
-    pub fn server(_: &mut Server) {}
+    pub fn server(server: &mut Server) {
+        server.tools_from(drafts);
+    }
+
+    async fn drafts(Authenticated(user): Authenticated<User>) -> Vec<Tool> {
+        vec![Tool::new(format!("draft-{}", user.id)).handle(|_: Value| async { "A draft." })]
+    }
+
+    #[mcp::tool]
+    pub async fn read() -> &'static str {
+        "A post."
+    }
+
+    #[mcp::tool(when = member)]
+    pub async fn write() -> &'static str {
+        "Written."
+    }
+
+    async fn member(auth: Auth<User>) -> laravel::Result<bool> {
+        Ok(auth.user().await?.is_some())
+    }
 
     #[mcp::resource("blog://users/{user}/posts/{post:slug}")]
     pub async fn post(user: User, post: Post) -> String {
@@ -255,6 +306,7 @@ mod blog {
     }
 }
 
+/// A base path with the skill and the view the tests serve.
 fn base_path() -> &'static std::path::Path {
     static BASE: std::sync::LazyLock<tempfile::TempDir> = std::sync::LazyLock::new(|| {
         let base = tempfile::tempdir().unwrap();
@@ -286,6 +338,11 @@ fn create() -> Application {
         connection.max_connections = 1;
         config.database.default = "app".into();
         config.database.add_connection("app", connection);
+    });
+
+    #[cfg(feature = "database-sqlite")]
+    let builder = builder.with_auth(|auth, _| {
+        auth.session::<laravel::model::Users<blog::User>>();
     });
 
     builder
@@ -545,6 +602,36 @@ async fn clients_see_only_what_is_meant_for_them(app: Application) {
 }
 
 #[laravel::test(app = create)]
+async fn input_is_cleaned_as_a_form_is(app: Application) {
+    let server = app.mcp(weather::server);
+    server
+        .tool(weather::link_city, json!({ "name": "  " }))
+        .await
+        .assert_has_errors(["name"]);
+    let oslo = server
+        .tool(weather::current_weather, json!({ "location": " Oslo " }))
+        .await;
+    assert_eq!(oslo.result().unwrap()["structuredContent"]["location"], "Oslo");
+}
+
+#[laravel::test(app = create)]
+async fn a_shared_cache_never_gets_a_list_that_depends_on_the_caller(app: Application) {
+    let server = app.mcp(weather::server);
+    assert_eq!(server.tools().await.result().unwrap()["cacheScope"], "private");
+    assert_eq!(server.prompts().await.result().unwrap()["cacheScope"], "public");
+}
+
+#[laravel::test(app = create)]
+async fn arguments_have_the_names_that_clients_see(app: Application) {
+    let server = app.mcp(weather::server);
+    for argument in ["type", "language"] {
+        let completion = server.completion(weather::describe_map, argument, "ger").await;
+        assert_eq!(completion.result().unwrap()["completion"]["values"], json!(["german"]));
+    }
+    server.read("weather://maps/rain.png.png").await.assert_see("rain.png");
+}
+
+#[laravel::test(app = create)]
 async fn icons_and_skill_directories_have_full_addresses(app: Application) {
     let hello =
         json!({ "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "t", "version": "1" } });
@@ -564,12 +651,13 @@ async fn icons_and_skill_directories_have_full_addresses(app: Application) {
 }
 
 #[laravel::test(app = create)]
-async fn a_skill_inside_another_is_refused(app: Application) {
+async fn a_server_with_mistakes_does_not_start(app: Application) {
     drop(app);
     #[laravel::mcp::server]
     fn nested(server: &mut laravel::mcp::Server) {
         server.skill("skills/release-checklist");
         server.skill("skills/release-checklist/private");
+        server.cache("tool/list", 30.seconds(), laravel::mcp::CacheScope::Private);
     }
 
     let base = tempfile::tempdir().unwrap();
@@ -586,7 +674,9 @@ async fn a_skill_inside_another_is_refused(app: Application) {
     let app = Application::configure()
         .for_testing(base.path())
         .with_services(|app| {
-            laravel::mcp::Servers::new(app).web("/mcp/nested", nested);
+            laravel::mcp::Servers::new(app)
+                .local("nested", nested)
+                .local("nested", nested);
         })
         .create();
     let refused = app
@@ -596,12 +686,18 @@ async fn a_skill_inside_another_is_refused(app: Application) {
         .map(|error| error.to_string())
         .unwrap_or_default();
 
-    assert!(refused.contains("are also served as files of"), "{refused}");
+    for problem in [
+        "are also served as files of",
+        "can't cache `tool/list`",
+        "two local MCP servers are named `nested`",
+    ] {
+        assert!(refused.contains(problem), "{refused}");
+    }
 }
 
 #[cfg(feature = "database-sqlite")]
 #[laravel::test(app = create)]
-async fn a_nested_template_finds_only_its_parents_records(app: Application) -> laravel::Result<()> {
+async fn users_get_only_what_is_theirs(app: Application) -> laravel::Result<()> {
     use laravel::model::create;
 
     let connection = laravel::db::default_connection()?;
@@ -610,6 +706,8 @@ async fn a_nested_template_finds_only_its_parents_records(app: Application) -> l
         .create("users", |table| {
             table.id();
             table.string("name");
+            table.string("password");
+            table.remember_token();
         })
         .await?;
     connection
@@ -620,23 +718,39 @@ async fn a_nested_template_finds_only_its_parents_records(app: Application) -> l
             table.string("slug");
         })
         .await?;
-    let taylor = create!(blog::User { name: "Taylor" }).await?;
-    let abigail = create!(blog::User { name: "Abigail" }).await?;
-    create!(blog::Post {
+    let user = || {
+        create!(blog::User {
+            name: laravel::str::random(10),
+            password: laravel::str::random(20)
+        })
+    };
+    let (taylor, abigail) = (user().await?, user().await?);
+    let post = create!(blog::Post {
         user_id: taylor.id,
-        slug: "secret-plans"
+        slug: laravel::str::random(10)
     })
     .await?;
 
     let server = app.mcp(blog::server);
     server
-        .read(&format!("blog://users/{}/posts/secret-plans", taylor.id))
+        .read(&format!("blog://users/{}/posts/{}", taylor.id, post.slug))
         .await
-        .assert_see("secret-plans by Taylor");
+        .assert_see(&format!("{} by {}", post.slug, taylor.name));
     server
-        .read(&format!("blog://users/{}/posts/secret-plans", abigail.id))
+        .read(&format!("blog://users/{}/posts/{}", abigail.id, post.slug))
         .await
         .assert_error_code(-32602);
+
+    let guest = server.tools().await;
+    guest.assert_listed("read");
+    assert_eq!(guest.result().unwrap()["tools"].as_array().unwrap().len(), 1);
+    server.tool(blog::write, json!({})).await.assert_error_code(-32602);
+    server
+        .acting_as(&taylor)
+        .tools()
+        .await
+        .assert_listed("write")
+        .assert_listed("draft-1");
 
     Ok(())
 }
