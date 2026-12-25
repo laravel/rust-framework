@@ -1,4 +1,4 @@
-//! The request, command, or job that is running, and the trace ID that Laravel Cloud knows it by.
+//! The request, command, or job that is running, and its Laravel Cloud trace ID.
 
 use std::sync::{Arc, OnceLock};
 
@@ -18,14 +18,14 @@ pub enum Execution {
     /// [`Running`] would keep the context alive forever.
     Request(Context),
     Command {
-        trace_id: String,
+        cloud_trace_id: String,
         started_at: Timestamp,
         name: String,
         /// The command line, already redacted.
         line: String,
     },
     Job {
-        trace_id: String,
+        cloud_trace_id: String,
         started_at: Timestamp,
         name: String,
         id: String,
@@ -42,7 +42,7 @@ impl Execution {
         let id = id.and_then(|id| id.strip_prefix("comm-").unwrap_or(id).parse().ok());
 
         Self::Command {
-            trace_id: id.unwrap_or_else(crate::str::uuid7).to_string(),
+            cloud_trace_id: id.unwrap_or_else(crate::str::uuid7).to_string(),
             started_at: crate::clock::system_timestamp(),
             name,
             line,
@@ -62,10 +62,10 @@ impl Execution {
     }
 
     /// `None` for a request without a `Cloud-Request-ID` header.
-    pub fn trace_id(&self) -> Option<&str> {
+    pub fn cloud_trace_id(&self) -> Option<&str> {
         match self {
             Self::Request(context) => context.request()?.cloud_request_id(),
-            Self::Command { trace_id, .. } | Self::Job { trace_id, .. } => Some(trace_id),
+            Self::Command { cloud_trace_id, .. } | Self::Job { cloud_trace_id, .. } => Some(cloud_trace_id),
         }
     }
 }

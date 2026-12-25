@@ -177,14 +177,14 @@ impl Worker {
     }
 
     /// Records the job in the current context, for the errors that Laravel Cloud receives.
-    fn record_execution(&self, job: &Reserved, id: JobId, name: &str, trace_id: Option<String>) {
+    fn record_execution(&self, job: &Reserved, id: JobId, name: &str, cloud_trace_id: Option<String>) {
         let context = Context::expect("a queue worker");
         if context.config().cloud.error_monitoring.is_none() {
             return;
         }
 
         let _ = context.local::<execution::Running>().0.set(Arc::new(Execution::Job {
-            trace_id: trace_id.unwrap_or_else(|| crate::str::uuid7().to_string()),
+            cloud_trace_id: cloud_trace_id.unwrap_or_else(|| crate::str::uuid7().to_string()),
             started_at: crate::clock::system_timestamp(),
             name: name.to_owned(),
             id: id.to_string(),

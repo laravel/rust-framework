@@ -102,7 +102,7 @@ impl CloudReporter {
             "laravel_context": context.as_ref().map(|context| context.values().logged.clone()).unwrap_or_default(),
         });
         if let Some(execution) = Execution::enclosing() {
-            event["trace_id"] = execution.trace_id().into();
+            event["trace_id"] = execution.cloud_trace_id().into();
             match &*execution {
                 Execution::Request(context) => {
                     event["execution_type"] = "request".into();
