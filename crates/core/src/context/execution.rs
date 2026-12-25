@@ -5,7 +5,6 @@ use std::sync::{Arc, OnceLock};
 use jiff::Timestamp;
 
 use super::{Context, Internals as _};
-use crate::config::Config;
 
 /// The command or job that a context runs. Empty for a request, and for a job that runs inside the
 /// work that dispatched it, which counts as part of that work.
@@ -37,20 +36,8 @@ pub enum Execution {
 }
 
 impl Execution {
-    pub fn command(config: &Config, name: String, line: String) -> Self {
-        let id = config.cloud.command_uuid.as_deref();
-        let id = id.and_then(|id| id.strip_prefix("comm-").unwrap_or(id).parse().ok());
-
-        Self::Command {
-            cloud_trace_id: id.unwrap_or_else(crate::str::uuid7).to_string(),
-            started_at: crate::clock::system_timestamp(),
-            name,
-            line,
-        }
-    }
-
     /// The nearest execution that the current code runs for, from the current context through its
-    /// parents.
+    /// parents. Commands and jobs are recorded only while Laravel Cloud's error monitoring is on.
     pub fn enclosing() -> Option<Arc<Self>> {
         std::iter::successors(Context::current(), Context::parent).find_map(|context| {
             if context.request().is_some() {

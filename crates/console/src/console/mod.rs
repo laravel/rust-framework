@@ -273,9 +273,18 @@ fn record(context: &Context, root: &clap::Command, matches: &clap::ArgMatches) {
     if let Some(monitoring) = &config.cloud.error_monitoring
         && let Some(name) = matches.subcommand_name()
     {
-        let line = arguments::command_line(root, matches, &monitoring.redact_command_input_fields);
-        let execution = Execution::command(config, name.to_owned(), line);
-        let _ = context.local::<execution::Running>().0.set(Arc::new(execution));
+        let id = config.cloud.command_uuid.as_deref();
+        let id = id.and_then(|id| id.strip_prefix("comm-").unwrap_or(id).parse().ok());
+
+        let _ = context
+            .local::<execution::Running>()
+            .0
+            .set(Arc::new(Execution::Command {
+                cloud_trace_id: id.unwrap_or_else(crate::str::uuid7).to_string(),
+                started_at: crate::clock::system_timestamp(),
+                name: name.to_owned(),
+                line: arguments::command_line(root, matches, &monitoring.redact_command_input_fields),
+            }));
     }
 }
 
