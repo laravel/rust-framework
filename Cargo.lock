@@ -2693,18 +2693,20 @@ dependencies = [
  "inventory",
  "jiff",
  "laravel-rust",
+ "laravel-rust-inflector",
  "laravel-rust-macros",
  "log",
  "opentelemetry",
  "opentelemetry_sdk",
- "pluralizer",
  "regex",
  "rstest",
  "rustls",
  "serde",
  "serde_json",
  "serde_urlencoded",
+ "sha1 0.11.0",
  "sha2 0.11.3",
+ "subtle",
  "thiserror",
  "tokio",
  "tracing",
@@ -2846,6 +2848,7 @@ dependencies = [
  "bytes",
  "cap-std",
  "cookie",
+ "crc32fast",
  "deunicode",
  "email_address",
  "futures-util",
@@ -2877,6 +2880,7 @@ dependencies = [
  "multer 4.0.0-rc.1",
  "num-bigint 0.5.1",
  "percent-encoding",
+ "qrcode",
  "redis",
  "regex",
  "reqwest",
@@ -2910,6 +2914,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "laravel-rust-inflector"
+version = "0.5.0"
+dependencies = [
+ "regex",
+ "rstest",
+]
+
+[[package]]
 name = "laravel-rust-macro-support"
 version = "0.5.0"
 dependencies = [
@@ -2933,8 +2945,8 @@ dependencies = [
 name = "laravel-rust-model-macros"
 version = "0.5.0"
 dependencies = [
+ "laravel-rust-inflector",
  "laravel-rust-macro-support",
- "pluralizer",
  "proc-macro2",
  "quote",
  "syn 2.0.119",
@@ -3735,16 +3747,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 
 [[package]]
-name = "pluralizer"
-version = "0.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "04ce2d0ba56221e6c35e611c313f5cdff3686691d59ff212a042256cc0b93c37"
-dependencies = [
- "once_cell",
- "regex",
-]
-
-[[package]]
 name = "polyval"
 version = "0.7.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3883,6 +3885,12 @@ dependencies = [
  "quote",
  "syn 2.0.119",
 ]
+
+[[package]]
+name = "qrcode"
+version = "0.14.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d68782463e408eb1e668cf6152704bd856c78c5b6417adaee3203d8f4c1fc9ec"
 
 [[package]]
 name = "quote"

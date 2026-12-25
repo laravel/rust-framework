@@ -121,6 +121,16 @@ impl Next {
         Response::from_http(self.call(request).await)
     }
 
+    /// Each route middleware has its own layer. Run the selected middleware in that layer.
+    pub(crate) fn through(self, middleware: &ChainLayer) -> Self {
+        debug_assert_eq!(self.index, self.chain.len());
+        Self {
+            chain: Arc::clone(&middleware.chain),
+            index: 0,
+            layer: self.layer,
+        }
+    }
+
     fn call(self, request: Request) -> BoxFuture<'static, axum::response::Response> {
         use crate::context::Internals as _;
         crate::context::Context::with_current(|context| {
@@ -669,6 +679,21 @@ impl MiddlewareGroup {
         group
     }
 
+    pub(crate) fn route_chain(&self, required: &[TypeId]) -> Option<ChainLayer> {
+        let mut chain = Vec::with_capacity(required.len());
+        for id in required {
+            let entry = self.entries.iter().find(|entry| entry.ids.contains(id))?;
+            let ApplyToRouter::Middleware(middleware) = &entry.router else {
+                return None;
+            };
+            chain.push(Arc::clone(middleware));
+        }
+        Some(ChainLayer {
+            chain: chain.into(),
+            sole_global: false,
+        })
+    }
+
     /// Replace the middleware of the same type, keeping its position. If the group has no
     /// middleware of that type, it stays as it is.
     pub fn replace(&mut self, middleware: impl IntoMiddleware) -> &mut Self {
@@ -1021,6 +1046,7 @@ pub struct MiddlewareConfig {
     pub global: MiddlewareGroup,
     pub(crate) web: MiddlewareGroup,
     pub(crate) api: MiddlewareGroup,
+    pub(crate) stateful_api: bool,
     #[doc(hidden)]
     pub proxies: TrustProxies,
 }
@@ -1155,7 +1181,7 @@ impl MiddlewareConfig {
         self
     }
 
-    /// Configure the `api` group, which runs on stateless API routes.
+    /// Configure the `api` group, which runs on API routes.
     pub fn api(&mut self, configure: impl FnOnce(&mut MiddlewareGroup)) -> &mut Self {
         configure(&mut self.api);
         self

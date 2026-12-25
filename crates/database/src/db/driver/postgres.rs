@@ -1146,6 +1146,7 @@ impl PgRow {
                 format!("{time}{offset}").into()
             }
             Type::UUID => self.decode_uuid(index)?.into(),
+            Type::BYTEA => self.decode_bytes(index)?.into(),
             Type::INET => {
                 let (address, prefix) = decode_pg_inet(self.bytes(index)?)?;
                 format!("{address}/{prefix}").into()

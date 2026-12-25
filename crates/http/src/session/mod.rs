@@ -23,7 +23,9 @@ use serde_json::{Map, Value};
 pub use self::drivers::{Drivers, DriversInternals};
 pub use self::forgery::{PreventRequestForgery, TokenMismatch};
 pub use self::middleware::StartSession;
+#[cfg(feature = "inertia")]
 pub(crate) use self::redirect::previous_url;
+pub(crate) use self::redirect::same_origin_referer;
 use self::store::FileStore;
 pub use self::store::{Identity, MemoryStore, SessionStore, Write};
 use crate::config::Config;
@@ -321,8 +323,7 @@ impl Session {
     }
 
     /// The full URL of the last `GET` page this session visited, or `None` before the first visit.
-    /// [`StartSession`] records the URL after each routed `GET` request that isn't an
-    /// `XMLHttpRequest` or a prefetch.
+    /// [`StartSession`] skips API requests, `XMLHttpRequest`s, and prefetches.
     #[must_use]
     pub fn previous_url(&self) -> Option<String> {
         self.get("_previous.url")

@@ -379,6 +379,22 @@ impl DriverConn {
         })
     }
 
+    /// Close a SQLite connection before returning, without awaiting. A connection to a server
+    /// can't close that way, so it's returned for the caller to close with [`Self::close`].
+    pub(crate) fn close_blocking(self) -> Option<Self> {
+        match self {
+            #[cfg(feature = "database-postgres")]
+            Self::Postgres(conn) => Some(Self::Postgres(conn)),
+            #[cfg(feature = "database-mysql")]
+            Self::MySql(conn) => Some(Self::MySql(conn)),
+            #[cfg(feature = "database-sqlite")]
+            Self::Sqlite(conn) => {
+                conn.close_blocking();
+                None
+            }
+        }
+    }
+
     pub(crate) fn execute_simple<'a>(&'a mut self, sql: &'a str) -> BoxFuture<'a, Result<DriverResult, DatabaseError>> {
         Box::pin(async move {
             match self {

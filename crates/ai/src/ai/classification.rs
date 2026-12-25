@@ -10,7 +10,7 @@ use std::fmt;
 use std::future::IntoFuture;
 use std::marker::PhantomData;
 use std::ops::Deref;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use futures_util::future::BoxFuture;
 use jiff::ZonedDateTimeArithmetic;
@@ -1500,7 +1500,7 @@ async fn execute_classification(
     })
     .await;
 
-    let started = Instant::now();
+    let mut attempted = primary;
     let span = tracing::info_span!(
         "laravel.ai.classify",
         provider = %primary.provider_name,
@@ -1526,9 +1526,8 @@ async fn execute_classification(
             });
         }
 
-        let mut last_error: Option<Error> = None;
-
         for (index, target) in targets.iter().enumerate() {
+            attempted = target;
             let provider_options = pending
                 .options
                 .provider_options
@@ -1557,7 +1556,6 @@ async fn execute_classification(
                 Err(error) => {
                     let has_next = index + 1 < targets.len();
                     if has_next && super::error::is_failoverable(&error) {
-                        last_error = Some(error);
                         continue;
                     }
                     return Err(error);
@@ -1565,13 +1563,28 @@ async fn execute_classification(
             }
         }
 
-        Err(last_error.unwrap_or_else(|| Error::msg("no classification provider available")))
+        unreachable!("the last classification target always returns its result")
     }
     .instrument(span)
     .await;
 
-    let response = result?;
-    let _elapsed = started.elapsed();
+    let response = match result {
+        Ok(response) => response,
+        Err(error) => {
+            dispatch_event(events::ClassificationFailed {
+                invocation_id,
+                provider: attempted.provider_name.clone(),
+                model: attempted.model.clone(),
+                question_count,
+                error: error.to_string(),
+                usage: error
+                    .downcast_ref::<super::error::ProviderError>()
+                    .and_then(|e| e.usage.clone()),
+            })
+            .await;
+            return Err(error);
+        }
+    };
 
     dispatch_event(events::Classified {
         invocation_id,

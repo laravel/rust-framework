@@ -1116,6 +1116,8 @@ fn register(
     let auth = Arc::new(auth);
     registrar.instance_as::<dyn crate::http::identity::Identify>(Arc::clone(&auth) as _);
     registrar.instance_as(auth);
+    #[cfg(feature = "database")]
+    registrar.instance_as::<dyn crate::auth::TokenStore>(Arc::new(crate::auth::tokens::DatabaseTokens));
 
     #[cfg(feature = "database")]
     crate::session::database::validate(&config.session).map_err(|error| StartupError::Session(error.to_string()))?;
@@ -1289,6 +1291,7 @@ fn assemble(
         parts.insert_shared(assets);
         parts.insert(head);
         parts.insert(crate::task::ticks::Ticking::default());
+        parts.insert(crate::task::SleepFakes::default());
         parts.insert(AuthProblems(auth_problems));
         #[cfg(feature = "reverb")]
         parts.insert(crate::reverb::front(reverb, Arc::clone(handler.reporter())));

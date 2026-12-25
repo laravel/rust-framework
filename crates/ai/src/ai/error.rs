@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use super::message::Usage;
 use crate::Error;
 use crate::time::ExactDuration;
 
@@ -98,6 +99,8 @@ pub struct ProviderError {
     pub message: String,
     /// Whether this error is safe to fail over to another provider.
     pub failoverable: bool,
+    /// Token usage reported with an unusable classification response.
+    pub usage: Option<Usage>,
 }
 
 impl ProviderError {
@@ -115,6 +118,7 @@ impl ProviderError {
             code: None,
             message: message.into(),
             failoverable,
+            usage: None,
         }
     }
 

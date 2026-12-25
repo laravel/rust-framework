@@ -263,6 +263,7 @@ fn to_json(value: &Value<'static>) -> Json {
         Value::Decimal(Some(value)) => tagged("decimal", value.to_string()),
         Value::Uuid(Some(value)) => tagged("uuid", value.to_string()),
         Value::Ulid(Some(value)) => tagged("ulid", value.to_string()),
+        Value::Binary(Some(value)) => tagged("binary", CURSOR.encode(value)),
         _ => Json::Null,
     }
 }
@@ -290,6 +291,7 @@ fn from_json(json: Json) -> Option<Value<'static>> {
                 "decimal" => value.parse::<crate::numeric::Decimal>().ok()?.into(),
                 "uuid" => value.parse::<crate::str::Uuid>().ok()?.into(),
                 "ulid" => value.parse::<crate::str::Ulid>().ok()?.into(),
+                "binary" => CURSOR.decode(value).ok()?.into(),
                 _ => return None,
             }
         }
@@ -413,7 +415,9 @@ impl<T: AsRef<str>> IntoCursor for &Option<T> {
 
 mod query {
     use super::Cursor;
-    use crate::db::{Builder, ColumnName, Condition, Direction, Expr, ExprKind, Operator, Row, Selection};
+    use crate::db::{
+        Builder, ColumnName, Condition, DatabaseError, Direction, Expr, ExprKind, Operator, Row, Selection,
+    };
 
     /// A column the page is ordered by.
     pub(super) struct Ordered {
@@ -683,7 +687,10 @@ mod query {
             .position
             .map_or_else(|| order.column.as_str().into(), crate::db::ColumnIndex::Position);
         row.value(&column)
-            .map_err(|_| crate::error::fail(order.missing.clone()))
+            .map_err(|error| match error.downcast_ref::<DatabaseError>() {
+                Some(DatabaseError::ColumnNotFound(_)) => crate::error::fail(order.missing.clone()),
+                _ => error.context(format!("`cursor_paginate` can't read `{}`", order.key)),
+            })
     }
 
     /// The cursor at `row`, pointing at the rows after it, or before it.

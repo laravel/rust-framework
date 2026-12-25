@@ -6,7 +6,7 @@ use futures_util::StreamExt;
 use futures_util::future::BoxFuture;
 use serde_json::{Map, Value, json};
 
-use super::{encode_questions, map_gemini_http_error, parse_classification_response, redact_api_key};
+use super::{TimeLimit, encode_questions, map_gemini_http_error, parse_classification_response, redact_api_key};
 use crate::ai::audio::{AudioProviderResponse, AudioRequest, Voice};
 use crate::ai::classification::{ClassificationInput, ClassificationProviderResponse, ClassificationRequest};
 use crate::ai::config::Gemini;
@@ -111,7 +111,7 @@ impl GeminiProvider {
             req = req.header(name, value);
         }
         if let Some(timeout) = request.timeout {
-            req = req.total_timeout(timeout);
+            req = req.time_limit(timeout);
         }
 
         let response = req.await?;
@@ -168,7 +168,7 @@ impl GeminiProvider {
             req = req.header(name, value);
         }
         if let Some(timeout) = request.timeout {
-            req = req.total_timeout(timeout);
+            req = req.time_limit(timeout);
         }
 
         let response = req.await?;
@@ -373,7 +373,7 @@ impl GeminiProvider {
         }
         req = req.json(body);
         if let Some(timeout) = request.timeout {
-            req = req.total_timeout(timeout);
+            req = req.time_limit(timeout);
         }
         Ok(req)
     }
@@ -388,7 +388,7 @@ impl GeminiProvider {
         let mut req = client::post(self.endpoint(false))
             .header("x-goog-api-key", key)
             .json(body)
-            .total_timeout(timeout);
+            .time_limit(timeout);
         for (name, value) in &self.config.headers {
             req = req.header(name, value);
         }
@@ -1381,8 +1381,6 @@ impl GeminiStreamState {
             }));
         }
 
-        let (pre_finish_reason, _) = extract_finish_reason(interaction, false);
-
         let steps: Vec<Value> = if self.steps.is_empty() {
             interaction
                 .get("steps")
@@ -1390,21 +1388,7 @@ impl GeminiStreamState {
                 .cloned()
                 .unwrap_or_default()
         } else {
-            self.steps
-                .iter()
-                .filter(|(idx, step)| {
-                    if pre_finish_reason == FinishReason::Length
-                        && step.get("type").and_then(Value::as_str) == Some("function_call")
-                        && let Some(raw) = self.partial_args.get(idx)
-                        && !raw.trim().is_empty()
-                        && serde_json::from_str::<Value>(raw).is_err()
-                    {
-                        return false;
-                    }
-                    true
-                })
-                .map(|(_, step)| Value::Object(step.clone()))
-                .collect()
+            self.steps.values().cloned().map(Value::Object).collect()
         };
 
         let tool_calls = extract_tool_calls(&steps);
@@ -1436,6 +1420,7 @@ impl GeminiStreamState {
             finish_reason,
             raw_finish_reason,
             usage,
+            raw_usage: interaction["usage"].clone(),
             provider: self.provider.clone(),
             model: self.model.clone(),
             response_id,
@@ -1530,6 +1515,7 @@ fn parse_response(provider: &str, fallback_model: &str, payload: &Value, stored:
         finish_reason,
         raw_finish_reason,
         usage,
+        raw_usage: payload["usage"].clone(),
         provider: provider.to_owned(),
         model: payload
             .get("model")
@@ -1681,15 +1667,13 @@ fn extract_usage(payload: &Value) -> Usage {
 
 fn extract_finish_reason(payload: &Value, has_tool_calls: bool) -> (FinishReason, Option<String>) {
     let status = payload.get("status").and_then(Value::as_str).map(str::to_owned);
-    if has_tool_calls {
-        return (FinishReason::ToolCalls, status);
-    }
-    if was_blocked(payload.get("errors").and_then(Value::as_array)) {
+    if !has_tool_calls && was_blocked(payload.get("errors").and_then(Value::as_array)) {
         return (FinishReason::ContentFilter, status);
     }
     let reason = match status.as_deref() {
-        Some("completed") => FinishReason::Stop,
         Some("incomplete") => FinishReason::Length,
+        _ if has_tool_calls => FinishReason::ToolCalls,
+        Some("completed") => FinishReason::Stop,
         Some("requires_action") => FinishReason::ToolCalls,
         _ => FinishReason::Unknown,
     };

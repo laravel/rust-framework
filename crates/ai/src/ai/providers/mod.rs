@@ -16,7 +16,7 @@ pub(crate) use laravel_cloud::LaravelCloudProvider;
 pub(crate) use openai::OpenAiProvider;
 pub(crate) use openai_compatible::OpenAiCompatibleProvider;
 pub(crate) use typesafe::{
-    TypeSafeProvider, encode_evaluate_body, encode_questions, parse_classification_response, send_evaluate_request,
+    TypeSafeProvider, classification_body, encode_questions, parse_classification_response, send_classification_request,
 };
 pub(crate) use xai::XaiProvider;
 
@@ -93,6 +93,8 @@ fn make_nullable(schema: Value) -> Value {
     serde_json::json!({ "anyOf": [schema, { "type": "null" }] })
 }
 
+use std::time::Duration;
+
 use base64::Engine as _;
 use serde_json::Value;
 
@@ -103,8 +105,19 @@ use super::image::{GeneratedImage, ImageProviderResponse, ImageUsage};
 use super::media::decode_base64;
 use super::message::Usage;
 use super::transcription::{TranscriptionProviderResponse, TranscriptionSegment, TranscriptionUsage};
-use crate::http::client::Response;
+use crate::http::client::{PendingRequest, Response};
 use crate::{Error, Result};
+
+pub(crate) trait TimeLimit {
+    /// Let the request take up to `limit`, even when that outlasts the HTTP client's own timeout.
+    fn time_limit(self, limit: Duration) -> Self;
+}
+
+impl TimeLimit for PendingRequest {
+    fn time_limit(self, limit: Duration) -> Self {
+        self.timeout(limit).total_timeout(limit)
+    }
+}
 
 /// Append a JSON value to a list of multipart/form fields. Arrays expand into repeated `key[]`
 /// entries; objects serialize as JSON strings.
@@ -457,6 +470,8 @@ pub(crate) fn map_http_error(provider: &str, api_key: Option<&str>, response: &R
         .and_then(|v| {
             v.pointer("/error/message")
                 .or_else(|| v.get("message"))
+                .or_else(|| v.pointer("/detail/message"))
+                .or_else(|| v.get("detail"))
                 .and_then(Value::as_str)
         })
         .unwrap_or_else(|| response_text(response, &body));
@@ -484,9 +499,10 @@ pub(crate) fn map_http_error(provider: &str, api_key: Option<&str>, response: &R
     if let Some(code) = parsed.as_ref().and_then(|v| {
         v.pointer("/error/type")
             .or_else(|| v.pointer("/error/code"))
+            .or_else(|| v.pointer("/detail/error_type"))
             .and_then(Value::as_str)
     }) {
-        err = err.with_code(code);
+        err = err.with_code(redact_api_key(code, api_key));
     }
     Error::from(err)
 }

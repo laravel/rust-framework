@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use super::{Address, Email, MailManager, Mailable};
 use crate::context::{Context, Internals};
+use crate::queue::Retries;
 use crate::testing::fake_stack::{FakeGuard, FakeStack};
 use crate::time::ExactDuration;
 
@@ -77,12 +78,14 @@ impl MailFake {
                     connection,
                     queue,
                     delay,
+                    retries,
                 } => Some(QueuedEmail {
                     mailable,
                     email,
                     connection,
                     queue,
                     delay,
+                    retries,
                 }),
                 Delivery::Sent => None,
             })
@@ -329,8 +332,8 @@ impl<M> Deref for SentEmail<M> {
 
 /// A queued email that [`MailFake`] recorded, with the mailable that built it.
 ///
-/// `QueuedEmail` also holds the queue connection, queue, and delay that the delivery job would
-/// have used, and dereferences to the [`Email`].
+/// `QueuedEmail` also holds the queue connection, queue, delay, tries, and backoff that the
+/// delivery job would have used, and dereferences to the [`Email`].
 #[derive(Debug)]
 pub struct QueuedEmail<M> {
     mailable: Arc<M>,
@@ -338,6 +341,7 @@ pub struct QueuedEmail<M> {
     connection: String,
     queue: String,
     delay: Duration,
+    retries: Retries,
 }
 
 impl<M> QueuedEmail<M> {
@@ -372,6 +376,22 @@ impl<M> QueuedEmail<M> {
     pub fn delay(&self) -> ExactDuration {
         self.delay.into()
     }
+
+    /// How many times the delivery job may try to send the email.
+    ///
+    /// This is the number given to `tries`, or else `MAIL_TRIES`.
+    #[must_use]
+    pub fn tries(&self) -> u32 {
+        self.retries.tries
+    }
+
+    /// How long the delivery job waits before each retry, in order.
+    ///
+    /// These are the delays given to `backoff`, or else `MAIL_BACKOFF`.
+    #[must_use]
+    pub fn backoff(&self) -> &[ExactDuration] {
+        &self.retries.backoff
+    }
 }
 
 impl<M> Clone for QueuedEmail<M> {
@@ -382,6 +402,7 @@ impl<M> Clone for QueuedEmail<M> {
             connection: self.connection.clone(),
             queue: self.queue.clone(),
             delay: self.delay,
+            retries: self.retries.clone(),
         }
     }
 }
@@ -394,7 +415,7 @@ impl<M> Deref for QueuedEmail<M> {
     }
 }
 
-/// How the fake recorded an email: sent, or queued with its delivery job's placement.
+/// How the fake recorded an email: sent, or queued with its delivery job's placement and retries.
 #[derive(Debug, Clone)]
 pub(crate) enum Delivery {
     Sent,
@@ -402,6 +423,7 @@ pub(crate) enum Delivery {
         connection: String,
         queue: String,
         delay: Duration,
+        retries: Retries,
     },
 }
 

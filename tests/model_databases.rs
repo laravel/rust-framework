@@ -658,6 +658,19 @@ async fn query_updates_and_doesnt_have_where(app: Application) -> laravel::Resul
             .await?;
         assert_eq!(scored, 1);
         assert_eq!(Member::find_or_fail(bob.id).await?.points, 20);
+        app.travel(laravel::time::ToSpan::minutes(5));
+        let sized = Preference::query()
+            .update_from(
+                "members",
+                col("members.id").eq(Preference::member_id) & col("members.points").eq(20),
+                db::values! { "options->size": col("members.points") },
+            )
+            .await?;
+        assert_eq!(sized, 1);
+        let resized = Preference::query().order_by(Preference::id).get().await?;
+        assert_eq!(resized[0].options.0, json!({ "theme": "dark", "size": 20 }));
+        assert!(resized[0].updated_at > preferences[0].updated_at);
+        assert_eq!(resized[1].updated_at, preferences[1].updated_at);
         let relabelled = blue.labels().update_values(db::values! { name: col("code") }).await?;
         assert_eq!(relabelled, 1, "through the join table");
         let names = Label::query().order_by(Label::code).pluck(Label::name).await?;

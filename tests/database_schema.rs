@@ -79,6 +79,24 @@ fn borrowed_index_columns_keep_the_conventional_name() {
 }
 
 #[test]
+fn constrained_uses_the_same_english_table_names_as_models() {
+    for (column, target) in [
+        ("medium_id", "media"),
+        ("feedback_id", "feedback"),
+        ("camera_lens_id", "camera_lenses"),
+    ] {
+        assert_eq!(
+            sql(&sqlite().schema().create("notes", |table| {
+                table.foreign_id(column).constrained();
+            })),
+            [format!(
+                "create table `notes` (`{column}` integer not null, constraint `notes_{column}_foreign` foreign key (`{column}`) references `{target}` (`id`))"
+            )]
+        );
+    }
+}
+
+#[test]
 fn creating_a_table_compiles_for_sqlite() {
     assert_eq!(
         sql(&sqlite().schema().create("posts", posts)),

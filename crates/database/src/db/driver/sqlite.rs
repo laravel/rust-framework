@@ -187,15 +187,17 @@ impl SqliteConn {
 
     /// Closes the SQLite connection deterministically and waits for the worker thread to exit so
     /// `-wal` / `-shm` files are checkpointed and removed before returning.
-    pub(crate) async fn close(mut self) {
+    pub(crate) async fn close(self) {
+        let _ = tokio::task::spawn_blocking(move || self.close_blocking()).await;
+    }
+
+    /// Closes the SQLite connection as [`Self::close`] does, for callers that can't await.
+    pub(crate) fn close_blocking(mut self) {
         if let Some(tx) = self.tx.take() {
             let _ = tx.send(Command::Close);
         }
         if let Some(worker) = self.worker.take() {
-            let _ = tokio::task::spawn_blocking(move || {
-                let _ = worker.join();
-            })
-            .await;
+            let _ = worker.join();
         }
     }
 

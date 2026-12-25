@@ -3,11 +3,13 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::num::NonZeroU32;
+use std::str::FromStr;
 use std::time::Duration;
 
 use super::app::App;
 use super::queue::AwsCredentials;
-use super::{DriverSettings, Env};
+use super::{__Seconds, DriverSettings, Env};
 use crate::mail::address::Address;
 use crate::time::ExactDuration;
 
@@ -19,6 +21,8 @@ use crate::time::ExactDuration;
 /// | `from` | `MAIL_FROM_ADDRESS`, `MAIL_FROM_NAME` | `hello@example.com`, with the application's name |
 /// | `queue_connection` | `MAIL_QUEUE_CONNECTION` | The default queue connection |
 /// | `queue` | `MAIL_QUEUE` | The connection's default queue |
+/// | `tries` | `MAIL_TRIES` | `3` |
+/// | `backoff` | `MAIL_BACKOFF`, in seconds, separated by commas | `10,60` |
 /// | `logo` | `MAIL_LOGO_URL` | None, so the header shows the application's name |
 /// | `mailers` | | `resend`, `ses`, `log`, and a `failover` mailer that tries `resend`, then `ses` |
 ///
@@ -50,6 +54,11 @@ pub struct Mail {
     pub queue_connection: Option<String>,
     /// The queue for queued email, or `None` for the queue connection's default queue.
     pub queue: Option<String>,
+    /// How many times a worker may try to send a queued email that doesn't set its own `tries`.
+    pub tries: u32,
+    /// How long to wait before each retry of a queued email that doesn't set its own `backoff`, in
+    /// order. The last delay repeats once the list runs out.
+    pub backoff: Vec<ExactDuration>,
     /// The URL of the image that the `laravel::mail.message` view shows in its header, or `None`
     /// to show the application's name. Mail clients load the image from the URL, so the URL must
     /// be public.
@@ -65,6 +74,8 @@ impl Default for Mail {
             from: Address::new("hello@example.com").with_name(App::default().name),
             queue_connection: None,
             queue: None,
+            tries: 3,
+            backoff: vec![Duration::from_secs(10).into(), Duration::from_secs(60).into()],
             logo: None,
             mailers: BTreeMap::new(),
         };
@@ -94,6 +105,8 @@ impl Mail {
             from: Address::new(address).with_name(name),
             queue_connection: env.get("MAIL_QUEUE_CONNECTION"),
             queue: env.get("MAIL_QUEUE"),
+            tries: env.get("MAIL_TRIES").map_or(mail.tries, NonZeroU32::get),
+            backoff: env.get("MAIL_BACKOFF").map_or(mail.backoff, |Backoff(delays)| delays),
             logo: env.get("MAIL_LOGO_URL"),
             ..mail
         };
@@ -116,6 +129,22 @@ impl Mail {
         self.mailers.insert(name.into(), mailer.into());
 
         self
+    }
+}
+
+/// The delays in `MAIL_BACKOFF`, such as `10,60,600`.
+struct Backoff(Vec<ExactDuration>);
+
+impl FromStr for Backoff {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        value
+            .split(',')
+            .map(|delay| delay.trim().parse().map(|__Seconds(delay)| delay.into()))
+            .collect::<Result<_, _>>()
+            .map(Self)
+            .map_err(|_: String| "expected whole seconds separated by commas, such as `10,60,600`".into())
     }
 }
 
@@ -415,17 +444,31 @@ mod tests {
             ("APP_NAME", "Acme"),
             ("RESEND_API_KEY", "re_123"),
             ("MAIL_QUEUE", "mail"),
+            ("MAIL_TRIES", "8"),
+            ("MAIL_BACKOFF", "10, 60,600"),
         ]);
         let mail = Mail::from_env(&env);
 
         assert_eq!(mail.default, "resend");
         assert_eq!(mail.from, Address::new("orders@example.com").with_name("Acme"));
         assert_eq!(mail.queue.as_deref(), Some("mail"));
+        assert_eq!(mail.tries, 8);
+        assert_eq!(mail.backoff, [10, 60, 600].map(Duration::from_secs));
         let Some(MailerConfig::Resend(resend)) = mail.mailers.get("resend") else {
             panic!("the resend mailer is defined");
         };
         assert_eq!(resend.key, "re_123");
         assert!(!format!("{resend:?}").contains("re_123"));
+    }
+
+    #[test]
+    fn invalid_tries_and_backoff_are_reported() {
+        let env = Env::from_iter([("MAIL_TRIES", "0"), ("MAIL_BACKOFF", "10,1m")]);
+        Mail::from_env(&env);
+
+        let problems = env.validate().unwrap_err().to_string();
+        assert!(problems.contains("`MAIL_TRIES` is set to `0`"), "{problems}");
+        assert!(problems.contains("`MAIL_BACKOFF` is set to `10,1m`"), "{problems}");
     }
 
     #[test]

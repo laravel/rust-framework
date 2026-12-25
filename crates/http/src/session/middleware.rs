@@ -82,7 +82,9 @@ impl Middleware for StartSession {
         }
 
         let remember = *request.method() == Method::GET
-            && request.current_route().is_some()
+            && request
+                .current_route()
+                .is_some_and(|route| route.group() != Some(crate::routing::Group::Api))
             && !request.ajax()
             && !request.prefetch();
         let current_url = remember.then(|| request.full_url());

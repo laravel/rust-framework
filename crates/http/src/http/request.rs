@@ -639,10 +639,7 @@ impl Request {
     /// The token from an `Authorization: Bearer` header, with the scheme matched in any letter
     /// case. Returns `None` when there's no such header or the token is empty.
     pub fn bearer_token(&self) -> Option<&str> {
-        let (scheme, token) = self.header(header::AUTHORIZATION)?.split_once(' ')?;
-        let token = token.trim_start();
-
-        (scheme.eq_ignore_ascii_case("bearer") && !token.is_empty()).then_some(token)
+        bearer_token(self.headers())
     }
 
     /// The client's IP address. Behind a [trusted proxy](crate::http::MiddlewareConfig::trust_proxies),
@@ -1233,6 +1230,13 @@ fn is_valid_host(value: &str) -> bool {
         });
 
     host_is_valid && port_is_valid
+}
+
+pub(crate) fn bearer_token(headers: &HeaderMap) -> Option<&str> {
+    let (scheme, token) = headers.get(header::AUTHORIZATION)?.to_str().ok()?.split_once(' ')?;
+    let token = token.trim_start();
+
+    (scheme.eq_ignore_ascii_case("bearer") && !token.is_empty()).then_some(token)
 }
 
 #[cfg(test)]

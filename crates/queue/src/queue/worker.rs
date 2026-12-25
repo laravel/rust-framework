@@ -82,9 +82,13 @@ impl Worker {
             Err(error) => return self.unreadable(&job, error, started).await,
         };
         self.record_execution(&job, payload.id, payload.name(), payload.cloud_trace_id.clone());
-        let options = __Registration::find(&payload.job)
+        let mut options = __Registration::find(&payload.job)
             .map(|registered| registered.options())
             .unwrap_or_default();
+        if let Some(retries) = &payload.retries {
+            options.tries = Some(retries.tries);
+            options.backoff.clone_from(&retries.backoff);
+        }
         let mut run = Run {
             worker: self,
             job: &job,
