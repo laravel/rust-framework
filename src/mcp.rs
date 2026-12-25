@@ -68,14 +68,14 @@ impl<'a> Servers<'a> {
     /// Serves `server` over Streamable HTTP at `path`, as a `POST`, `GET`, and `DELETE` route
     /// without a middleware group. Add authentication to the server it returns.
     pub fn web<F: Function<M>, M>(&mut self, path: &str, server: F) -> WebServer<'_> {
-        self.app.builder::<Registry>().__web(path, &server);
+        self.app.builder::<__Registry>().__web(path, &server);
         WebServer::__new(self.app.routing(), path, &server)
     }
 
     /// Serves `server` over stdio when `laravel mcp:start <name>` runs, for clients that start
     /// the application themselves.
     pub fn local<F: Function<M>, M>(&mut self, name: &str, server: F) -> &mut Self {
-        self.app.builder::<Registry>().__local(name, &server);
+        self.app.builder::<__Registry>().__local(name, &server);
         self
     }
 }
@@ -88,12 +88,12 @@ impl ServiceProvider for McpServiceProvider {
     }
 
     fn register(&self, app: &mut Registrar) {
-        app.builder::<Registry>();
+        app.builder::<__Registry>();
         __register_commands(app.commands());
     }
 
     async fn boot(&self, app: &Container) -> crate::Result<()> {
-        let registry = app.resolve::<Registry>().await?;
+        let registry = app.resolve::<__Registry>().await?;
         __check(&registry, app.config())
             .map_err(|problems| crate::error::fail(format!("the application's MCP servers are invalid:\n{problems}")))
     }

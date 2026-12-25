@@ -34,8 +34,8 @@ pub use self::response::{Blob, IntoContents, IntoMessages, IntoToolResult, Messa
 #[doc(hidden)]
 pub use self::schema::of as __schema;
 #[doc(hidden)]
-pub use self::server::{__TestServer, __Value, __check};
-pub use self::server::{CacheScope, Icon, IntoPrompt, IntoResource, IntoTool, Registry, Server, SkillEntry, WebServer};
+pub use self::server::{__TestServer, __Value, __check, Registry as __Registry};
+pub use self::server::{CacheScope, Icon, IntoPrompt, IntoResource, IntoTool, Server, SkillEntry, WebServer};
 
 /// A function that identifies a server or a primitive, such as `weather::server` or
 /// `weather::current_weather`.

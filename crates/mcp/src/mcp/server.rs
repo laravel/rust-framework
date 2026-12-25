@@ -1390,8 +1390,6 @@ impl rmcp::ServerHandler for Handler {
 
 /// The servers that the application's `src/routes/mcp.rs` registered, by path and by name, with
 /// each server built once for its endpoints, console commands, tests, and the checks at boot.
-///
-/// The application binds it as a service, so a handler may take `Inject<Registry>`.
 #[derive(Default)]
 pub struct Registry {
     web: BTreeMap<String, &'static str>,
