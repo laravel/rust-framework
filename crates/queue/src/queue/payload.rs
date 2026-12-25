@@ -14,6 +14,7 @@ use super::fake::Dispatched;
 use super::job::__Registration;
 use super::queueable::{MissingModels, Undecodable};
 use super::{Attempt, JobId};
+use crate::context::execution::Execution;
 use crate::context::{Context, Internals, Values};
 use crate::errors::panic;
 use crate::{Error, Result};
@@ -133,7 +134,7 @@ impl Payload {
             batch: None,
             #[cfg(feature = "opentelemetry")]
             trace: crate::foundation::telemetry::job_trace(&tracing::Span::current()),
-            cloud_trace_id: crate::context::execution::trace_id(),
+            cloud_trace_id: Execution::enclosing().and_then(|execution| execution.trace_id().map(str::to_owned)),
             dispatched: job.dispatched,
         }
     }

@@ -51,7 +51,7 @@ impl Execution {
 
     /// The nearest execution that the current code runs for, from the current context through its
     /// parents.
-    pub(crate) fn enclosing() -> Option<Arc<Self>> {
+    pub fn enclosing() -> Option<Arc<Self>> {
         std::iter::successors(Context::current(), Context::parent).find_map(|context| {
             if context.request().is_some() {
                 return Some(Arc::new(Self::Request(context)));
@@ -62,15 +62,10 @@ impl Execution {
     }
 
     /// `None` for a request without a `Cloud-Request-ID` header.
-    pub(crate) fn trace_id(&self) -> Option<&str> {
+    pub fn trace_id(&self) -> Option<&str> {
         match self {
             Self::Request(context) => context.request()?.cloud_request_id(),
             Self::Command { trace_id, .. } | Self::Job { trace_id, .. } => Some(trace_id),
         }
     }
-}
-
-/// The trace ID of what is running, which the jobs it dispatches carry.
-pub fn trace_id() -> Option<String> {
-    Execution::enclosing()?.trace_id().map(str::to_owned)
 }
