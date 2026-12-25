@@ -3,7 +3,7 @@ use std::sync::{Arc, LazyLock};
 
 use indexmap::IndexMap;
 use serde::Serialize;
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
 use super::upload::UploadedFile;
 use crate::error::Error;
@@ -1374,6 +1374,75 @@ pub(crate) fn to_bounded_json_map(object: &InputObject, max_bytes: usize, max_un
     budget.convert_object(object)
 }
 
+/// Redacts every value in a field named in `fields`, at any depth, or at one of the `passwords` paths.
+pub(crate) fn redact(value: &mut InputValue, fields: &[String], passwords: &[Vec<String>]) {
+    fn walk(
+        value: &mut InputValue,
+        path: &mut Vec<String>,
+        hidden: bool,
+        fields: &[String],
+        passwords: &[Vec<String>],
+    ) {
+        let mut child = |item: &mut InputValue, key: String| {
+            let hidden = hidden || fields.contains(&key);
+            path.push(key);
+            walk(item, path, hidden || passwords.contains(path), fields, passwords);
+            path.pop();
+        };
+
+        let text = match &mut value.0 {
+            ValueRepr::Object(object) => {
+                for (key, item) in object.iter_mut() {
+                    child(item, key.clone());
+                }
+                return;
+            }
+            ValueRepr::Array(items) => {
+                for (index, item) in items.iter_mut().enumerate() {
+                    child(item, index.to_string());
+                }
+                return;
+            }
+            // The length of `true` or `false` would give the value away...
+            ValueRepr::Bool(_) => "1",
+            ValueRepr::Number(number) => number.as_str(),
+            ValueRepr::InlineString { len, bytes } => inline_utf8(bytes, *len),
+            ValueRepr::HeapString(text) => text,
+            ValueRepr::Null | ValueRepr::EmptyObject | ValueRepr::File(_) => return,
+        };
+        if hidden {
+            *value = InputValue::from_owned_string(laravel_core::errors::cloud::redact(text));
+        }
+    }
+
+    walk(value, &mut Vec::new(), false, fields, passwords);
+}
+
+/// Describes the uploaded files in `value` without their contents, nested as the form names them.
+/// Returns `None` when there are none.
+pub(crate) fn describe_files(value: &InputValue) -> Option<Value> {
+    match value.kind() {
+        InputKind::File(file) => Some(json!({
+            "originalName": file.client_name(),
+            // Only some formats are detected, which leaves out text such as CSV...
+            "mimeType": file.content_type().or_else(|| file.client_content_type()),
+            "size": file.size(),
+        })),
+        InputKind::Array(items) => {
+            let files: Vec<Value> = items.iter().filter_map(describe_files).collect();
+            (!files.is_empty()).then_some(Value::Array(files))
+        }
+        InputKind::Object(object) => {
+            let files: Map<String, Value> = object
+                .iter()
+                .filter_map(|(name, item)| Some((name.clone(), describe_files(item)?)))
+                .collect();
+            (!files.is_empty()).then_some(Value::Object(files))
+        }
+        _ => None,
+    }
+}
+
 fn push_array_item(items: &mut Box<[InputValue]>, item: InputValue) -> &mut InputValue {
     let mut vec = std::mem::take(items).into_vec();
     vec.push(item);
@@ -1996,8 +2065,6 @@ pub(crate) fn forget_segments<S: AsRef<str>>(input: &mut Map<String, Value>, seg
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
-
     use super::*;
 
     #[test]

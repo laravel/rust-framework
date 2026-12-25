@@ -4,7 +4,7 @@
 
 ### Laravel Cloud error monitoring
 
-When you turn on error monitoring for an environment on [Laravel Cloud](https://laravel.com/cloud), Laravel now [sends server errors and panics](docs/errors.md#reporting-errors) to the environment's Issues page with their stack traces, even when `APP_DEBUG=false`. Reports from requests also include the URL, route, and headers, with sensitive headers such as `Authorization` and `Cookie` redacted. Reports from commands include the command line, with options such as `--password` and `--token` redacted. [#1369](https://github.com/laravel/rust-framework/pull/1369), [#1372](https://github.com/laravel/rust-framework/pull/1372)
+When you turn on error monitoring for an environment on [Laravel Cloud](https://laravel.com/cloud), Laravel now [sends server errors and panics](docs/errors.md#reporting-errors) to the environment's Issues page with their stack traces, even when `APP_DEBUG=false`. Reports from requests also include the URL, route, and headers, with sensitive headers such as `Authorization` and `Cookie` redacted. With request payload capture on, they also include the input and the details of uploaded files, with fields such as `password` redacted. Reports from commands include the command line, with options such as `--password` and `--token` redacted. [#1369](https://github.com/laravel/rust-framework/pull/1369), [#1372](https://github.com/laravel/rust-framework/pull/1372)
 
 ### Changed
 

@@ -1,6 +1,7 @@
 //! Sending reported errors to Laravel Cloud's error monitoring, which shows them on the
 //! environment's Issues page.
 
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
@@ -12,8 +13,9 @@ use serde_json::{Map, Value, json};
 
 use crate::config::Config;
 use crate::config::cloud::ErrorMonitoring;
-use crate::context::{Context, Internals as _, RequestState};
+use crate::context::{Context, Internals as _, RequestPayload, RequestState};
 use crate::error::{Error, Frame};
+use crate::errors::panic;
 use crate::foundation::cloud::Socket;
 
 /// How many events can wait for the socket before new ones are dropped.
@@ -184,6 +186,10 @@ impl CloudReporter {
                 "action": route.handler,
             });
         }
+        if let Some(RequestPayload { input, files }) = payload(request) {
+            context["payload"] = input;
+            context["files"] = files;
+        }
 
         context
     }
@@ -240,6 +246,23 @@ impl CloudReporter {
 
         value
     }
+}
+
+/// The request's payload. Building it may run the application's input transforms again, so a
+/// transform that panics costs the report only its payload, and an error that a transform reports
+/// goes without one instead of running the transforms forever.
+fn payload(request: &RequestState) -> Option<RequestPayload> {
+    thread_local! {
+        static BUILDING: Cell<bool> = const { Cell::new(false) };
+    }
+
+    if BUILDING.replace(true) {
+        return None;
+    }
+    let payload = panic::catch_unwind_sync(|| request.payload());
+    BUILDING.set(false);
+
+    payload.ok().flatten()
 }
 
 fn timestamp(at: Timestamp) -> String {

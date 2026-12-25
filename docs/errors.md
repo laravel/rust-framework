@@ -414,6 +414,8 @@ Laravel captures backtraces only for `5xx` failures and caught panics, skips `4x
 
 On Laravel Cloud, turning on error monitoring for an environment sets the `LARAVEL_CLOUD_ERROR_MONITORING` variable, which turns `capture_backtraces` on without any change to your application. It also sends every reported failure to the environment's Issues page, with its stack trace and what was running: a request's method, URL, route, and headers, or a command's name and command line.
 
+If you also turn on request payload capture, reports from requests include the input that Laravel had read before the failure and each uploaded file's name, type, and size, but never the files' contents. Laravel redacts the fields you list for the environment wherever they appear in the input, along with every [`Password`](hashing.md#password-fields) field once the request has been validated. A request that fails before anything reads its body sends no input, and a report leaves out input beyond 256 KB.
+
 <a name="ignoring-errors-by-type"></a>
 ### Ignoring errors by type
 
