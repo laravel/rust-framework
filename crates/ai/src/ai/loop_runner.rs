@@ -379,6 +379,12 @@ async fn execute_loop<A: Agent>(
     outcome
 }
 
+enum OutputRetry {
+    Available,
+    Pending { messages: Vec<Message>, usage: Usage },
+    Used,
+}
+
 #[expect(clippy::too_many_arguments, reason = "internal loop driver keeps all state explicit")]
 async fn run_steps<A: Agent>(
     pending: &mut PendingPrompt<A>,
@@ -424,7 +430,7 @@ async fn run_steps<A: Agent>(
     let mut continuation_token: Option<String> = None;
     let mut prev_signature: Option<(String, String, Option<String>)> = None;
     let mut stream_started = false;
-    let mut output_retried = false;
+    let mut output_retry = OutputRetry::Available;
 
     if let Some(decisions) = pending.approval_decisions.take() {
         let (approval_results, should_continue) = resume_from_approvals(
@@ -588,6 +594,11 @@ async fn run_steps<A: Agent>(
             history_replaced: None,
             history_mutated_for_step: false,
         };
+
+        if let OutputRetry::Pending { messages, .. } = &output_retry {
+            pending_step.messages.extend_from_slice(messages);
+            pending_step.response_messages.extend_from_slice(messages);
+        }
 
         pending_step = pending.agent.prepare_step(pending_step).await?;
         if let Some(hook) = &pending.prepare_step {
@@ -1038,19 +1049,46 @@ async fn run_steps<A: Agent>(
                 None
             };
 
+            let mut message_usage = step_response.usage.clone();
+            if let OutputRetry::Pending { usage, .. } = &output_retry {
+                message_usage = usage.merge(&message_usage);
+                output_retry = OutputRetry::Used;
+            }
+
+            let is_answer =
+                step_response.tool_calls.is_empty() && step_response.finish_reason != FinishReason::Continue;
+            let assistant_msg = if is_answer
+                && matches!(output_retry, OutputRetry::Available)
+                && !is_plain_text::<A::Output>()
+                && step_number + 1 < max_steps
+                && let Err(err) = parse_output::<A::Output>(&step_response.text)
+            {
+                let correction = Message::user(format!(
+                    "Your previous response did not match the required JSON schema: {err}. \
+                     Reply again with valid JSON matching the schema."
+                ));
+                output_retry = OutputRetry::Pending {
+                    messages: vec![assistant_msg, correction],
+                    usage: message_usage.clone(),
+                };
+                None
+            } else {
+                Some(assistant_msg)
+            };
+
             // Store the tool calls once their tools finish, so a stopped or failed step leaves no unanswered calls...
-            if let Some(conv_id) = conversation_id {
+            if let (Some(conv_id), Some(message)) = (conversation_id, &assistant_msg) {
                 store_together(async || {
                     let record = TurnRecord {
                         status: Some(MessageStatus::Completed),
-                        usage: Some(&step_response.usage),
+                        usage: Some(&message_usage),
                         provider: Some(step_response.provider.as_str()),
                         model: Some(step_response.model.as_str()),
                         invocation_id: Some(invocation_id),
                         citations: step_response.citations.as_slice(),
                         custom_meta: pending.conversation_meta.as_ref(),
                     };
-                    append_conversation_message(conv_id, agent_name, &assistant_msg, &record).await?;
+                    append_conversation_message(conv_id, agent_name, message, &record).await?;
 
                     if let Some(tool_msg) = persisted_tool_msg.as_ref().or(tool_msg.as_ref()) {
                         let record = TurnRecord {
@@ -1067,7 +1105,8 @@ async fn run_steps<A: Agent>(
                 })
                 .await?;
             }
-            for message in std::iter::once(assistant_msg).chain(tool_msg) {
+
+            for message in assistant_msg.into_iter().chain(tool_msg) {
                 all_messages.push(message.clone());
                 response_messages.push(message);
             }
@@ -1125,10 +1164,6 @@ async fn run_steps<A: Agent>(
                 return Ok(ControlFlow::Break(()));
             }
 
-            let last_step = steps.last().expect("pushed above");
-            let model_wants_more =
-                !last_step.tool_results.is_empty() || last_step.finish_reason == FinishReason::Continue;
-
             let stop_ctx = StopContext {
                 steps: &steps,
                 usage: &total_usage,
@@ -1142,29 +1177,7 @@ async fn run_steps<A: Agent>(
                 return Ok(ControlFlow::Break(()));
             }
 
-            if !model_wants_more {
-                // Check structured output validation before exiting; retry once on failure if budget remains...
-                if !is_plain_text::<A::Output>() {
-                    let raw = final_step_response
-                        .as_ref()
-                        .map(|r| r.text.as_str())
-                        .unwrap_or_default();
-                    if let Err(err) = parse_output::<A::Output>(raw)
-                        && !output_retried
-                        && step_number + 1 < max_steps
-                    {
-                        output_retried = true;
-                        let correction = Message::user(format!(
-                            "Your previous response did not match the required JSON schema: {err}. \
-                         Reply again with valid JSON matching the schema."
-                        ));
-                        all_messages.push(correction.clone());
-                        response_messages.push(correction);
-                        step_number += 1;
-                        return Ok(ControlFlow::Continue(()));
-                    }
-                }
-
+            if is_answer && !matches!(output_retry, OutputRetry::Pending { .. }) {
                 if let Some(steering) = pending.steering.as_mut()
                     && step_number + 1 < max_steps
                     && let Some(queued_msg) = steering.promote_next_queued(step_number + 1)
