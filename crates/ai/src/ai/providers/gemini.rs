@@ -22,7 +22,7 @@ use crate::ai::provider::{
     AudioProvider, ClassificationProvider, EmbeddingProvider, ImageProvider, TextProvider, TranscriptionProvider,
 };
 use crate::ai::step::{ResponseFormat, StepEvent, StepRequest, StepResponse, StepStream};
-use crate::ai::tool::{ProviderTool, ToolCall, ToolChoice, ToolDefinition};
+use crate::ai::tool::{ProviderTool, ToolCall, ToolChoice, ToolDefinition, ToolOutput};
 use crate::ai::transcription::{
     TranscriptionProviderResponse, TranscriptionRequest, TranscriptionSegment, TranscriptionUsage,
 };
@@ -1722,25 +1722,7 @@ fn encode_input(provider: &str, messages: &[Message]) -> Vec<Value> {
                             content.push(json!({ "type": "text", "text": text }));
                         }
                         ContentPart::Attachment(attachment) => {
-                            let block_type = attachment_block_type(&attachment.media_type);
-                            let block = match &attachment.source {
-                                AttachmentSource::Base64 { data } => json!({
-                                    "type": block_type,
-                                    "mime_type": attachment.media_type,
-                                    "data": data,
-                                }),
-                                AttachmentSource::Url { url } => json!({
-                                    "type": block_type,
-                                    "mime_type": attachment.media_type,
-                                    "uri": url,
-                                }),
-                                AttachmentSource::Path { .. }
-                                | AttachmentSource::Storage { .. }
-                                | AttachmentSource::Upload { .. } => {
-                                    unreachable!("attachments are resolved before provider dispatch")
-                                }
-                            };
-                            content.push(block);
+                            content.push(encode_attachment_block(attachment));
                         }
                         _ => {}
                     }
@@ -1785,6 +1767,25 @@ fn encode_input(provider: &str, messages: &[Message]) -> Vec<Value> {
     input
 }
 
+fn encode_attachment_block(attachment: &Attachment) -> Value {
+    let block_type = attachment_block_type(&attachment.media_type);
+    match &attachment.source {
+        AttachmentSource::Base64 { data } => json!({
+            "type": block_type,
+            "mime_type": attachment.media_type,
+            "data": data,
+        }),
+        AttachmentSource::Url { url } => json!({
+            "type": block_type,
+            "mime_type": attachment.media_type,
+            "uri": url,
+        }),
+        AttachmentSource::Path { .. } | AttachmentSource::Storage { .. } | AttachmentSource::Upload { .. } => {
+            unreachable!("attachments are resolved before provider dispatch")
+        }
+    }
+}
+
 fn encode_tool_results(message: &Message) -> Vec<Value> {
     let mut out = Vec::new();
     for result in message.tool_results_iter() {
@@ -1792,10 +1793,32 @@ fn encode_tool_results(message: &Message) -> Vec<Value> {
             "type": "function_result",
             "name": result.name,
             "call_id": result.result_id.as_deref().unwrap_or(&result.id),
-            "result": [{ "type": "text", "text": result.output.as_text() }],
+            "result": encode_tool_output(&result.output),
         }));
     }
     out
+}
+
+fn encode_tool_output(output: &ToolOutput) -> Vec<Value> {
+    if !output.has_attachments() {
+        return vec![json!({ "type": "text", "text": output.as_text() })];
+    }
+    let ToolOutput::Content(parts) = output else {
+        unreachable!("only ToolOutput::Content has attachments");
+    };
+    let mut blocks = Vec::new();
+    for part in parts {
+        match part {
+            ContentPart::Text { text } if !text.is_empty() => {
+                blocks.push(json!({ "type": "text", "text": text }));
+            }
+            ContentPart::Attachment(attachment) => {
+                blocks.push(encode_attachment_block(attachment));
+            }
+            _ => {}
+        }
+    }
+    blocks
 }
 
 fn attachment_block_type(media_type: &str) -> &'static str {

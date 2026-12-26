@@ -18,7 +18,7 @@ use crate::ai::error::UnsupportedAttachment;
 use crate::ai::message::{AttachmentSource, ContentPart, Message, Role};
 use crate::ai::provider::{ClassificationProvider, EmbeddingProvider, TextProvider};
 use crate::ai::step::{ProviderOptions, StepEvent, StepRequest, StepResponse, StepStream};
-use crate::ai::tool::ToolDefinition;
+use crate::ai::tool::{ToolDefinition, ToolOutput};
 use crate::{Error, Result};
 
 pub(crate) struct LaravelCloudProvider {
@@ -262,16 +262,30 @@ fn catalog_anthropic_model(model: &str) -> String {
 fn validate_attachments(provider: &str, messages: &[Message]) -> Result<()> {
     for message in messages {
         for part in &message.content {
-            let ContentPart::Attachment(attachment) = part else {
-                continue;
-            };
-            if matches!(attachment.source, AttachmentSource::Url { .. }) {
-                return Err(UnsupportedAttachment::unprocessable(
-                    provider,
-                    "The Laravel Cloud AI gateway does not support remote file URLs. Attach the file contents instead.",
-                ));
+            match part {
+                ContentPart::Attachment(attachment) => reject_url_attachment(provider, &attachment.source)?,
+                ContentPart::ToolResult(result) => {
+                    if let ToolOutput::Content(parts) = &result.output {
+                        for nested in parts {
+                            if let ContentPart::Attachment(attachment) = nested {
+                                reject_url_attachment(provider, &attachment.source)?;
+                            }
+                        }
+                    }
+                }
+                _ => {}
             }
         }
+    }
+    Ok(())
+}
+
+fn reject_url_attachment(provider: &str, source: &AttachmentSource) -> Result<()> {
+    if matches!(source, AttachmentSource::Url { .. }) {
+        return Err(UnsupportedAttachment::unprocessable(
+            provider,
+            "The Laravel Cloud AI gateway does not support remote file URLs. Attach the file contents instead.",
+        ));
     }
     Ok(())
 }
