@@ -47,29 +47,32 @@ pub(crate) fn start_stream<A: Agent>(pending: PendingPrompt<A>) -> Stream<A::Out
     let (tx, rx) = mpsc::channel::<Result<Event<A::Output>>>(32);
     let context = Context::current();
 
-    tokio::spawn(async move {
-        let run = async move {
-            let outcome = tokio::select! {
-                biased;
-                () = tx.closed() => return,
-                result = execute_loop(pending, Some(tx.clone())) => result,
+    tokio::spawn(
+        async move {
+            let run = async move {
+                let outcome = tokio::select! {
+                    biased;
+                    () = tx.closed() => return,
+                    result = execute_loop(pending, Some(tx.clone())) => result,
+                };
+                match outcome {
+                    Ok(response) => {
+                        let _ = tx.send(Ok(Event::Finished(response))).await;
+                    }
+                    Err(error) => {
+                        let _ = tx.send(Err(error)).await;
+                    }
+                }
             };
-            match outcome {
-                Ok(response) => {
-                    let _ = tx.send(Ok(Event::Finished(response))).await;
-                }
-                Err(error) => {
-                    let _ = tx.send(Err(error)).await;
-                }
-            }
-        };
 
-        if let Some(ctx) = context {
-            ctx.scope(run).await;
-        } else {
-            run.await;
+            if let Some(ctx) = context {
+                ctx.scope(run).await;
+            } else {
+                run.await;
+            }
         }
-    });
+        .in_current_span(),
+    );
 
     let stream = futures_util::stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|item| (item, rx)) });
 

@@ -426,6 +426,68 @@ async fn other_tasks_stay_out_of_a_waiting_agents_spans() {
         .await;
 }
 
+#[tokio::test]
+async fn streamed_agent_spans_inherit_parent_span() {
+    use tracing::Instrument as _;
+    use tracing_subscriber::layer::SubscriberExt as _;
+    use tracing_subscriber::registry::LookupSpan;
+
+    #[derive(Debug)]
+    struct RecordedSpan {
+        name: String,
+        parent: Option<String>,
+    }
+
+    #[derive(Clone, Default)]
+    struct RecordedSpans(Arc<std::sync::Mutex<Vec<RecordedSpan>>>);
+
+    impl<S> tracing_subscriber::Layer<S> for RecordedSpans
+    where
+        S: tracing::Subscriber + for<'a> LookupSpan<'a>,
+    {
+        fn on_new_span(
+            &self,
+            attrs: &tracing::span::Attributes<'_>,
+            _id: &tracing::span::Id,
+            ctx: tracing_subscriber::layer::Context<'_, S>,
+        ) {
+            let parent = attrs
+                .parent()
+                .and_then(|id| ctx.span(id))
+                .or_else(|| (!attrs.is_root()).then(|| ctx.lookup_current()).flatten())
+                .map(|span| span.name().to_owned());
+
+            self.0.lock().unwrap().push(RecordedSpan {
+                name: attrs.metadata().name().to_owned(),
+                parent,
+            });
+        }
+    }
+
+    let recorded = RecordedSpans::default();
+    let _subscriber = tracing::subscriber::set_default(tracing_subscriber::registry().with(recorded.clone()));
+
+    test_app()
+        .scope(async || {
+            let _fake = ai::fake().script::<AnonymousAgent>([Reply::text("Done.")]);
+
+            async {
+                ai::agent("Help.").prompt("Hi").stream().finish().await.unwrap();
+            }
+            .instrument(tracing::info_span!("parent_request"))
+            .await;
+        })
+        .await;
+
+    let spans = recorded.0.lock().unwrap();
+    assert!(
+        spans
+            .iter()
+            .any(|span| span.name == "ai.prompt" && span.parent.as_deref() == Some("parent_request")),
+        "expected ai.prompt to inherit parent_request span, saw: {spans:?}"
+    );
+}
+
 struct ShortCircuitCache {
     cached_reply: String,
     completed: Arc<AtomicUsize>,
