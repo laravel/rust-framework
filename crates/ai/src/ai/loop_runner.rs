@@ -3,7 +3,7 @@
 use std::any::{Any, TypeId};
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::ops::ControlFlow;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 use futures_util::StreamExt;
@@ -19,7 +19,7 @@ use super::conversation::{
 use super::error::{ApprovalMismatch, InvalidOutput, NoSuchTool, is_failoverable, tool_error_for_model};
 use super::events;
 use super::fake::{Recording, Reply};
-use super::message::{FinishReason, Message, ReasoningEffort, Role, StoppedBy, Usage};
+use super::message::{AttachmentSource, ContentPart, FinishReason, Message, ReasoningEffort, Role, StoppedBy, Usage};
 use super::provider::{
     ErasedTextProvider, ProviderTarget, Registry, ResolvedTarget, collect_step_stream_with_usage,
     unfinished_stream_error,
@@ -47,29 +47,32 @@ pub(crate) fn start_stream<A: Agent>(pending: PendingPrompt<A>) -> Stream<A::Out
     let (tx, rx) = mpsc::channel::<Result<Event<A::Output>>>(32);
     let context = Context::current();
 
-    tokio::spawn(async move {
-        let run = async move {
-            let outcome = tokio::select! {
-                biased;
-                () = tx.closed() => return,
-                result = execute_loop(pending, Some(tx.clone())) => result,
+    tokio::spawn(
+        async move {
+            let run = async move {
+                let outcome = tokio::select! {
+                    biased;
+                    () = tx.closed() => return,
+                    result = execute_loop(pending, Some(tx.clone())) => result,
+                };
+                match outcome {
+                    Ok(response) => {
+                        let _ = tx.send(Ok(Event::Finished(response))).await;
+                    }
+                    Err(error) => {
+                        let _ = tx.send(Err(error)).await;
+                    }
+                }
             };
-            match outcome {
-                Ok(response) => {
-                    let _ = tx.send(Ok(Event::Finished(response))).await;
-                }
-                Err(error) => {
-                    let _ = tx.send(Err(error)).await;
-                }
-            }
-        };
 
-        if let Some(ctx) = context {
-            ctx.scope(run).await;
-        } else {
-            run.await;
+            if let Some(ctx) = context {
+                ctx.scope(run).await;
+            } else {
+                run.await;
+            }
         }
-    });
+        .in_current_span(),
+    );
 
     let stream = futures_util::stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|item| (item, rx)) });
 
@@ -167,6 +170,7 @@ async fn execute_loop<A: Agent>(
     let mut conversation_id: Option<ConversationId> = None;
     let mut conversation_is_new = false;
     let mut initial_messages = Vec::new();
+    let mut stored_message_count = 0;
     let mut denied_calls: Option<Message> = None;
     let has_new_prompt = pending.prompt_text.is_some() || !pending.attachments.is_empty();
     let replaces_paused_turn = has_new_prompt && pending.approval_decisions.is_none();
@@ -179,6 +183,7 @@ async fn execute_loop<A: Agent>(
             .unwrap_or(DEFAULT_MAX_CONVERSATION_MESSAGES);
         let stored = load_conversation(target, max_messages).await?;
         conversation_id = Some(stored.id);
+        stored_message_count = stored.messages.len();
         initial_messages.extend(stored.messages);
 
         if replaces_paused_turn && stored.awaiting_approval {
@@ -211,13 +216,34 @@ async fn execute_loop<A: Agent>(
         }
     }
 
+    let mut persisted_user_msg: Option<Message> = None;
+    if pending.conversation.is_some()
+        && let Some(index) = user_prompt_index
+    {
+        initial_messages[index].prepare_attachments_for_storage().await?;
+        if active_fake_rec.is_none()
+            && initial_messages[index].content.iter().any(|part| {
+                matches!(
+                    part,
+                    ContentPart::Attachment(attachment)
+                        if matches!(
+                            attachment.source,
+                            AttachmentSource::Path { .. } | AttachmentSource::Storage { .. }
+                        )
+                )
+            })
+        {
+            persisted_user_msg = Some(initial_messages[index].clone());
+        }
+    }
+
     if active_fake_rec.is_none() {
-        for message in &mut initial_messages {
-            for part in &mut message.content {
-                if let super::message::ContentPart::Attachment(attachment) = part {
-                    attachment.resolve().await?;
-                }
-            }
+        let (stored_messages, new_messages) = initial_messages.split_at_mut(stored_message_count);
+        for message in stored_messages {
+            message.resolve_stored_attachments().await?;
+        }
+        for message in new_messages {
+            message.resolve_attachments().await?;
         }
     }
 
@@ -243,7 +269,7 @@ async fn execute_loop<A: Agent>(
         }
 
         if let Some(index) = user_prompt_index
-            && let Some(user_msg) = initial_messages.get(index)
+            && let Some(user_msg) = persisted_user_msg.as_ref().or_else(|| initial_messages.get(index))
         {
             let record = TurnRecord {
                 status: Some(MessageStatus::Completed),
@@ -437,14 +463,25 @@ async fn run_steps<A: Agent>(
         }
 
         if !approval_results.is_empty() {
-            let msg = Message::tool_results(approval_results);
+            let mut msg = Message::tool_results(approval_results);
+            let persisted_msg = if active_fake.is_none() {
+                if conversation_id.is_some() {
+                    msg.prepare_attachments_for_storage().await?;
+                }
+                let persisted = conversation_id.is_some().then(|| msg.clone());
+                msg.resolve_attachments().await?;
+                persisted
+            } else {
+                None
+            };
             if let Some(conv_id) = conversation_id {
                 let record = TurnRecord {
                     status: Some(MessageStatus::Completed),
                     custom_meta: pending.conversation_meta.as_ref(),
                     ..TurnRecord::default()
                 };
-                append_conversation_message(conv_id, agent_name, &msg, &record).await?;
+                append_conversation_message(conv_id, agent_name, persisted_msg.as_ref().unwrap_or(&msg), &record)
+                    .await?;
             }
             all_messages.push(msg.clone());
             response_messages.push(msg);
@@ -606,11 +643,16 @@ async fn run_steps<A: Agent>(
             };
             let is_streaming = stream_tx.is_some();
 
-            let step_result = execute_middleware_chain(middleware, pending_step, move |final_step| {
+            let sent_tool_defs = Arc::new(OnceLock::new());
+            let sent_tool_defs_terminal = Arc::clone(&sent_tool_defs);
+
+            let step_result = execute_middleware_chain(middleware, pending_step, move |mut final_step| {
                 let fake_reply = fake_reply;
                 let provider_for_step = provider_for_step;
                 let step_continuation = step_continuation;
+                let sent_tool_defs_terminal = sent_tool_defs_terminal;
                 Box::pin(async move {
+                    let _ = sent_tool_defs_terminal.set(final_step.tools.clone());
                     if let Some(reply) = fake_reply {
                         let resp = reply.into_step_response(&final_step.provider, &final_step.model);
                         return Ok(StepResult::respond(resp));
@@ -618,6 +660,9 @@ async fn run_steps<A: Agent>(
                     let provider = provider_for_step.ok_or_else(|| {
                         Error::msg(format!("AI provider `{}` could not be resolved", final_step.provider))
                     })?;
+                    for message in &mut final_step.messages {
+                        message.resolve_attachments().await?;
+                    }
                     let request = final_step.into_request(step_continuation);
                     if is_streaming {
                         let stream = provider.stream_step(&request).await?;
@@ -656,6 +701,11 @@ async fn run_steps<A: Agent>(
                     return Ok(ControlFlow::Continue(()));
                 }
             };
+
+            let active_tool_defs = Arc::try_unwrap(sent_tool_defs)
+                .ok()
+                .and_then(OnceLock::into_inner)
+                .unwrap_or(active_tool_defs);
 
             let StepResult { kind, on_complete } = step_result;
 
@@ -973,7 +1023,20 @@ async fn run_steps<A: Agent>(
                 client_tool_pause = outcome.tool_without_execute;
             }
 
-            let tool_msg = (!step_tool_results.is_empty()).then(|| Message::tool_results(step_tool_results.clone()));
+            let mut tool_msg =
+                (!step_tool_results.is_empty()).then(|| Message::tool_results(step_tool_results.clone()));
+            let persisted_tool_msg = if active_fake.is_none()
+                && let Some(msg) = &mut tool_msg
+            {
+                if conversation_id.is_some() {
+                    msg.prepare_attachments_for_storage().await?;
+                }
+                let persisted = conversation_id.is_some().then(|| msg.clone());
+                msg.resolve_attachments().await?;
+                persisted
+            } else {
+                None
+            };
 
             // Store the tool calls once their tools finish, so a stopped or failed step leaves no unanswered calls...
             if let Some(conv_id) = conversation_id {
@@ -989,7 +1052,7 @@ async fn run_steps<A: Agent>(
                     };
                     append_conversation_message(conv_id, agent_name, &assistant_msg, &record).await?;
 
-                    if let Some(tool_msg) = &tool_msg {
+                    if let Some(tool_msg) = persisted_tool_msg.as_ref().or(tool_msg.as_ref()) {
                         let record = TurnRecord {
                             status: Some(MessageStatus::Completed),
                             custom_meta: pending.conversation_meta.as_ref(),
@@ -1286,7 +1349,7 @@ async fn execute_step_tools<A: Agent>(
     let mut resolved_plan: Vec<(ToolCall, bool)> = Vec::new();
 
     for call in calls.iter().cloned() {
-        let Some(tool) = tools.find(&call.name) else {
+        let Some(tool) = find_active_tool(tools, active_defs, &call.name) else {
             if is_final_step || repair_unknown_tools {
                 resolved_plan.push((call, false));
                 continue;
@@ -1586,7 +1649,7 @@ async fn repair_tool_call<A: Agent>(
     active_defs: &[ToolDefinition],
     prompt_hook: Option<&super::agent::RepairToolCallFn>,
 ) -> Result<()> {
-    if tools.find(&call.name).is_none() {
+    if find_active_tool(tools, active_defs, &call.name).is_none() {
         let failed = FailedToolCall {
             tool_call: call.clone(),
             kind: FailedToolCallKind::NoSuchTool,
@@ -1598,7 +1661,7 @@ async fn repair_tool_call<A: Agent>(
         }
     }
 
-    if let Some(tool) = tools.find(&call.name)
+    if let Some(tool) = find_active_tool(tools, active_defs, &call.name)
         && let Err(error) = tool.validate_input(&call.arguments)
     {
         let failed = FailedToolCall {
@@ -1789,6 +1852,20 @@ async fn resume_from_approvals<A: Agent>(
     }
 
     Ok((results, any_should_continue))
+}
+
+fn find_active_tool<'a, A: Agent>(
+    tools: &'a Tools<A>,
+    active_defs: &[ToolDefinition],
+    name: &str,
+) -> Option<&'a Tool<A>> {
+    let is_active = active_defs
+        .iter()
+        .any(|def| matches!(def, ToolDefinition::Function { name: def_name, .. } if def_name == name));
+    if !is_active {
+        return None;
+    }
+    tools.find(name)
 }
 
 fn available_tool_names(defs: &[ToolDefinition]) -> String {

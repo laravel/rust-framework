@@ -17,11 +17,12 @@ use crate::ai::embeddings::{EmbeddingProviderResponse, EmbeddingRequest};
 use crate::ai::error::ProviderError;
 use crate::ai::image::{ImageProviderResponse, ImageRequest, ImageSize};
 use crate::ai::message::{
-    AttachmentSource, Citation, ContentPart, FinishReason, Message, ReasoningEffort, ReplayBlock, Role, Usage,
+    Attachment, AttachmentSource, Citation, ContentPart, FinishReason, Message, ReasoningEffort, ReplayBlock, Role,
+    Usage,
 };
 use crate::ai::provider::{AudioProvider, EmbeddingProvider, ImageProvider, TextProvider, TranscriptionProvider};
 use crate::ai::step::{ResponseFormat, StepEvent, StepRequest, StepResponse, StepStream};
-use crate::ai::tool::{ProviderTool, ToolCall, ToolChoice, ToolDefinition};
+use crate::ai::tool::{ProviderTool, ToolCall, ToolChoice, ToolDefinition, ToolOutput};
 use crate::ai::transcription::{TranscriptionProviderResponse, TranscriptionRequest};
 use crate::http::client;
 use crate::{Error, Result};
@@ -310,16 +311,10 @@ impl OpenAiProvider {
                 .time_limit(request.timeout);
 
             for attachment in &request.attachments {
-                let bytes = attachment.raw_bytes()?;
-                let filename = attachment.resolved_filename("image");
-                let part = client::Attachment::from_data(bytes, filename).mime(&attachment.media_type);
-                req = req.attach(field, part);
+                req = req.attach(field, attachment.multipart_part("image")?);
             }
             if let Some(mask) = &request.mask {
-                let bytes = mask.raw_bytes()?;
-                let filename = mask.resolved_filename("mask");
-                let part = client::Attachment::from_data(bytes, filename).mime(&mask.media_type);
-                req = req.attach("mask", part);
+                req = req.attach("mask", mask.multipart_part("mask")?);
             }
 
             let mut fields: Vec<(String, String)> = Vec::new();
@@ -427,9 +422,7 @@ impl OpenAiProvider {
 
         let api_key = self.api_key()?;
         let base = self.config.base_url.trim_end_matches('/');
-        let bytes = request.audio.raw_bytes()?;
-        let filename = request.audio.resolved_filename("audio");
-        let part = client::Attachment::from_data(bytes, filename).mime(&request.audio.media_type);
+        let part = request.audio.multipart_part("audio")?;
 
         let mut fields: Vec<(String, String)> = Vec::new();
         for (key, value) in &request.provider_options {
@@ -957,43 +950,7 @@ fn encode_input(provider: &str, messages: &[Message]) -> Vec<Value> {
                             content.push(json!({ "type": "input_text", "text": text }));
                         }
                         ContentPart::Attachment(attachment) => {
-                            if attachment.is_image() {
-                                let url = match &attachment.source {
-                                    AttachmentSource::Base64 { data } => {
-                                        format!("data:{};base64,{data}", attachment.media_type)
-                                    }
-                                    AttachmentSource::Url { url } => url.clone(),
-                                    AttachmentSource::Path { .. }
-                                    | AttachmentSource::Storage { .. }
-                                    | AttachmentSource::Upload { .. } => {
-                                        unreachable!("attachments are resolved before provider dispatch")
-                                    }
-                                };
-                                content.push(json!({ "type": "input_image", "image_url": url }));
-                            } else {
-                                match &attachment.source {
-                                    AttachmentSource::Base64 { data } => {
-                                        let mut file = Map::new();
-                                        file.insert("type".into(), json!("input_file"));
-                                        file.insert(
-                                            "file_data".into(),
-                                            json!(format!("data:{};base64,{data}", attachment.media_type)),
-                                        );
-                                        if let Some(name) = &attachment.filename {
-                                            file.insert("filename".into(), json!(name));
-                                        }
-                                        content.push(Value::Object(file));
-                                    }
-                                    AttachmentSource::Url { url } => {
-                                        content.push(json!({ "type": "input_file", "file_url": url }));
-                                    }
-                                    AttachmentSource::Path { .. }
-                                    | AttachmentSource::Storage { .. }
-                                    | AttachmentSource::Upload { .. } => {
-                                        unreachable!("attachments are resolved before provider dispatch")
-                                    }
-                                }
-                            }
+                            content.push(encode_attachment_part(attachment));
                         }
                         _ => {}
                     }
@@ -1029,13 +986,67 @@ fn encode_input(provider: &str, messages: &[Message]) -> Vec<Value> {
                     items.push(json!({
                         "type": "function_call_output",
                         "call_id": result.result_id.as_deref().unwrap_or(&result.id),
-                        "output": result.output.as_text(),
+                        "output": encode_tool_output(&result.output),
                     }));
                 }
             }
         }
     }
     items
+}
+
+fn encode_attachment_part(attachment: &Attachment) -> Value {
+    if attachment.is_image() {
+        let url = match &attachment.source {
+            AttachmentSource::Base64 { data } => format!("data:{};base64,{data}", attachment.media_type),
+            AttachmentSource::Url { url } => url.clone(),
+            AttachmentSource::Path { .. } | AttachmentSource::Storage { .. } | AttachmentSource::Upload { .. } => {
+                unreachable!("attachments are resolved before provider dispatch")
+            }
+        };
+        json!({ "type": "input_image", "image_url": url })
+    } else {
+        match &attachment.source {
+            AttachmentSource::Base64 { data } => {
+                let mut file = Map::new();
+                file.insert("type".into(), json!("input_file"));
+                file.insert(
+                    "file_data".into(),
+                    json!(format!("data:{};base64,{data}", attachment.media_type)),
+                );
+                if let Some(name) = &attachment.filename {
+                    file.insert("filename".into(), json!(name));
+                }
+                Value::Object(file)
+            }
+            AttachmentSource::Url { url } => json!({ "type": "input_file", "file_url": url }),
+            AttachmentSource::Path { .. } | AttachmentSource::Storage { .. } | AttachmentSource::Upload { .. } => {
+                unreachable!("attachments are resolved before provider dispatch")
+            }
+        }
+    }
+}
+
+fn encode_tool_output(output: &ToolOutput) -> Value {
+    if !output.has_attachments() {
+        return json!(output.as_text());
+    }
+    let ToolOutput::Content(parts) = output else {
+        unreachable!("only ToolOutput::Content has attachments");
+    };
+    let mut content = Vec::new();
+    for part in parts {
+        match part {
+            ContentPart::Text { text } if !text.is_empty() => {
+                content.push(json!({ "type": "input_text", "text": text }));
+            }
+            ContentPart::Attachment(attachment) => {
+                content.push(encode_attachment_part(attachment));
+            }
+            _ => {}
+        }
+    }
+    Value::Array(content)
 }
 
 fn encode_tools(tools: &[ToolDefinition]) -> Vec<Value> {

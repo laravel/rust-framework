@@ -1043,12 +1043,33 @@ impl Compiler<'_> {
         }
     }
 
-    /// PostgreSQL's `(<document>-><path>)::jsonb`.
-    fn jsonb_at(&mut self, expr: &Expr, path: Option<&[JsonKey]>) -> Result<()> {
+    /// PostgreSQL's `(<document>-><path>)`.
+    fn json_at(&mut self, expr: &Expr, path: Option<&[JsonKey]>) -> Result<()> {
         self.sql.push('(');
         let json = self.json_document(expr)?;
         self.json_arrows(path.unwrap_or(json), false)?;
-        self.sql.push_str(")::jsonb");
+        self.sql.push(')');
+
+        Ok(())
+    }
+
+    /// PostgreSQL's `(<document>-><path>)::jsonb`.
+    fn jsonb_at(&mut self, expr: &Expr, path: Option<&[JsonKey]>) -> Result<()> {
+        self.json_at(expr, path)?;
+        self.sql.push_str("::jsonb");
+
+        Ok(())
+    }
+
+    /// MySQL's and MariaDB's `<document>` or `json_extract(<document>, '<path>')`.
+    fn json_target(&mut self, expr: &Expr) -> Result<()> {
+        if column_json_path(expr).is_empty() {
+            self.json_document(expr)?;
+        } else {
+            self.sql.push_str("json_extract(");
+            self.json_document_and_path(expr)?;
+            self.sql.push(')');
+        }
 
         Ok(())
     }
@@ -1065,30 +1086,42 @@ impl Compiler<'_> {
     }
 
     fn json_contains(&mut self, expr: &Expr, value: &Value<'static>, group: Group) -> Result<()> {
-        // A missing path makes containment NULL, which `not` keeps NULL. `coalesce` makes it...
-        // false, so the negation matches those rows, as it does on SQLite...
+        // A missing path makes containment NULL, which `not` keeps NULL. `and <target> is not null`
+        // turns NULL into false so negation matches those rows, without hiding the check inside
+        // `coalesce` where PostgreSQL and MySQL can't match a GIN or multi-valued index.
         match self.driver {
             Driver::Postgres => {
                 let json = value.to_encoded_json()?;
-                self.sql.push_str("coalesce(");
+                let parenthesized = group == Group::Or;
+                if parenthesized {
+                    self.sql.push('(');
+                }
                 self.jsonb_at(expr, None)?;
                 self.sql.push_str(" @> ");
                 self.bind(Value::Json(Some(json)));
-                self.sql.push_str(", false)");
+                self.sql.push_str(" and ");
+                self.json_at(expr, None)?;
+                self.sql.push_str(" is not null");
+                if parenthesized {
+                    self.sql.push(')');
+                }
             }
             Driver::MySql | Driver::MariaDb => {
                 let json = value.to_json_string()?;
-                self.sql.push_str("coalesce(json_contains(");
-                if column_json_path(expr).is_empty() {
-                    self.json_document(expr)?;
-                } else {
-                    self.sql.push_str("json_extract(");
-                    self.json_document_and_path(expr)?;
-                    self.sql.push(')');
+                let parenthesized = group == Group::Or;
+                if parenthesized {
+                    self.sql.push('(');
                 }
+                self.sql.push_str("json_contains(");
+                self.json_target(expr)?;
                 self.sql.push_str(", ");
                 self.bind(Value::Text(Some(json.into())));
-                self.sql.push_str("), 0)");
+                self.sql.push_str(") and ");
+                self.json_target(expr)?;
+                self.sql.push_str(" is not null");
+                if parenthesized {
+                    self.sql.push(')');
+                }
             }
             // SQLite has no containment operator, so an array needs each of its elements...
             Driver::Sqlite => {

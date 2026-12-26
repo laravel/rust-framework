@@ -194,6 +194,53 @@ async fn ad_hoc_agent_with_structured_output() {
     .await;
 }
 
+#[tokio::test]
+async fn ad_hoc_agent_preserves_tools_across_output() {
+    let app = test_app();
+    app.scope(async || {
+        let fake = ai::fake().script::<AnonymousAgent<TicketTriage>>([
+            Reply::call("lookup_ticket", json!({ "id": 7 })),
+            Reply::output(TicketTriage {
+                priority: Priority::Urgent,
+                confidence: 95,
+                summary: "Ticket #7 escalated".into(),
+                assignee: None,
+            }),
+        ]);
+        let seen_tools = Arc::new(Mutex::new(Vec::<String>::new()));
+        let seen_tools_hook = Arc::clone(&seen_tools);
+
+        let response = ai::agent("Classify tickets.")
+            .tools(ai::tools![ai::tools::web_search()])
+            .tool(Tool::dynamic(
+                "lookup_ticket",
+                "Look up a ticket by ID.",
+                json!({ "type": "object", "properties": { "id": { "type": "integer" } } }),
+                |_ctx, input| async move { Ok(ToolOutput::text(format!("ticket #{}", input["id"]))) },
+            ))
+            .output::<TicketTriage>()
+            .on_step_start(move |step| {
+                let seen = Arc::clone(&seen_tools_hook);
+                let names: Vec<String> = step.tools.iter().map(|t| t.name().to_owned()).collect();
+                async move {
+                    let mut guard = seen.lock().unwrap();
+                    if guard.is_empty() {
+                        *guard = names;
+                    }
+                }
+            })
+            .prompt("Check ticket #7")
+            .await
+            .unwrap();
+
+        fake.assert_tool_called::<AnonymousAgent<TicketTriage>>("lookup_ticket");
+        assert_eq!(*seen_tools.lock().unwrap(), vec!["web_search", "lookup_ticket"]);
+        assert_eq!(response.steps[0].tool_results[0].output, ToolOutput::text("ticket #7"));
+        assert_eq!(response.output.priority, Priority::Urgent);
+    })
+    .await;
+}
+
 #[derive(Clone)]
 struct BillingService {
     prefix: String,
@@ -424,6 +471,68 @@ async fn other_tasks_stay_out_of_a_waiting_agents_spans() {
             assert_eq!(span, None);
         })
         .await;
+}
+
+#[tokio::test]
+async fn streamed_agent_spans_inherit_parent_span() {
+    use tracing::Instrument as _;
+    use tracing_subscriber::layer::SubscriberExt as _;
+    use tracing_subscriber::registry::LookupSpan;
+
+    #[derive(Debug)]
+    struct RecordedSpan {
+        name: String,
+        parent: Option<String>,
+    }
+
+    #[derive(Clone, Default)]
+    struct RecordedSpans(Arc<std::sync::Mutex<Vec<RecordedSpan>>>);
+
+    impl<S> tracing_subscriber::Layer<S> for RecordedSpans
+    where
+        S: tracing::Subscriber + for<'a> LookupSpan<'a>,
+    {
+        fn on_new_span(
+            &self,
+            attrs: &tracing::span::Attributes<'_>,
+            _id: &tracing::span::Id,
+            ctx: tracing_subscriber::layer::Context<'_, S>,
+        ) {
+            let parent = attrs
+                .parent()
+                .and_then(|id| ctx.span(id))
+                .or_else(|| (!attrs.is_root()).then(|| ctx.lookup_current()).flatten())
+                .map(|span| span.name().to_owned());
+
+            self.0.lock().unwrap().push(RecordedSpan {
+                name: attrs.metadata().name().to_owned(),
+                parent,
+            });
+        }
+    }
+
+    let recorded = RecordedSpans::default();
+    let _subscriber = tracing::subscriber::set_default(tracing_subscriber::registry().with(recorded.clone()));
+
+    test_app()
+        .scope(async || {
+            let _fake = ai::fake().script::<AnonymousAgent>([Reply::text("Done.")]);
+
+            async {
+                ai::agent("Help.").prompt("Hi").stream().finish().await.unwrap();
+            }
+            .instrument(tracing::info_span!("parent_request"))
+            .await;
+        })
+        .await;
+
+    let spans = recorded.0.lock().unwrap();
+    assert!(
+        spans
+            .iter()
+            .any(|span| span.name == "ai.prompt" && span.parent.as_deref() == Some("parent_request")),
+        "expected ai.prompt to inherit parent_request span, saw: {spans:?}"
+    );
 }
 
 struct ShortCircuitCache {
@@ -4804,6 +4913,358 @@ async fn attachment_helpers_resolve_base_path_storage_disk_and_overrides() {
     .await;
 }
 
+#[tokio::test]
+async fn conversation_persistence_keeps_storage_and_path_attachment_references() {
+    use base64::Engine as _;
+
+    #[derive(Clone)]
+    struct CaptureAttachments {
+        calls: Arc<std::sync::Mutex<Vec<Vec<ai::Message>>>>,
+    }
+
+    impl TextProvider for CaptureAttachments {
+        async fn stream_step(&self, request: &StepRequest) -> Result<StepStream> {
+            let mut calls = self.calls.lock().unwrap();
+            let call_index = calls.len();
+            calls.push(request.messages.clone());
+            drop(calls);
+
+            let response = if call_index == 0 {
+                let mut step = StepResponse::text("", &request.provider, &request.model);
+                step.finish_reason = ai::FinishReason::ToolCalls;
+                step.tool_calls = vec![ai::ToolCall {
+                    id: "call_1".into(),
+                    result_id: None,
+                    name: "fetch_scan".into(),
+                    arguments: json!({}),
+                }];
+                step
+            } else {
+                StepResponse::text("ok", &request.provider, &request.model)
+            };
+            Ok(Box::pin(futures_util::stream::iter([Ok(StepEvent::Finish(response))])))
+        }
+    }
+
+    #[ai::tool]
+    async fn fetch_scan() -> Result<ToolOutput> {
+        Ok(ToolOutput::Content(vec![
+            ai::ContentPart::Text {
+                text: "Here is the scan.".into(),
+            },
+            ai::ContentPart::Attachment(ai::Attachment::from_storage("invoices/scan.png")),
+        ]))
+    }
+
+    fn find_tool_attachment(msg: &ai::Message) -> &ai::Attachment {
+        msg.content
+            .iter()
+            .find_map(|part| match part {
+                ai::ContentPart::ToolResult(result) => match &result.output {
+                    ToolOutput::Content(parts) => parts.iter().find_map(|nested| match nested {
+                        ai::ContentPart::Attachment(attachment) => Some(attachment),
+                        _ => None,
+                    }),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .expect("tool attachment present")
+    }
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let resources = dir.path().join("resources");
+    std::fs::create_dir_all(&resources).expect("create resources");
+    std::fs::write(resources.join("terms.txt"), b"hello terms").expect("write terms");
+
+    let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let provider = CaptureAttachments {
+        calls: Arc::clone(&calls),
+    };
+    let route_provider = provider.clone();
+
+    let app = Application::configure()
+        .for_testing(dir.path())
+        .with_config(|config, _| {
+            config.set(Ai::default());
+            config.database.default = "primary".into();
+            let mut conn = laravel::config::database::ConnectionConfig::new("sqlite::memory:");
+            conn.max_connections = 1;
+            config.database.connections.insert("primary".into(), conn);
+        })
+        .with_routing(move |routes, _| {
+            routes.api(move |route| {
+                #[derive(serde::Deserialize, laravel::validation::Validate)]
+                #[validate(anyone)]
+                struct ChatUpload {
+                    #[validate(required)]
+                    upload: laravel::http::UploadedFile,
+                }
+                route.post("/chat", move |request: laravel::http::Request| {
+                    let route_provider = route_provider.clone();
+                    async move {
+                        let input: ChatUpload = request.validate().await?;
+                        let reply = ai::prompt("Inspect these files.")
+                            .for_user(("users", 1))
+                            .provider(ai::custom_provider(route_provider))
+                            .tool(fetch_scan::tool())
+                            .attach(ai::Attachment::from_storage("invoices/2026-04.pdf"))
+                            .attach(ai::Attachment::from_path("resources/terms.txt"))
+                            .attach(ai::Attachment::from_upload(&input.upload))
+                            .await?;
+                        Ok::<_, laravel::Error>(reply.conversation_id.unwrap_or_default())
+                    }
+                });
+            });
+        })
+        .create();
+
+    app.scope(async || {
+        mod ai_tables_migration {
+            laravel::ai::tables!();
+        }
+
+        laravel::db::transaction(async |tx| ai_tables_migration::migrate(tx).await)
+            .await
+            .expect("migrate ai tables");
+
+        laravel::storage::put("invoices/2026-04.pdf", b"%PDF-1.4")
+            .await
+            .expect("put invoice");
+        laravel::storage::put("invoices/scan.png", b"png-v1")
+            .await
+            .expect("put scan v1");
+    })
+    .await;
+
+    let conv_id = app
+        .post("/api/chat")
+        .attach(
+            "upload",
+            laravel::http::client::Attachment::from_data(b"uploaded-bytes".to_vec(), "note.txt").mime("text/plain"),
+        )
+        .await
+        .assert_ok()
+        .text();
+    assert!(!conv_id.is_empty());
+
+    let upload_b64 = base64::engine::general_purpose::STANDARD.encode(b"uploaded-bytes");
+    let scan_v1_b64 = base64::engine::general_purpose::STANDARD.encode(b"png-v1");
+    let scan_v2_b64 = base64::engine::general_purpose::STANDARD.encode(b"png-v2");
+
+    {
+        let recorded = calls.lock().unwrap();
+        assert_eq!(recorded.len(), 2);
+        let turn1_user_atts: Vec<&ai::Attachment> = recorded[0][0].attachments().collect();
+        assert_eq!(turn1_user_atts.len(), 3);
+        assert!(
+            turn1_user_atts
+                .iter()
+                .all(|a| matches!(a.source, ai::AttachmentSource::Base64 { .. }))
+        );
+        let turn1_tool = recorded[1].iter().find(|m| m.role == ai::Role::Tool).expect("tool msg");
+        assert!(matches!(
+            &find_tool_attachment(turn1_tool).source,
+            ai::AttachmentSource::Base64 { data } if data == &scan_v1_b64
+        ));
+    }
+
+    app.scope(async || {
+        #[derive(laravel::db::FromRow)]
+        struct StoredRow {
+            role: String,
+            payload: String,
+        }
+
+        let rows = laravel::db::table("agent_conversation_messages")
+            .select(["role", "payload"])
+            .filter(laravel::db::col("conversation_id").eq(conv_id.as_str()))
+            .order_by(laravel::db::col("id").asc())
+            .get::<StoredRow>()
+            .await
+            .expect("query stored messages");
+
+        let user_row = rows.iter().find(|r| r.role == "user").expect("stored user message");
+        let message: ai::Message = serde_json::from_str(&user_row.payload).expect("deserialize stored user message");
+        let attachments: Vec<&ai::Attachment> = message.attachments().collect();
+        assert_eq!(attachments.len(), 3);
+        assert!(matches!(
+            &attachments[0].source,
+            ai::AttachmentSource::Storage { disk: Some(disk), path } if disk == "local" && path == "invoices/2026-04.pdf"
+        ));
+        assert!(matches!(
+            &attachments[1].source,
+            ai::AttachmentSource::Path { path } if path == std::path::Path::new("resources/terms.txt")
+        ));
+        assert!(matches!(
+            &attachments[2].source,
+            ai::AttachmentSource::Base64 { data } if data == &upload_b64
+        ));
+
+        let tool_row = rows.iter().find(|r| r.role == "tool").expect("stored tool message");
+        let tool_message: ai::Message =
+            serde_json::from_str(&tool_row.payload).expect("deserialize stored tool message");
+        assert!(matches!(
+            &find_tool_attachment(&tool_message).source,
+            ai::AttachmentSource::Storage { disk: Some(disk), path } if disk == "local" && path == "invoices/scan.png"
+        ));
+
+        // Replace the stored file before turn 2 to verify resumed turns re-read it.
+        laravel::storage::put("invoices/scan.png", b"png-v2")
+            .await
+            .expect("put scan v2");
+
+        ai::prompt("Follow up")
+            .for_user(("users", 1))
+            .continue_conversation(&conv_id)
+            .provider(ai::custom_provider(provider))
+            .await
+            .expect("second turn resolves stored references");
+    })
+    .await;
+
+    let recorded = calls.lock().unwrap();
+    assert_eq!(recorded.len(), 3);
+    let turn2_user_atts: Vec<&ai::Attachment> = recorded[2][0].attachments().collect();
+    assert_eq!(turn2_user_atts.len(), 3);
+    assert!(
+        turn2_user_atts
+            .iter()
+            .all(|a| matches!(a.source, ai::AttachmentSource::Base64 { .. }))
+    );
+    let turn2_tool = recorded[2].iter().find(|m| m.role == ai::Role::Tool).expect("tool msg");
+    assert!(matches!(
+        &find_tool_attachment(turn2_tool).source,
+        ai::AttachmentSource::Base64 { data } if data == &scan_v2_b64
+    ));
+}
+
+#[tokio::test]
+async fn resumed_conversation_replaces_missing_files_with_a_note() {
+    #[derive(Clone, Default)]
+    struct CaptureMessages {
+        calls: Arc<std::sync::Mutex<Vec<Vec<ai::Message>>>>,
+    }
+
+    impl TextProvider for CaptureMessages {
+        async fn stream_step(&self, request: &StepRequest) -> Result<StepStream> {
+            let mut calls = self.calls.lock().unwrap();
+            calls.push(request.messages.clone());
+            let mut step = StepResponse::text("ok", &request.provider, &request.model);
+            if calls.len() == 1 {
+                step.finish_reason = ai::FinishReason::ToolCalls;
+                step.tool_calls = vec![ai::ToolCall {
+                    id: "call_1".into(),
+                    result_id: None,
+                    name: "fetch_scan".into(),
+                    arguments: json!({}),
+                }];
+            }
+            Ok(Box::pin(futures_util::stream::iter([Ok(StepEvent::Finish(step))])))
+        }
+    }
+
+    #[ai::tool]
+    async fn fetch_scan() -> Result<ToolOutput> {
+        Ok(ToolOutput::Content(vec![ai::ContentPart::Attachment(
+            ai::Attachment::from_storage("scan.png"),
+        )]))
+    }
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(dir.path().join("terms.txt"), b"terms").expect("write terms");
+    let provider = CaptureMessages::default();
+    let app = Application::configure()
+        .for_testing(dir.path())
+        .with_config(|config, _| {
+            config.set(Ai::default());
+            config.database.default = "primary".into();
+            let mut conn = laravel::config::database::ConnectionConfig::new("sqlite::memory:");
+            conn.max_connections = 1;
+            config.database.connections.insert("primary".into(), conn);
+        })
+        .create();
+
+    app.scope(async || {
+        mod ai_tables_migration {
+            laravel::ai::tables!();
+        }
+
+        laravel::db::transaction(async |tx| ai_tables_migration::migrate(tx).await)
+            .await
+            .expect("migrate ai tables");
+        for path in ["invoice.pdf", "scan.png", "kept.pdf"] {
+            laravel::storage::put(path, b"contents").await.expect("put file");
+        }
+
+        let first = ai::prompt("Inspect these files.")
+            .for_user(("users", 1))
+            .provider(ai::custom_provider(provider.clone()))
+            .tool(fetch_scan::tool())
+            .attach(ai::Attachment::from_storage("invoice.pdf"))
+            .attach(ai::Attachment::from_path("terms.txt"))
+            .attach(ai::Attachment::from_storage("kept.pdf"))
+            .await
+            .expect("first turn");
+        let conversation = first.conversation_id.expect("conversation id");
+
+        laravel::storage::delete("invoice.pdf").await.expect("delete invoice");
+        laravel::storage::delete("scan.png").await.expect("delete scan");
+        std::fs::remove_file(dir.path().join("terms.txt")).expect("delete terms");
+
+        ai::prompt("Follow up")
+            .for_user(("users", 1))
+            .continue_conversation(&conversation)
+            .provider(ai::custom_provider(provider.clone()))
+            .await
+            .expect("missing history files don't fail the turn");
+
+        let messages = provider.calls.lock().unwrap().last().unwrap().clone();
+        assert_eq!(
+            messages[0].text(),
+            "Inspect these files.[The attachment `invoice.pdf` is no longer available.]\
+             [The attachment `terms.txt` is no longer available.]"
+        );
+        let kept: Vec<_> = messages[0].attachments().collect();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].filename.as_deref(), Some("kept.pdf"));
+        let tool_result = messages.iter().flat_map(ai::Message::tool_results_iter).next().unwrap();
+        assert_eq!(
+            tool_result.output.as_text(),
+            "[The attachment `scan.png` is no longer available.]"
+        );
+
+        // The stored reference is untouched, so a restored file is sent again.
+        laravel::storage::put("invoice.pdf", b"contents")
+            .await
+            .expect("restore invoice");
+        ai::prompt("And now?")
+            .for_user(("users", 1))
+            .continue_conversation(&conversation)
+            .provider(ai::custom_provider(provider.clone()))
+            .await
+            .expect("restored file");
+        let messages = provider.calls.lock().unwrap().last().unwrap().clone();
+        assert_eq!(messages[0].attachments().count(), 2);
+
+        // A missing file on the new prompt still fails.
+        for attachment in [
+            ai::Attachment::from_storage("missing.pdf"),
+            ai::Attachment::from_path("missing.pdf"),
+        ] {
+            let error = ai::prompt("Read this.")
+                .for_user(("users", 1))
+                .continue_conversation(&conversation)
+                .provider(ai::custom_provider(provider.clone()))
+                .attach(attachment)
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains("missing.pdf"), "{error}");
+        }
+    })
+    .await;
+}
+
 fn encode_f32_base64(values: &[f32]) -> String {
     use base64::Engine as _;
 
@@ -7036,6 +7497,68 @@ async fn transcription_openai_gemini_eleven_and_failover() {
 }
 
 #[tokio::test]
+async fn transcription_strips_mime_parameters_for_filename_and_part_type() {
+    let app = Application::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_config(|cfg, _| {
+            let mut ai_config = laravel::config::ai::Ai::default();
+            ai_config.add_provider(
+                "openai",
+                laravel::config::ai::OpenAi::with_api_key("test-openai-key").base_url("https://openai.test/v1"),
+            );
+            ai_config.add_provider(
+                "eleven",
+                laravel::config::ai::ElevenLabs::with_api_key("test-eleven-key").base_url("https://eleven.test/v1"),
+            );
+            cfg.set(ai_config);
+        })
+        .create();
+
+    app.scope(async || {
+        let http = client::fake()
+            .with(
+                "https://openai.test/v1/audio/transcriptions",
+                |_req: &client::Request| client::response().json(json!({ "text": "ok" })),
+            )
+            .with("https://eleven.test/v1/speech-to-text*", |_req: &client::Request| {
+                client::response().json(json!({ "text": "ok" }))
+            })
+            .prevent_stray_requests();
+
+        ai::transcribe(ai::Attachment::from_bytes(b"webm", "audio/webm;codecs=opus"))
+            .provider("openai")
+            .await
+            .unwrap();
+        ai::transcribe(ai::Attachment::from_bytes(b"mp4", "Audio/MP4; codecs=mp4a.40.2"))
+            .provider("openai")
+            .await
+            .unwrap();
+        ai::transcribe(ai::Attachment::from_bytes(b"webm", "audio/webm;codecs=opus"))
+            .provider("eleven")
+            .await
+            .unwrap();
+
+        let sent = http.recorded();
+        let files: Vec<(&str, &str)> = sent
+            .iter()
+            .map(|(req, _)| {
+                let file = &req.files()[0];
+                (file.file_name(), file.content_type())
+            })
+            .collect();
+        assert_eq!(
+            files,
+            vec![
+                ("audio.webm", "audio/webm"),
+                ("audio.m4a", "audio/mp4"),
+                ("file.webm", "audio/webm"),
+            ]
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn media_fakes_and_direct_uploaded_file_attachments_work_across_ai_sdk() {
     use laravel::http::{Json, UploadedFile};
     use laravel::routing::Router;
@@ -8307,4 +8830,372 @@ async fn anthropic_reasoning_none_preserves_sampling_params_on_supported_models(
         }
     })
     .await;
+}
+
+#[tokio::test]
+async fn filtered_out_step_tools_are_not_executed() {
+    struct DropRefund;
+
+    impl ai::Middleware for DropRefund {
+        async fn handle(&self, step: PendingStep, next: ai::Next) -> Result<StepResult> {
+            next.run(step.without_tools(["refund_order"])).await
+        }
+    }
+
+    let app = test_app();
+    app.scope(async || {
+        let refund_calls = Arc::new(AtomicUsize::new(0));
+        let make_tools = |require_approval: bool| {
+            let calls = Arc::clone(&refund_calls);
+            let lookup = Tool::dynamic(
+                "lookup_order",
+                "Look up an order.",
+                json!({ "type": "object", "properties": { "id": { "type": "integer" } } }),
+                |_ctx, _args| async move { Ok(ToolOutput::Text("Order #42".into())) },
+            );
+            let refund = Tool::dynamic(
+                "refund_order",
+                "Refund an order.",
+                json!({ "type": "object", "properties": { "id": { "type": "integer" } } }),
+                move |_ctx, _args| {
+                    let calls = Arc::clone(&calls);
+                    async move {
+                        calls.fetch_add(1, Ordering::SeqCst);
+                        Ok(ToolOutput::Text("Refunded".into()))
+                    }
+                },
+            );
+            let refund = if require_approval {
+                refund.require_approval("Confirm refund")
+            } else {
+                refund
+            };
+            Tools::new().with(lookup).with(refund)
+        };
+
+        // 1. `prepare_step` with `only_tools` rejects calls to excluded tools, even if they require approval...
+        let _fake = ai::fake().script::<AnonymousAgent>([Reply::call("refund_order", json!({ "id": 42 }))]);
+        let error = ai::agent("Support agent.")
+            .tools(make_tools(true))
+            .prepare_step(|step| async move { Ok(step.only_tools(["lookup_order"])) })
+            .prompt("Where is order #42?")
+            .await
+            .unwrap_err();
+        assert!(error.is::<ai::NoSuchTool>());
+        assert_eq!(refund_calls.load(Ordering::SeqCst), 0);
+
+        // 2. `repair_unknown_tools` treats excluded tools as unavailable and feeds back only active tools...
+        let _fake = ai::fake().script::<AnonymousAgent>([
+            Reply::call("refund_order", json!({ "id": 42 })),
+            Reply::text("Cannot refund on this step."),
+        ]);
+        let response = ai::agent("Support agent.")
+            .tools(make_tools(false))
+            .prepare_step(|step| async move { Ok(step.only_tools(["lookup_order"])) })
+            .prompt("Where is order #42?")
+            .repair_unknown_tools(true)
+            .await
+            .unwrap();
+        assert_eq!(response.output, "Cannot refund on this step.");
+        assert_eq!(refund_calls.load(Ordering::SeqCst), 0);
+        let first_result = &response.steps[0].tool_results[0];
+        assert!(first_result.failed);
+        assert!(first_result.output.as_text().contains("Available tools: lookup_order."));
+
+        // 3. Step middleware narrowing tools also blocks execution of removed tools...
+        let _fake = ai::fake().script::<AnonymousAgent>([Reply::call("refund_order", json!({ "id": 42 }))]);
+        let error = ai::agent("Support agent.")
+            .tools(make_tools(false))
+            .middleware(ai::middleware![DropRefund])
+            .prompt("Where is order #42?")
+            .await
+            .unwrap_err();
+        assert!(error.is::<ai::NoSuchTool>());
+        assert_eq!(refund_calls.load(Ordering::SeqCst), 0);
+    })
+    .await;
+}
+
+#[cfg(feature = "database-sqlite")]
+#[tokio::test]
+async fn prune_conversations_handles_more_expired_rows_than_sql_variable_limit() {
+    use laravel::config::database::ConnectionConfig;
+    use laravel::time::ToSpan;
+
+    const EXPIRED: u64 = 32_767;
+
+    let app = Application::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_config(|config, _| {
+            config.set(Ai::default());
+            config.database.default = "primary".into();
+            let mut conn = ConnectionConfig::new("sqlite::memory:");
+            conn.max_connections = 1;
+            config.database.connections.insert("primary".into(), conn);
+        })
+        .create();
+
+    app.scope(async || {
+        mod ai_tables_migration {
+            laravel::ai::tables!();
+        }
+
+        laravel::db::transaction(async |tx| ai_tables_migration::migrate(tx).await)
+            .await
+            .unwrap();
+
+        let now = laravel::now().timestamp();
+        let old = now - jiff::SignedDuration::from_hours(40 * 24);
+
+        // Insert 32,767 expired conversations (exceeding SQLite's 32,766 bind limit) plus one recent conversation.
+        let expired = EXPIRED as i64;
+        laravel::db::query!(
+            "WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < {expired}) \
+             INSERT INTO agent_conversations (id, participant_type, participant_id, title, created_at, updated_at) \
+             SELECT printf('expired-%05d', n), 'users', '1', 'Old', {old}, {old} FROM seq"
+        )
+        .statement()
+        .await
+        .unwrap();
+
+        laravel::db::table("agent_conversations")
+            .insert(laravel::db::values! {
+                id: "recent-1",
+                participant_type: "users",
+                participant_id: "1",
+                title: "Recent",
+                created_at: now,
+                updated_at: now,
+            })
+            .await
+            .unwrap();
+
+        laravel::db::query!(
+            "INSERT INTO agent_conversation_messages (conversation_id, agent, role, status, content, payload, created_at) \
+             VALUES ('expired-00001', 'bot', 'user', 'completed', 'hi', '{{}}', {old}), \
+                    ('expired-32767', 'bot', 'user', 'completed', 'hi', '{{}}', {old}), \
+                    ('recent-1', 'bot', 'user', 'completed', 'hi', '{{}}', {now})"
+        )
+        .statement()
+        .await
+        .unwrap();
+
+        let deleted = ai::prune_conversations(30.days()).await.unwrap();
+        assert_eq!(deleted, EXPIRED);
+
+        assert_eq!(laravel::db::table("agent_conversations").count().await.unwrap(), 1);
+        assert_eq!(
+            laravel::db::table("agent_conversation_messages").count().await.unwrap(),
+            1
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn multimodal_tool_output_sends_resolved_attachments_across_providers() {
+    test_app()
+        .scope(async || {
+            let png = b"\x89PNG\r\n\x1a\nfake";
+            let png_b64 = "iVBORw0KGgpmYWtl";
+            let _disk = laravel::storage::fake("local");
+            laravel::storage::put("returns/42.png", png.as_slice()).await.unwrap();
+
+            let view_photo = || {
+                Tool::dynamic("view_photo", "Show a return photo.", json!({ "type": "object" }), |_ctx, args| async move {
+                    let path = args["path"].as_str().unwrap_or("returns/42.png");
+                    Ok(ToolOutput::content(vec![
+                        ai::ContentPart::Text {
+                            text: "Photo for return #42".into(),
+                        },
+                        ai::ContentPart::Attachment(ai::Attachment::from_storage(path)),
+                    ]))
+                })
+            };
+
+            let http = client::fake()
+                .with(
+                    "https://mm-anthropic.test/v1/messages",
+                    client::sequence()
+                        .push(client::response().json(json!({
+                            "id": "msg_1",
+                            "model": "claude-sonnet-5",
+                            "stop_reason": "tool_use",
+                            "content": [{ "type": "tool_use", "id": "toolu_1", "name": "view_photo", "input": {} }],
+                            "usage": { "input_tokens": 5, "output_tokens": 5 }
+                        })))
+                        .push(client::response().json(json!({
+                            "id": "msg_2",
+                            "model": "claude-sonnet-5",
+                            "stop_reason": "end_turn",
+                            "content": [{ "type": "text", "text": "Looks damaged." }],
+                            "usage": { "input_tokens": 10, "output_tokens": 4 }
+                        })))
+                        .push(client::response().json(json!({
+                            "id": "msg_3",
+                            "model": "claude-sonnet-5",
+                            "stop_reason": "tool_use",
+                            "content": [{ "type": "tool_use", "id": "toolu_2", "name": "view_photo", "input": { "path": "returns/missing.png" } }],
+                            "usage": { "input_tokens": 5, "output_tokens": 5 }
+                        }))),
+                )
+                .with(
+                    "https://mm-openai.test/v1/responses",
+                    client::sequence()
+                        .push(client::response().json(json!({
+                            "id": "resp_1",
+                            "model": "gpt-5",
+                            "status": "completed",
+                            "output": [{ "type": "function_call", "call_id": "call_oai", "name": "view_photo", "arguments": "{}" }],
+                            "usage": { "input_tokens": 5, "output_tokens": 5 }
+                        })))
+                        .push(client::response().json(json!({
+                            "id": "resp_2",
+                            "model": "gpt-5",
+                            "status": "completed",
+                            "output": [{ "type": "message", "content": [{ "type": "output_text", "text": "Looks damaged." }] }],
+                            "usage": { "input_tokens": 10, "output_tokens": 4 }
+                        }))),
+                )
+                .with(
+                    "https://mm-gemini.test/v1beta/interactions",
+                    client::sequence()
+                        .push(client::response().json(json!({
+                            "id": "int_1",
+                            "status": "completed",
+                            "steps": [{ "type": "function_call", "id": "call_gem", "name": "view_photo", "arguments": {} }],
+                            "usage": { "total_input_tokens": 5, "total_output_tokens": 5 }
+                        })))
+                        .push(client::response().json(json!({
+                            "id": "int_2",
+                            "status": "completed",
+                            "steps": [{ "type": "model_output", "content": [{ "type": "text", "text": "Looks damaged." }] }],
+                            "usage": { "total_input_tokens": 10, "total_output_tokens": 4 }
+                        }))),
+                )
+                .with(
+                    "https://mm-compat.test/v1/chat/completions",
+                    client::sequence()
+                        .push(client::response().json(json!({
+                            "id": "chatcmpl-1",
+                            "model": "llama-3.3",
+                            "choices": [{
+                                "index": 0,
+                                "message": {
+                                    "role": "assistant",
+                                    "tool_calls": [{ "id": "call_compat", "type": "function", "function": { "name": "view_photo", "arguments": "{}" } }]
+                                },
+                                "finish_reason": "tool_calls"
+                            }],
+                            "usage": { "prompt_tokens": 5, "completion_tokens": 5 }
+                        })))
+                        .push(client::response().json(json!({
+                            "id": "chatcmpl-2",
+                            "model": "llama-3.3",
+                            "choices": [{
+                                "index": 0,
+                                "message": { "role": "assistant", "content": "Looks damaged." },
+                                "finish_reason": "stop"
+                            }],
+                            "usage": { "prompt_tokens": 10, "completion_tokens": 4 }
+                        }))),
+                )
+                .prevent_stray_requests();
+
+            // Anthropic
+            let ant = ai::prompt("Inspect return #42")
+                .provider(Anthropic::with_api_key("sk-ant-test").base_url("https://mm-anthropic.test/v1"))
+                .tool(view_photo())
+                .await
+                .unwrap();
+            assert_eq!(ant.output, "Looks damaged.");
+
+            // OpenAI Responses
+            let oai = ai::prompt("Inspect return #42")
+                .provider(OpenAi::with_api_key("sk-oai-test").base_url("https://mm-openai.test/v1"))
+                .tool(view_photo())
+                .await
+                .unwrap();
+            assert_eq!(oai.output, "Looks damaged.");
+
+            // Gemini Interactions
+            let gem = ai::prompt("Inspect return #42")
+                .provider(Gemini::with_api_key("gem-key").base_url("https://mm-gemini.test/v1beta"))
+                .tool(view_photo())
+                .await
+                .unwrap();
+            assert_eq!(gem.output, "Looks damaged.");
+
+            // OpenAI-compatible Chat Completions
+            let compat = ai::prompt("Inspect return #42")
+                .provider(OpenAiCompatible::new("https://mm-compat.test/v1").default_model("llama-3.3"))
+                .tool(view_photo())
+                .await
+                .unwrap();
+            assert_eq!(compat.output, "Looks damaged.");
+
+            // Missing storage path inside ToolOutput::Content surfaces an error instead of silently dropping it.
+            let missing_err = ai::prompt("Inspect missing return")
+                .provider(Anthropic::with_api_key("sk-ant-test").base_url("https://mm-anthropic.test/v1"))
+                .tool(view_photo())
+                .await
+                .unwrap_err();
+            assert!(
+                missing_err.to_string().contains("returns/missing.png"),
+                "expected missing storage path error, got: {missing_err}"
+            );
+
+            let sent = http.sent();
+            let body = |index: usize| serde_json::from_slice::<Value>(sent[index].body()).unwrap();
+
+            // Anthropic step 2: tool_result.content is a block array with text + base64 image.
+            let ant_step2 = body(1);
+            let ant_result = &ant_step2["messages"][2]["content"][0];
+            assert_eq!(ant_result["type"], "tool_result");
+            assert_eq!(
+                ant_result["content"],
+                json!([
+                    { "type": "text", "text": "Photo for return #42" },
+                    { "type": "image", "source": { "type": "base64", "media_type": "image/png", "data": png_b64 } }
+                ])
+            );
+
+            // OpenAI step 2: function_call_output.output is a content array with input_text + input_image.
+            let oai_step2 = body(3);
+            let oai_result = &oai_step2["input"][0];
+            assert_eq!(oai_result["type"], "function_call_output");
+            assert_eq!(
+                oai_result["output"],
+                json!([
+                    { "type": "input_text", "text": "Photo for return #42" },
+                    { "type": "input_image", "image_url": format!("data:image/png;base64,{png_b64}") }
+                ])
+            );
+
+            // Gemini step 2: function_result.result has text + image blocks.
+            let gem_step2 = body(5);
+            let gem_result = gem_step2["input"].as_array().unwrap().last().unwrap();
+            assert_eq!(gem_result["type"], "function_result");
+            assert_eq!(
+                gem_result["result"],
+                json!([
+                    { "type": "text", "text": "Photo for return #42" },
+                    { "type": "image", "mime_type": "image/png", "data": png_b64 }
+                ])
+            );
+
+            // OpenAI-compatible step 2: text in role:tool followed by image_url in role:user.
+            let compat_step2 = body(7);
+            let compat_msgs = compat_step2["messages"].as_array().unwrap();
+            assert_eq!(compat_msgs[2]["role"], "tool");
+            assert_eq!(compat_msgs[2]["content"], "Photo for return #42");
+            assert_eq!(
+                compat_msgs[3],
+                json!({
+                    "role": "user",
+                    "content": [{ "type": "image_url", "image_url": { "url": format!("data:image/png;base64,{png_b64}") } }]
+                })
+            );
+        })
+        .await;
 }
