@@ -378,10 +378,6 @@ uuid = { version = "1", default-features = false, features = ["std", "serde"] }
 webpki-roots = "1"
 zeroize = { version = "1.9", default-features = false, features = ["alloc"] }
 
-[patch.crates-io]
-# Use laravel/vite-rust#10 until 0.1.2 is on crates.io.
-laravel-vite-rust = { git = "https://github.com/laravel/vite-rust", rev = "6d6126e6f34695ae41562376ffe58b0469d0bb3d" }
-
 [profile.dev]
 debug = "line-tables-only"
 
