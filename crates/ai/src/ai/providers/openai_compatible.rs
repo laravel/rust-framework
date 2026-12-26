@@ -17,6 +17,7 @@ use crate::ai::config::OpenAiCompatible;
 use crate::ai::embeddings::{EmbeddingProviderResponse, EmbeddingRequest};
 use crate::ai::error::{ProviderError, UnsupportedAttachment};
 use crate::ai::image::{ImageProviderResponse, ImageRequest, ImageSize};
+use crate::ai::media::mime_essence;
 use crate::ai::message::{Attachment, AttachmentSource, ContentPart, FinishReason, Message, Role, Usage};
 use crate::ai::provider::{AudioProvider, EmbeddingProvider, ImageProvider, TextProvider, TranscriptionProvider};
 use crate::ai::step::{ResponseFormat, StepEvent, StepRequest, StepResponse, StepStream};
@@ -844,7 +845,7 @@ fn encode_attachment_part(provider: &str, attachment: &Attachment) -> Result<Val
     let is_image = attachment.is_image();
     let url = match &attachment.source {
         AttachmentSource::Base64 { data } => {
-            if let Some(subtype) = attachment.media_type_essence().strip_prefix("audio/") {
+            if let Some(subtype) = mime_essence(&attachment.media_type).strip_prefix("audio/") {
                 let format = match subtype {
                     "mpeg" => "mp3",
                     "x-wav" => "wav",
