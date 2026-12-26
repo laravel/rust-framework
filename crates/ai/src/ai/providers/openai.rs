@@ -202,12 +202,8 @@ impl OpenAiProvider {
             let mut format = Map::new();
             format.insert("type".into(), json!("json_schema"));
             format.insert("name".into(), json!(name));
-            let wire_schema = if *strict {
-                super::normalize_openai_strict_schema(schema)
-            } else {
-                schema.clone()
-            };
-            format.insert("schema".into(), wire_schema);
+            let (schema, strict) = super::openai_schema(schema, *strict);
+            format.insert("schema".into(), schema);
             format.insert("strict".into(), json!(strict));
             if let Some(desc) = description {
                 format.insert("description".into(), json!(desc));
@@ -1057,16 +1053,12 @@ fn encode_tools(tools: &[ToolDefinition]) -> Vec<Value> {
                 parameters,
                 strict,
             } => {
-                let wire_params = if *strict {
-                    super::normalize_openai_strict_schema(parameters)
-                } else {
-                    parameters.clone()
-                };
+                let (parameters, strict) = super::openai_schema(parameters, *strict);
                 out.push(json!({
                     "type": "function",
                     "name": name,
                     "description": description,
-                    "parameters": wire_params,
+                    "parameters": parameters,
                     "strict": strict,
                 }));
             }
