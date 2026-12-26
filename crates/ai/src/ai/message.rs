@@ -7,7 +7,7 @@ use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::tool::{ToolCall, ToolResult};
+use super::tool::{ToolCall, ToolOutput, ToolResult};
 use crate::{Error, Result};
 
 /// The speaker role of a [`Message`].
@@ -168,6 +168,48 @@ impl Message {
             ContentPart::Attachment(attachment) => Some(attachment),
             _ => None,
         })
+    }
+
+    pub(crate) async fn resolve_uploads(&mut self) -> Result<()> {
+        for part in &mut self.content {
+            match part {
+                ContentPart::Attachment(attachment) if matches!(attachment.source, AttachmentSource::Upload { .. }) => {
+                    attachment.resolve().await?;
+                }
+                ContentPart::ToolResult(result) => {
+                    if let ToolOutput::Content(parts) = &mut result.output {
+                        for nested in parts {
+                            if let ContentPart::Attachment(attachment) = nested
+                                && matches!(attachment.source, AttachmentSource::Upload { .. })
+                            {
+                                attachment.resolve().await?;
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn resolve_attachments(&mut self) -> Result<()> {
+        for part in &mut self.content {
+            match part {
+                ContentPart::Attachment(attachment) => attachment.resolve().await?,
+                ContentPart::ToolResult(result) => {
+                    if let ToolOutput::Content(parts) = &mut result.output {
+                        for nested in parts {
+                            if let ContentPart::Attachment(attachment) = nested {
+                                attachment.resolve().await?;
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(())
     }
 }
 

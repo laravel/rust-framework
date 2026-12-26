@@ -4806,21 +4806,61 @@ async fn attachment_helpers_resolve_base_path_storage_disk_and_overrides() {
 
 #[tokio::test]
 async fn conversation_persistence_keeps_storage_and_path_attachment_references() {
+    use base64::Engine as _;
+
     #[derive(Clone)]
-    struct CaptureAttachments(Arc<std::sync::Mutex<Vec<ai::Attachment>>>);
+    struct CaptureAttachments {
+        calls: Arc<std::sync::Mutex<Vec<Vec<ai::Message>>>>,
+    }
 
     impl TextProvider for CaptureAttachments {
         async fn stream_step(&self, request: &StepRequest) -> Result<StepStream> {
-            let captured: Vec<ai::Attachment> = request
-                .messages
-                .iter()
-                .flat_map(|message| message.attachments().cloned())
-                .collect();
-            *self.0.lock().unwrap() = captured;
+            let mut calls = self.calls.lock().unwrap();
+            let call_index = calls.len();
+            calls.push(request.messages.clone());
+            drop(calls);
 
-            let response = StepResponse::text("ok", &request.provider, &request.model);
+            let response = if call_index == 0 {
+                let mut step = StepResponse::text("", &request.provider, &request.model);
+                step.finish_reason = ai::FinishReason::ToolCalls;
+                step.tool_calls = vec![ai::ToolCall {
+                    id: "call_1".into(),
+                    result_id: None,
+                    name: "fetch_scan".into(),
+                    arguments: json!({}),
+                }];
+                step
+            } else {
+                StepResponse::text("ok", &request.provider, &request.model)
+            };
             Ok(Box::pin(futures_util::stream::iter([Ok(StepEvent::Finish(response))])))
         }
+    }
+
+    #[ai::tool]
+    async fn fetch_scan() -> Result<ToolOutput> {
+        Ok(ToolOutput::Content(vec![
+            ai::ContentPart::Text {
+                text: "Here is the scan.".into(),
+            },
+            ai::ContentPart::Attachment(ai::Attachment::from_storage("invoices/scan.png")),
+        ]))
+    }
+
+    fn find_tool_attachment(msg: &ai::Message) -> &ai::Attachment {
+        msg.content
+            .iter()
+            .find_map(|part| match part {
+                ai::ContentPart::ToolResult(result) => match &result.output {
+                    ToolOutput::Content(parts) => parts.iter().find_map(|nested| match nested {
+                        ai::ContentPart::Attachment(attachment) => Some(attachment),
+                        _ => None,
+                    }),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .expect("tool attachment present")
     }
 
     let dir = tempfile::tempdir().expect("tempdir");
@@ -4828,8 +4868,10 @@ async fn conversation_persistence_keeps_storage_and_path_attachment_references()
     std::fs::create_dir_all(&resources).expect("create resources");
     std::fs::write(resources.join("terms.txt"), b"hello terms").expect("write terms");
 
-    let captured = Arc::new(std::sync::Mutex::new(Vec::new()));
-    let provider = CaptureAttachments(Arc::clone(&captured));
+    let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let provider = CaptureAttachments {
+        calls: Arc::clone(&calls),
+    };
     let route_provider = provider.clone();
 
     let app = Application::configure()
@@ -4856,6 +4898,7 @@ async fn conversation_persistence_keeps_storage_and_path_attachment_references()
                         let reply = ai::prompt("Inspect these files.")
                             .for_user(("users", 1))
                             .provider(ai::custom_provider(route_provider))
+                            .tool(fetch_scan::tool())
                             .attach(ai::Attachment::from_storage("invoices/2026-04.pdf"))
                             .attach(ai::Attachment::from_path("resources/terms.txt"))
                             .attach(ai::Attachment::from_upload(&input.upload))
@@ -4879,6 +4922,9 @@ async fn conversation_persistence_keeps_storage_and_path_attachment_references()
         laravel::storage::put("invoices/2026-04.pdf", b"%PDF-1.4")
             .await
             .expect("put invoice");
+        laravel::storage::put("invoices/scan.png", b"png-v1")
+            .await
+            .expect("put scan v1");
     })
     .await;
 
@@ -4893,31 +4939,44 @@ async fn conversation_persistence_keeps_storage_and_path_attachment_references()
         .text();
     assert!(!conv_id.is_empty());
 
+    let upload_b64 = base64::engine::general_purpose::STANDARD.encode(b"uploaded-bytes");
+    let scan_v1_b64 = base64::engine::general_purpose::STANDARD.encode(b"png-v1");
+    let scan_v2_b64 = base64::engine::general_purpose::STANDARD.encode(b"png-v2");
+
     {
-        let seen = captured.lock().unwrap();
-        assert_eq!(seen.len(), 3);
+        let recorded = calls.lock().unwrap();
+        assert_eq!(recorded.len(), 2);
+        let turn1_user_atts: Vec<&ai::Attachment> = recorded[0][0].attachments().collect();
+        assert_eq!(turn1_user_atts.len(), 3);
         assert!(
-            seen.iter()
+            turn1_user_atts
+                .iter()
                 .all(|a| matches!(a.source, ai::AttachmentSource::Base64 { .. }))
         );
+        let turn1_tool = recorded[1].iter().find(|m| m.role == ai::Role::Tool).expect("tool msg");
+        assert!(matches!(
+            &find_tool_attachment(turn1_tool).source,
+            ai::AttachmentSource::Base64 { data } if data == &scan_v1_b64
+        ));
     }
 
     app.scope(async || {
         #[derive(laravel::db::FromRow)]
-        struct PayloadRow {
+        struct StoredRow {
+            role: String,
             payload: String,
         }
 
-        let stored = laravel::db::table("agent_conversation_messages")
-            .select(["payload"])
+        let rows = laravel::db::table("agent_conversation_messages")
+            .select(["role", "payload"])
             .filter(laravel::db::col("conversation_id").eq(conv_id.as_str()))
-            .filter(laravel::db::col("role").eq("user"))
-            .first::<PayloadRow>()
+            .order_by(laravel::db::col("id").asc())
+            .get::<StoredRow>()
             .await
-            .expect("query stored user message")
-            .expect("stored user message exists");
+            .expect("query stored messages");
 
-        let message: ai::Message = serde_json::from_str(&stored.payload).expect("deserialize stored message");
+        let user_row = rows.iter().find(|r| r.role == "user").expect("stored user message");
+        let message: ai::Message = serde_json::from_str(&user_row.payload).expect("deserialize stored user message");
         let attachments: Vec<&ai::Attachment> = message.attachments().collect();
         assert_eq!(attachments.len(), 3);
         assert!(matches!(
@@ -4928,7 +4987,23 @@ async fn conversation_persistence_keeps_storage_and_path_attachment_references()
             &attachments[1].source,
             ai::AttachmentSource::Path { path } if path == std::path::Path::new("resources/terms.txt")
         ));
-        assert!(matches!(&attachments[2].source, ai::AttachmentSource::Base64 { .. }));
+        assert!(matches!(
+            &attachments[2].source,
+            ai::AttachmentSource::Base64 { data } if data == &upload_b64
+        ));
+
+        let tool_row = rows.iter().find(|r| r.role == "tool").expect("stored tool message");
+        let tool_message: ai::Message =
+            serde_json::from_str(&tool_row.payload).expect("deserialize stored tool message");
+        assert!(matches!(
+            &find_tool_attachment(&tool_message).source,
+            ai::AttachmentSource::Storage { disk: None, path } if path == "invoices/scan.png"
+        ));
+
+        // Replace the stored file before turn 2 to verify resumed turns re-read it.
+        laravel::storage::put("invoices/scan.png", b"png-v2")
+            .await
+            .expect("put scan v2");
 
         ai::prompt("Follow up")
             .for_user(("users", 1))
@@ -4939,12 +5014,20 @@ async fn conversation_persistence_keeps_storage_and_path_attachment_references()
     })
     .await;
 
-    let seen = captured.lock().unwrap();
-    assert_eq!(seen.len(), 3);
+    let recorded = calls.lock().unwrap();
+    assert_eq!(recorded.len(), 3);
+    let turn2_user_atts: Vec<&ai::Attachment> = recorded[2][0].attachments().collect();
+    assert_eq!(turn2_user_atts.len(), 3);
     assert!(
-        seen.iter()
+        turn2_user_atts
+            .iter()
             .all(|a| matches!(a.source, ai::AttachmentSource::Base64 { .. }))
     );
+    let turn2_tool = recorded[2].iter().find(|m| m.role == ai::Role::Tool).expect("tool msg");
+    assert!(matches!(
+        &find_tool_attachment(turn2_tool).source,
+        ai::AttachmentSource::Base64 { data } if data == &scan_v2_b64
+    ));
 }
 
 fn encode_f32_base64(values: &[f32]) -> String {
@@ -8378,4 +8461,212 @@ async fn a_step_that_ends_while_its_tools_run_leaves_no_unanswered_calls() {
         );
     })
     .await;
+}
+
+#[tokio::test]
+async fn multimodal_tool_output_sends_resolved_attachments_across_providers() {
+    test_app()
+        .scope(async || {
+            let png = b"\x89PNG\r\n\x1a\nfake";
+            let png_b64 = "iVBORw0KGgpmYWtl";
+            let _disk = laravel::storage::fake("local");
+            laravel::storage::put("returns/42.png", png.as_slice()).await.unwrap();
+
+            let view_photo = || {
+                Tool::dynamic("view_photo", "Show a return photo.", json!({ "type": "object" }), |_ctx, args| async move {
+                    let path = args["path"].as_str().unwrap_or("returns/42.png");
+                    Ok(ToolOutput::content(vec![
+                        ai::ContentPart::Text {
+                            text: "Photo for return #42".into(),
+                        },
+                        ai::ContentPart::Attachment(ai::Attachment::from_storage(path)),
+                    ]))
+                })
+            };
+
+            let http = client::fake()
+                .with(
+                    "https://mm-anthropic.test/v1/messages",
+                    client::sequence()
+                        .push(client::response().json(json!({
+                            "id": "msg_1",
+                            "model": "claude-sonnet-5",
+                            "stop_reason": "tool_use",
+                            "content": [{ "type": "tool_use", "id": "toolu_1", "name": "view_photo", "input": {} }],
+                            "usage": { "input_tokens": 5, "output_tokens": 5 }
+                        })))
+                        .push(client::response().json(json!({
+                            "id": "msg_2",
+                            "model": "claude-sonnet-5",
+                            "stop_reason": "end_turn",
+                            "content": [{ "type": "text", "text": "Looks damaged." }],
+                            "usage": { "input_tokens": 10, "output_tokens": 4 }
+                        })))
+                        .push(client::response().json(json!({
+                            "id": "msg_3",
+                            "model": "claude-sonnet-5",
+                            "stop_reason": "tool_use",
+                            "content": [{ "type": "tool_use", "id": "toolu_2", "name": "view_photo", "input": { "path": "returns/missing.png" } }],
+                            "usage": { "input_tokens": 5, "output_tokens": 5 }
+                        }))),
+                )
+                .with(
+                    "https://mm-openai.test/v1/responses",
+                    client::sequence()
+                        .push(client::response().json(json!({
+                            "id": "resp_1",
+                            "model": "gpt-5",
+                            "status": "completed",
+                            "output": [{ "type": "function_call", "call_id": "call_oai", "name": "view_photo", "arguments": "{}" }],
+                            "usage": { "input_tokens": 5, "output_tokens": 5 }
+                        })))
+                        .push(client::response().json(json!({
+                            "id": "resp_2",
+                            "model": "gpt-5",
+                            "status": "completed",
+                            "output": [{ "type": "message", "content": [{ "type": "output_text", "text": "Looks damaged." }] }],
+                            "usage": { "input_tokens": 10, "output_tokens": 4 }
+                        }))),
+                )
+                .with(
+                    "https://mm-gemini.test/v1beta/interactions",
+                    client::sequence()
+                        .push(client::response().json(json!({
+                            "id": "int_1",
+                            "status": "completed",
+                            "steps": [{ "type": "function_call", "id": "call_gem", "name": "view_photo", "arguments": {} }],
+                            "usage": { "total_input_tokens": 5, "total_output_tokens": 5 }
+                        })))
+                        .push(client::response().json(json!({
+                            "id": "int_2",
+                            "status": "completed",
+                            "steps": [{ "type": "model_output", "content": [{ "type": "text", "text": "Looks damaged." }] }],
+                            "usage": { "total_input_tokens": 10, "total_output_tokens": 4 }
+                        }))),
+                )
+                .with(
+                    "https://mm-compat.test/v1/chat/completions",
+                    client::sequence()
+                        .push(client::response().json(json!({
+                            "id": "chatcmpl-1",
+                            "model": "llama-3.3",
+                            "choices": [{
+                                "index": 0,
+                                "message": {
+                                    "role": "assistant",
+                                    "tool_calls": [{ "id": "call_compat", "type": "function", "function": { "name": "view_photo", "arguments": "{}" } }]
+                                },
+                                "finish_reason": "tool_calls"
+                            }],
+                            "usage": { "prompt_tokens": 5, "completion_tokens": 5 }
+                        })))
+                        .push(client::response().json(json!({
+                            "id": "chatcmpl-2",
+                            "model": "llama-3.3",
+                            "choices": [{
+                                "index": 0,
+                                "message": { "role": "assistant", "content": "Looks damaged." },
+                                "finish_reason": "stop"
+                            }],
+                            "usage": { "prompt_tokens": 10, "completion_tokens": 4 }
+                        }))),
+                )
+                .prevent_stray_requests();
+
+            // Anthropic
+            let ant = ai::prompt("Inspect return #42")
+                .provider(Anthropic::with_api_key("sk-ant-test").base_url("https://mm-anthropic.test/v1"))
+                .tool(view_photo())
+                .await
+                .unwrap();
+            assert_eq!(ant.output, "Looks damaged.");
+
+            // OpenAI Responses
+            let oai = ai::prompt("Inspect return #42")
+                .provider(OpenAi::with_api_key("sk-oai-test").base_url("https://mm-openai.test/v1"))
+                .tool(view_photo())
+                .await
+                .unwrap();
+            assert_eq!(oai.output, "Looks damaged.");
+
+            // Gemini Interactions
+            let gem = ai::prompt("Inspect return #42")
+                .provider(Gemini::with_api_key("gem-key").base_url("https://mm-gemini.test/v1beta"))
+                .tool(view_photo())
+                .await
+                .unwrap();
+            assert_eq!(gem.output, "Looks damaged.");
+
+            // OpenAI-compatible Chat Completions
+            let compat = ai::prompt("Inspect return #42")
+                .provider(OpenAiCompatible::new("https://mm-compat.test/v1").default_model("llama-3.3"))
+                .tool(view_photo())
+                .await
+                .unwrap();
+            assert_eq!(compat.output, "Looks damaged.");
+
+            // Missing storage path inside ToolOutput::Content surfaces an error instead of silently dropping it.
+            let missing_err = ai::prompt("Inspect missing return")
+                .provider(Anthropic::with_api_key("sk-ant-test").base_url("https://mm-anthropic.test/v1"))
+                .tool(view_photo())
+                .await
+                .unwrap_err();
+            assert!(
+                missing_err.to_string().contains("returns/missing.png"),
+                "expected missing storage path error, got: {missing_err}"
+            );
+
+            let sent = http.sent();
+            let body = |index: usize| serde_json::from_slice::<Value>(sent[index].body()).unwrap();
+
+            // Anthropic step 2: tool_result.content is a block array with text + base64 image.
+            let ant_step2 = body(1);
+            let ant_result = &ant_step2["messages"][2]["content"][0];
+            assert_eq!(ant_result["type"], "tool_result");
+            assert_eq!(
+                ant_result["content"],
+                json!([
+                    { "type": "text", "text": "Photo for return #42" },
+                    { "type": "image", "source": { "type": "base64", "media_type": "image/png", "data": png_b64 } }
+                ])
+            );
+
+            // OpenAI step 2: function_call_output.output is a content array with input_text + input_image.
+            let oai_step2 = body(3);
+            let oai_result = &oai_step2["input"][0];
+            assert_eq!(oai_result["type"], "function_call_output");
+            assert_eq!(
+                oai_result["output"],
+                json!([
+                    { "type": "input_text", "text": "Photo for return #42" },
+                    { "type": "input_image", "image_url": format!("data:image/png;base64,{png_b64}") }
+                ])
+            );
+
+            // Gemini step 2: function_result.result has text + image blocks.
+            let gem_step2 = body(5);
+            let gem_result = gem_step2["input"].as_array().unwrap().last().unwrap();
+            assert_eq!(gem_result["type"], "function_result");
+            assert_eq!(
+                gem_result["result"],
+                json!([
+                    { "type": "text", "text": "Photo for return #42" },
+                    { "type": "image", "mime_type": "image/png", "data": png_b64 }
+                ])
+            );
+
+            // OpenAI-compatible step 2: text in role:tool followed by image_url in role:user.
+            let compat_step2 = body(7);
+            let compat_msgs = compat_step2["messages"].as_array().unwrap();
+            assert_eq!(compat_msgs[2]["role"], "tool");
+            assert_eq!(compat_msgs[2]["content"], "Photo for return #42");
+            assert_eq!(
+                compat_msgs[3],
+                json!({
+                    "role": "user",
+                    "content": [{ "type": "image_url", "image_url": { "url": format!("data:image/png;base64,{png_b64}") } }]
+                })
+            );
+        })
+        .await;
 }

@@ -215,13 +215,7 @@ async fn execute_loop<A: Agent>(
     if pending.conversation.is_some()
         && let Some(index) = user_prompt_index
     {
-        for part in &mut initial_messages[index].content {
-            if let ContentPart::Attachment(attachment) = part
-                && matches!(attachment.source, AttachmentSource::Upload { .. })
-            {
-                attachment.resolve().await?;
-            }
-        }
+        initial_messages[index].resolve_uploads().await?;
         if active_fake_rec.is_none()
             && initial_messages[index].content.iter().any(|part| {
                 matches!(
@@ -240,11 +234,7 @@ async fn execute_loop<A: Agent>(
 
     if active_fake_rec.is_none() {
         for message in &mut initial_messages {
-            for part in &mut message.content {
-                if let ContentPart::Attachment(attachment) = part {
-                    attachment.resolve().await?;
-                }
-            }
+            message.resolve_attachments().await?;
         }
     }
 
@@ -464,14 +454,25 @@ async fn run_steps<A: Agent>(
         }
 
         if !approval_results.is_empty() {
-            let msg = Message::tool_results(approval_results);
+            let mut msg = Message::tool_results(approval_results);
+            let persisted_msg = if active_fake.is_none() {
+                if conversation_id.is_some() {
+                    msg.resolve_uploads().await?;
+                }
+                let persisted = conversation_id.is_some().then(|| msg.clone());
+                msg.resolve_attachments().await?;
+                persisted
+            } else {
+                None
+            };
             if let Some(conv_id) = conversation_id {
                 let record = TurnRecord {
                     status: Some(MessageStatus::Completed),
                     custom_meta: pending.conversation_meta.as_ref(),
                     ..TurnRecord::default()
                 };
-                append_conversation_message(conv_id, agent_name, &msg, &record).await?;
+                append_conversation_message(conv_id, agent_name, persisted_msg.as_ref().unwrap_or(&msg), &record)
+                    .await?;
             }
             all_messages.push(msg.clone());
             response_messages.push(msg);
@@ -633,7 +634,7 @@ async fn run_steps<A: Agent>(
             };
             let is_streaming = stream_tx.is_some();
 
-            let step_result = execute_middleware_chain(middleware, pending_step, move |final_step| {
+            let step_result = execute_middleware_chain(middleware, pending_step, move |mut final_step| {
                 let fake_reply = fake_reply;
                 let provider_for_step = provider_for_step;
                 let step_continuation = step_continuation;
@@ -645,6 +646,9 @@ async fn run_steps<A: Agent>(
                     let provider = provider_for_step.ok_or_else(|| {
                         Error::msg(format!("AI provider `{}` could not be resolved", final_step.provider))
                     })?;
+                    for message in &mut final_step.messages {
+                        message.resolve_attachments().await?;
+                    }
                     let request = final_step.into_request(step_continuation);
                     if is_streaming {
                         let stream = provider.stream_step(&request).await?;
@@ -1000,7 +1004,20 @@ async fn run_steps<A: Agent>(
                 client_tool_pause = outcome.tool_without_execute;
             }
 
-            let tool_msg = (!step_tool_results.is_empty()).then(|| Message::tool_results(step_tool_results.clone()));
+            let mut tool_msg =
+                (!step_tool_results.is_empty()).then(|| Message::tool_results(step_tool_results.clone()));
+            let persisted_tool_msg = if active_fake.is_none()
+                && let Some(msg) = &mut tool_msg
+            {
+                if conversation_id.is_some() {
+                    msg.resolve_uploads().await?;
+                }
+                let persisted = conversation_id.is_some().then(|| msg.clone());
+                msg.resolve_attachments().await?;
+                persisted
+            } else {
+                None
+            };
 
             // Store the tool calls once their tools finish, so a stopped or failed step leaves no unanswered calls...
             if let Some(conv_id) = conversation_id {
@@ -1016,7 +1033,7 @@ async fn run_steps<A: Agent>(
                     };
                     append_conversation_message(conv_id, agent_name, &assistant_msg, &record).await?;
 
-                    if let Some(tool_msg) = &tool_msg {
+                    if let Some(tool_msg) = persisted_tool_msg.as_ref().or(tool_msg.as_ref()) {
                         let record = TurnRecord {
                             status: Some(MessageStatus::Completed),
                             custom_meta: pending.conversation_meta.as_ref(),
