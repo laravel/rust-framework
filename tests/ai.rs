@@ -4804,6 +4804,149 @@ async fn attachment_helpers_resolve_base_path_storage_disk_and_overrides() {
     .await;
 }
 
+#[tokio::test]
+async fn conversation_persistence_keeps_storage_and_path_attachment_references() {
+    #[derive(Clone)]
+    struct CaptureAttachments(Arc<std::sync::Mutex<Vec<ai::Attachment>>>);
+
+    impl TextProvider for CaptureAttachments {
+        async fn stream_step(&self, request: &StepRequest) -> Result<StepStream> {
+            let captured: Vec<ai::Attachment> = request
+                .messages
+                .iter()
+                .flat_map(|message| message.attachments().cloned())
+                .collect();
+            *self.0.lock().unwrap() = captured;
+
+            let response = StepResponse::text("ok", &request.provider, &request.model);
+            Ok(Box::pin(futures_util::stream::iter([Ok(StepEvent::Finish(response))])))
+        }
+    }
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let resources = dir.path().join("resources");
+    std::fs::create_dir_all(&resources).expect("create resources");
+    std::fs::write(resources.join("terms.txt"), b"hello terms").expect("write terms");
+
+    let captured = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let provider = CaptureAttachments(Arc::clone(&captured));
+    let route_provider = provider.clone();
+
+    let app = Application::configure()
+        .for_testing(dir.path())
+        .with_config(|config, _| {
+            config.set(Ai::default());
+            config.database.default = "primary".into();
+            let mut conn = laravel::config::database::ConnectionConfig::new("sqlite::memory:");
+            conn.max_connections = 1;
+            config.database.connections.insert("primary".into(), conn);
+        })
+        .with_routing(move |routes, _| {
+            routes.api(move |route| {
+                #[derive(serde::Deserialize, laravel::validation::Validate)]
+                #[validate(anyone)]
+                struct ChatUpload {
+                    #[validate(required)]
+                    upload: laravel::http::UploadedFile,
+                }
+                route.post("/chat", move |request: laravel::http::Request| {
+                    let route_provider = route_provider.clone();
+                    async move {
+                        let input: ChatUpload = request.validate().await?;
+                        let reply = ai::prompt("Inspect these files.")
+                            .for_user(("users", 1))
+                            .provider(ai::custom_provider(route_provider))
+                            .attach(ai::Attachment::from_storage("invoices/2026-04.pdf"))
+                            .attach(ai::Attachment::from_path("resources/terms.txt"))
+                            .attach(ai::Attachment::from_upload(&input.upload))
+                            .await?;
+                        Ok::<_, laravel::Error>(reply.conversation_id.unwrap_or_default())
+                    }
+                });
+            });
+        })
+        .create();
+
+    app.scope(async || {
+        mod ai_tables_migration {
+            laravel::ai::tables!();
+        }
+
+        laravel::db::transaction(async |tx| ai_tables_migration::migrate(tx).await)
+            .await
+            .expect("migrate ai tables");
+
+        laravel::storage::put("invoices/2026-04.pdf", b"%PDF-1.4")
+            .await
+            .expect("put invoice");
+    })
+    .await;
+
+    let conv_id = app
+        .post("/api/chat")
+        .attach(
+            "upload",
+            laravel::http::client::Attachment::from_data(b"uploaded-bytes".to_vec(), "note.txt").mime("text/plain"),
+        )
+        .await
+        .assert_ok()
+        .text();
+    assert!(!conv_id.is_empty());
+
+    {
+        let seen = captured.lock().unwrap();
+        assert_eq!(seen.len(), 3);
+        assert!(
+            seen.iter()
+                .all(|a| matches!(a.source, ai::AttachmentSource::Base64 { .. }))
+        );
+    }
+
+    app.scope(async || {
+        #[derive(laravel::db::FromRow)]
+        struct PayloadRow {
+            payload: String,
+        }
+
+        let stored = laravel::db::table("agent_conversation_messages")
+            .select(["payload"])
+            .filter(laravel::db::col("conversation_id").eq(conv_id.as_str()))
+            .filter(laravel::db::col("role").eq("user"))
+            .first::<PayloadRow>()
+            .await
+            .expect("query stored user message")
+            .expect("stored user message exists");
+
+        let message: ai::Message = serde_json::from_str(&stored.payload).expect("deserialize stored message");
+        let attachments: Vec<&ai::Attachment> = message.attachments().collect();
+        assert_eq!(attachments.len(), 3);
+        assert!(matches!(
+            &attachments[0].source,
+            ai::AttachmentSource::Storage { disk: None, path } if path == "invoices/2026-04.pdf"
+        ));
+        assert!(matches!(
+            &attachments[1].source,
+            ai::AttachmentSource::Path { path } if path == std::path::Path::new("resources/terms.txt")
+        ));
+        assert!(matches!(&attachments[2].source, ai::AttachmentSource::Base64 { .. }));
+
+        ai::prompt("Follow up")
+            .for_user(("users", 1))
+            .continue_conversation(&conv_id)
+            .provider(ai::custom_provider(provider))
+            .await
+            .expect("second turn resolves stored references");
+    })
+    .await;
+
+    let seen = captured.lock().unwrap();
+    assert_eq!(seen.len(), 3);
+    assert!(
+        seen.iter()
+            .all(|a| matches!(a.source, ai::AttachmentSource::Base64 { .. }))
+    );
+}
+
 fn encode_f32_base64(values: &[f32]) -> String {
     use base64::Engine as _;
 

@@ -19,7 +19,7 @@ use super::conversation::{
 use super::error::{ApprovalMismatch, InvalidOutput, NoSuchTool, is_failoverable, tool_error_for_model};
 use super::events;
 use super::fake::{Recording, Reply};
-use super::message::{FinishReason, Message, ReasoningEffort, Role, StoppedBy, Usage};
+use super::message::{AttachmentSource, ContentPart, FinishReason, Message, ReasoningEffort, Role, StoppedBy, Usage};
 use super::provider::{
     ErasedTextProvider, ProviderTarget, Registry, ResolvedTarget, collect_step_stream_with_usage,
     unfinished_stream_error,
@@ -211,10 +211,37 @@ async fn execute_loop<A: Agent>(
         }
     }
 
+    let mut persisted_user_msg: Option<Message> = None;
+    if pending.conversation.is_some()
+        && let Some(index) = user_prompt_index
+    {
+        for part in &mut initial_messages[index].content {
+            if let ContentPart::Attachment(attachment) = part
+                && matches!(attachment.source, AttachmentSource::Upload { .. })
+            {
+                attachment.resolve().await?;
+            }
+        }
+        if active_fake_rec.is_none()
+            && initial_messages[index].content.iter().any(|part| {
+                matches!(
+                    part,
+                    ContentPart::Attachment(attachment)
+                        if matches!(
+                            attachment.source,
+                            AttachmentSource::Path { .. } | AttachmentSource::Storage { .. }
+                        )
+                )
+            })
+        {
+            persisted_user_msg = Some(initial_messages[index].clone());
+        }
+    }
+
     if active_fake_rec.is_none() {
         for message in &mut initial_messages {
             for part in &mut message.content {
-                if let super::message::ContentPart::Attachment(attachment) = part {
+                if let ContentPart::Attachment(attachment) = part {
                     attachment.resolve().await?;
                 }
             }
@@ -243,7 +270,7 @@ async fn execute_loop<A: Agent>(
         }
 
         if let Some(index) = user_prompt_index
-            && let Some(user_msg) = initial_messages.get(index)
+            && let Some(user_msg) = persisted_user_msg.as_ref().or_else(|| initial_messages.get(index))
         {
             let record = TurnRecord {
                 status: Some(MessageStatus::Completed),
