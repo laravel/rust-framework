@@ -35,6 +35,7 @@ pub(crate) struct OpenAiProvider {
     laravel_cloud_errors: bool,
     api_key_env: &'static str,
     blocked_domains_key: &'static str,
+    option_keys: &'static [&'static str],
 }
 
 impl OpenAiProvider {
@@ -47,6 +48,7 @@ impl OpenAiProvider {
             laravel_cloud_errors: false,
             api_key_env: "OPENAI_API_KEY",
             blocked_domains_key: "blocked_domains",
+            option_keys: &["openai"],
         }
     }
 
@@ -59,6 +61,7 @@ impl OpenAiProvider {
             laravel_cloud_errors: true,
             api_key_env: "LARAVEL_CLOUD_MODEL_GATEWAY_API_KEY",
             blocked_domains_key: "blocked_domains",
+            option_keys: &["openai"],
         }
     }
 
@@ -71,6 +74,7 @@ impl OpenAiProvider {
             laravel_cloud_errors: false,
             api_key_env: "XAI_API_KEY",
             blocked_domains_key: "excluded_domains",
+            option_keys: &["openai", "xai"],
         }
     }
 
@@ -215,9 +219,9 @@ impl OpenAiProvider {
             body.insert("text".into(), json!({ "format": Value::Object(format) }));
         }
 
-        if let Some(extra) = request.provider_options.for_provider("openai") {
-            for (key, value) in extra {
-                body.insert(key.clone(), value.clone());
+        for provider in self.option_keys {
+            if let Some(extra) = request.provider_options.for_provider(provider) {
+                body.extend(extra.clone());
             }
         }
 

@@ -2808,6 +2808,29 @@ async fn laravel_cloud_gateway_routes_anthropic_and_open_responses_and_enforces_
 }
 
 #[tokio::test]
+async fn xai_text_options_override_openai_defaults() {
+    test_app()
+        .scope(async || {
+            let http = client::fake().with("*", json!({ "status": "completed", "output": [] }));
+            let options = ProviderOptions::new()
+                .set("openai", "user", json!("user-42"))
+                .set("openai", "store", json!(true))
+                .set("xai", "store", json!(false));
+
+            ai::prompt("Hi")
+                .provider(laravel::config::ai::Xai::with_api_key("key"))
+                .provider_options(options)
+                .await
+                .unwrap();
+
+            let body = http.sent()[0].data();
+            assert_eq!(body["user"], "user-42");
+            assert_eq!(body["store"], false);
+        })
+        .await;
+}
+
+#[tokio::test]
 async fn web_search_domain_filters() {
     test_app()
         .scope(async || {
