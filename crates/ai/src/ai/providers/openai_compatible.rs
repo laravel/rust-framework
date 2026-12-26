@@ -16,10 +16,10 @@ use crate::ai::config::OpenAiCompatible;
 use crate::ai::embeddings::{EmbeddingProviderResponse, EmbeddingRequest};
 use crate::ai::error::ProviderError;
 use crate::ai::image::{ImageProviderResponse, ImageRequest, ImageSize};
-use crate::ai::message::{AttachmentSource, ContentPart, FinishReason, Message, Role, Usage};
+use crate::ai::message::{Attachment, AttachmentSource, ContentPart, FinishReason, Message, Role, Usage};
 use crate::ai::provider::{AudioProvider, EmbeddingProvider, ImageProvider, TextProvider, TranscriptionProvider};
 use crate::ai::step::{ResponseFormat, StepEvent, StepRequest, StepResponse, StepStream};
-use crate::ai::tool::{ToolCall, ToolChoice, ToolDefinition};
+use crate::ai::tool::{ToolCall, ToolChoice, ToolDefinition, ToolOutput};
 use crate::ai::transcription::{TranscriptionProviderResponse, TranscriptionRequest};
 use crate::http::client;
 use crate::{Error, Result};
@@ -783,18 +783,7 @@ fn encode_messages(messages: &[Message]) -> Vec<Value> {
                                 parts.push(json!({ "type": "text", "text": text }));
                             }
                             ContentPart::Attachment(attachment) if attachment.is_image() => {
-                                let url = match &attachment.source {
-                                    AttachmentSource::Base64 { data } => {
-                                        format!("data:{};base64,{data}", attachment.media_type)
-                                    }
-                                    AttachmentSource::Url { url } => url.clone(),
-                                    AttachmentSource::Path { .. }
-                                    | AttachmentSource::Storage { .. }
-                                    | AttachmentSource::Upload { .. } => {
-                                        unreachable!("attachments are resolved before provider dispatch")
-                                    }
-                                };
-                                parts.push(json!({ "type": "image_url", "image_url": { "url": url } }));
+                                parts.push(encode_image_part(attachment));
                             }
                             _ => {}
                         }
@@ -831,17 +820,42 @@ fn encode_messages(messages: &[Message]) -> Vec<Value> {
                 out.push(Value::Object(msg));
             }
             Role::Tool => {
+                let mut image_parts = Vec::new();
                 for result in message.tool_results_iter() {
                     out.push(json!({
                         "role": "tool",
                         "tool_call_id": result.id,
                         "content": result.output.as_text(),
                     }));
+                    if let ToolOutput::Content(parts) = &result.output {
+                        for part in parts {
+                            if let ContentPart::Attachment(attachment) = part
+                                && attachment.is_image()
+                            {
+                                image_parts.push(encode_image_part(attachment));
+                            }
+                        }
+                    }
+                }
+                // Chat Completions tool messages only accept text; forward images in a follow-up user message.
+                if !image_parts.is_empty() {
+                    out.push(json!({ "role": "user", "content": image_parts }));
                 }
             }
         }
     }
     out
+}
+
+fn encode_image_part(attachment: &Attachment) -> Value {
+    let url = match &attachment.source {
+        AttachmentSource::Base64 { data } => format!("data:{};base64,{data}", attachment.media_type),
+        AttachmentSource::Url { url } => url.clone(),
+        AttachmentSource::Path { .. } | AttachmentSource::Storage { .. } | AttachmentSource::Upload { .. } => {
+            unreachable!("attachments are resolved before provider dispatch")
+        }
+    };
+    json!({ "type": "image_url", "image_url": { "url": url } })
 }
 
 fn encode_tool_choice(choice: &ToolChoice) -> Value {
