@@ -2825,17 +2825,36 @@ async fn streams_cut_off_before_the_provider_finishes_fail_the_step() {
         "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_1\",\"model\":\"gpt-6.2-sol\"}}\n\n",
         "data: {\"type\":\"response.output_text.delta\",\"item_id\":\"msg_1\",\"delta\":\"The capital of\"}\n\n",
     );
+    let anthropic_call = concat!(
+        "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"call_1\",\"name\":\"refund_order\"}}\n\n",
+        "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+        "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"}}\n\n",
+    );
+    let compatible_text =
+        "data: {\"choices\":[{\"delta\":{\"content\":\"The capital of\"},\"finish_reason\":null}]}\n\n";
 
     test_app()
         .scope(async || {
             let _http = client::fake()
                 .with("https://gemini.cut.test/*", client::response().body(gemini_call))
                 .with("https://openai.cut.test/*", client::response().body(openai_text))
+                .with("https://anthropic.cut.test/*", client::response().body(anthropic_call))
+                .with(
+                    "https://compatible.cut.test/*",
+                    client::response().body(compatible_text),
+                )
                 .prevent_stray_requests();
             let gemini = Gemini::with_api_key("key").base_url("https://gemini.cut.test/v1beta");
             let openai = OpenAi::with_api_key("key").base_url("https://openai.cut.test/v1");
+            let anthropic = Anthropic::with_api_key("key").base_url("https://anthropic.cut.test/v1");
+            let compatible = OpenAiCompatible::new("https://compatible.cut.test/v1").default_model("llama-3.3");
 
-            for provider in [ProviderTarget::from(gemini), ProviderTarget::from(openai)] {
+            for provider in [
+                ProviderTarget::from(gemini),
+                openai.into(),
+                anthropic.into(),
+                compatible.into(),
+            ] {
                 let mut stream = ai::prompt("Hi").tool(refund_order::tool()).provider(provider).stream();
                 let mut error = None;
                 while let Some(event) = stream.next().await {
