@@ -1389,9 +1389,21 @@ impl Compiler<'_> {
         table: &[String],
         mut unique_match: Option<UniqueMatch<'_>>,
     ) -> Result<()> {
+        // MySQL and MariaDB evaluate assignments left to right, so read columns before overwriting them...
+        let left_to_right = matches!(self.driver, Driver::MySql | Driver::MariaDb);
+        let write_last = |value: &Expr| {
+            left_to_right
+                && matches!(
+                    value.0,
+                    ExprKind::Value(_) | ExprKind::Null | ExprKind::Vector(_) | ExprKind::TextVector(_)
+                )
+        };
+        let first = values.0.iter().filter(|(_, value)| !write_last(value));
+        let last = values.0.iter().filter(|(_, value)| write_last(value));
+
         let mut json_columns: Vec<&str> = Vec::new();
         let mut assigned = 0;
-        for (target, value) in &values.0 {
+        for (target, value) in first.chain(last) {
             let name = match target {
                 Target::Column(column) => assigned_name(column)?,
                 Target::Json(path) => {
