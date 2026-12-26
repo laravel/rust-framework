@@ -86,7 +86,7 @@ struct ActiveFake {
 impl ActiveFake {
     fn ensure_started<A: Agent>(&mut self) -> Result<&mut VecDeque<Reply>> {
         if self.replies.is_none() {
-            let replies = self.recording.take_script_for::<A>(&self.recorded)?.unwrap_or_default();
+            let replies = self.recording.take_script_for::<A>(&self.recorded)?;
             let prompt_index = self.recording.record_start(self.recorded.clone());
             self.prompt_index = Some(prompt_index);
             self.replies = Some(replies);
@@ -164,7 +164,6 @@ async fn execute_loop<A: Agent>(
         })
         .unwrap_or_else(|| "fake".to_owned());
 
-    // Load conversation history (if scoped via `for_user`) or agent `messages()` + ad-hoc messages...
     let mut conversation_id: Option<ConversationId> = None;
     let mut conversation_is_new = false;
     let mut initial_messages = Vec::new();
@@ -401,7 +400,6 @@ async fn run_steps<A: Agent>(
     let mut stream_started = false;
     let mut output_retried = false;
 
-    // Handle resuming from paused tool approvals before running any new model step...
     if let Some(decisions) = pending.approval_decisions.take() {
         let (approval_results, should_continue) = resume_from_approvals(
             &pending.agent,
@@ -487,7 +485,6 @@ async fn run_steps<A: Agent>(
             continuation_token = None;
         }
 
-        // Inject any live `steer()` messages arriving before this step...
         if let Some(steering) = pending.steering.as_mut() {
             for msg in steering.drain_immediate(step_number) {
                 if let Some(conv_id) = conversation_id {
@@ -555,7 +552,6 @@ async fn run_steps<A: Agent>(
             history_mutated_for_step: false,
         };
 
-        // Run agent `prepare_step` followed by per-call `prepare_step`...
         pending_step = pending.agent.prepare_step(pending_step).await?;
         if let Some(hook) = &pending.prepare_step {
             pending_step = hook(pending_step).await?;
@@ -593,7 +589,6 @@ async fn run_steps<A: Agent>(
         );
 
         let step = async {
-            // Prepare terminal handler for the middleware chain...
             let fake_reply = if let Some(fake) = active_fake.as_mut() {
                 let replies = fake.ensure_started::<A>()?;
                 Some(replies.pop_front().unwrap_or_else(|| Reply::text("Fake response.")))
@@ -951,7 +946,6 @@ async fn run_steps<A: Agent>(
                 Some(step_response.provider.clone()),
             );
 
-            // Execute tool calls if the model requested any...
             let mut step_tool_results = Vec::new();
             let mut client_tool_pause = false;
 
@@ -1045,7 +1039,6 @@ async fn run_steps<A: Agent>(
             prev_signature = Some(current_sig);
             final_step_response = Some(step_response);
 
-            // Pause if any tool calls require human approval...
             if !pending_approvals.is_empty() {
                 stopped_by = StoppedBy::Approval;
                 let _ = crate::event::dispatch(events::ToolApprovalRequested {
@@ -1064,7 +1057,6 @@ async fn run_steps<A: Agent>(
                 return Ok(ControlFlow::Break(()));
             }
 
-            // Pause if a client-side tool (without execute handler) was called...
             if client_tool_pause {
                 stopped_by = StoppedBy::ToolWithoutExecute;
                 return Ok(ControlFlow::Break(()));
@@ -1074,7 +1066,6 @@ async fn run_steps<A: Agent>(
             let model_wants_more =
                 !last_step.tool_results.is_empty() || last_step.finish_reason == FinishReason::Continue;
 
-            // Evaluate declarative `stop_when` conditions...
             let stop_ctx = StopContext {
                 steps: &steps,
                 usage: &total_usage,
@@ -1111,7 +1102,6 @@ async fn run_steps<A: Agent>(
                     }
                 }
 
-                // If live steering has a queued task message, promote it and keep going...
                 if let Some(steering) = pending.steering.as_mut()
                     && step_number + 1 < max_steps
                     && let Some(queued_msg) = steering.promote_next_queued(step_number + 1)

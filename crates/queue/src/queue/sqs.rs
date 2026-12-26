@@ -67,7 +67,7 @@ pub(crate) struct Sqs {
 
 impl Sqs {
     pub(crate) async fn connect(config: &SqsQueue) -> Self {
-        Self::with(config, &aws_config(config, Ambient::Any).await, Ambient::Any)
+        Self::connect_with(config, Ambient::Any).await
     }
 
     /// Connects to Laravel Cloud's managed queues, which live in Laravel Cloud's AWS account. An
@@ -75,12 +75,14 @@ impl Sqs {
     /// account or service, so without credentials from Laravel Cloud only the role Laravel Cloud
     /// gives the application signs.
     pub(crate) async fn connect_to_cloud(config: &SqsQueue) -> Self {
-        Self::with(config, &aws_config(config, Ambient::Platform).await, Ambient::Platform)
+        Self::connect_with(config, Ambient::Platform).await
     }
 
-    fn with(config: &SqsQueue, aws: &SdkConfig, ambient: Ambient) -> Self {
+    async fn connect_with(config: &SqsQueue, ambient: Ambient) -> Self {
+        let aws = aws_config(config, ambient).await;
+
         Self {
-            client: Client::from_conf(sqs_config(config, aws, ambient)),
+            client: Client::from_conf(sqs_config(config, &aws, ambient)),
             prefix: config.prefix.trim_end_matches('/').to_owned(),
             suffix: config.suffix.clone(),
             overflow: config.overflow.clone(),

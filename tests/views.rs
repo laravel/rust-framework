@@ -2,19 +2,19 @@
 
 use std::path::Path;
 
+use http_body_util::BodyExt;
 use laravel::Application;
 use laravel::config::Env;
+use laravel::crypt::{Cipher, Encrypter};
+use laravel::foundation::ApplicationBuilder;
 use laravel::http::Request;
 use laravel::routing::Router;
 use laravel::testing::MakesHttpRequests;
 use laravel::time::ToSpan;
 use laravel::view::{Html, View, data, view};
-
-use crate::support;
-
-use http_body_util::BodyExt;
-use support::TempDir;
 use tower::ServiceExt;
+
+use crate::support::{Lines, TempDir};
 
 fn root(name: &str, files: &[(&str, &str)]) -> TempDir {
     TempDir::with_files(&format!("views-{name}"), files)
@@ -38,6 +38,14 @@ fn app(root: &Path, debug: bool) -> Application {
         .create()
 }
 
+fn with_session(root: &Path) -> ApplicationBuilder {
+    Application::configure()
+        .replace_env(Env::from_iter([("APP_BASE_PATH", root.to_str().unwrap())]))
+        .with_config(|config, _| {
+            config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
+        })
+}
+
 async fn render(root: &Path, view: View) -> laravel::Result<String> {
     app(root, false)
         .scope(async move || view.render().map(Html::into_string))
@@ -58,7 +66,7 @@ const NAV: (&str, &str) = ("resources/views/users/nav.html", "<nav>Users</nav>")
 
 #[tokio::test]
 async fn each_rendered_view_is_logged_once_with_its_name() {
-    let (lines, _guard) = crate::support::Lines::capture();
+    let (lines, _guard) = Lines::capture();
     let root = root("logged", &[LAYOUT, INDEX, NAV]);
 
     render(&root, view("users.index", data! { users => ["Taylor"] }))
@@ -287,13 +295,7 @@ async fn errors_and_form_errors_work_without_guards_when_empty_or_partial() {
         "one;two;"
     );
 
-    let app = Application::configure()
-        .replace_env(Env::from_iter([("APP_BASE_PATH", root.to_str().unwrap())]))
-        .with_config(|config, _| {
-            config.app.key = Some(laravel::crypt::Encrypter::generate_key(
-                laravel::crypt::Cipher::Aes256Cbc,
-            ));
-        })
+    let app = with_session(&root)
         .with_routing(|routing, _| {
             routing.web(|route| {
                 route.get("/account", || async { view("page", ()) });
@@ -728,13 +730,7 @@ async fn templates_have_the_csrf_helpers() {
             r#"<meta name="csrf-token" content="{{ csrf_token() }}"><form>{{ csrf_field() }}</form>"#,
         )],
     );
-    let app = Application::configure()
-        .replace_env(Env::from_iter([("APP_BASE_PATH", root.to_str().unwrap())]))
-        .with_config(|config, _| {
-            config.app.key = Some(laravel::crypt::Encrypter::generate_key(
-                laravel::crypt::Cipher::Aes256Cbc,
-            ));
-        })
+    let app = with_session(&root)
         .with_routing(|routing, _| {
             routing.web(|route: &mut Router| {
                 route.get("/form", |request: Request| async move {
@@ -1052,13 +1048,7 @@ async fn templates_read_the_session() {
             r#"{{ session("status") }}{% if not session("missing") %}!{% endif %}"#,
         )],
     );
-    let app = Application::configure()
-        .replace_env(Env::from_iter([("APP_BASE_PATH", root.to_str().unwrap())]))
-        .with_config(|config, _| {
-            config.app.key = Some(laravel::crypt::Encrypter::generate_key(
-                laravel::crypt::Cipher::Aes256Cbc,
-            ));
-        })
+    let app = with_session(&root)
         .with_routing(|routing, _| {
             routing.web(|route: &mut Router| {
                 route.get("/", |request: Request| async move {
@@ -1789,12 +1779,8 @@ async fn views_render_attached_old_input_without_leaking_passwords_or_files() {
         )],
     );
 
-    let app = Application::configure()
-        .replace_env(Env::from_iter([("APP_BASE_PATH", root.to_str().unwrap())]))
+    let app = with_session(&root)
         .with_config(|config, _| {
-            config.app.key = Some(laravel::crypt::Encrypter::generate_key(
-                laravel::crypt::Cipher::Aes256Cbc,
-            ));
             config.session.driver = laravel::config::session::Driver::Memory;
         })
         .with_errors(|errors, _| {

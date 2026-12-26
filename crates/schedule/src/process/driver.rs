@@ -338,10 +338,6 @@ mod tests {
         (sink, chunks)
     }
 
-    fn chunk(kind: OutputKind, text: &str) -> Output {
-        Output::new(kind, text)
-    }
-
     #[test]
     fn chunks_are_passed_on_as_they_were_read() {
         let (mut sink, chunks) = collecting();
@@ -355,9 +351,9 @@ mod tests {
         assert_eq!(
             *chunks.lock().unwrap(),
             [
-                chunk(OutputKind::Stdout, "first li"),
-                chunk(OutputKind::Stderr, "warning\r\n"),
-                chunk(OutputKind::Stdout, "ne\nsecond\n\rprogress"),
+                Output::new(OutputKind::Stdout, "first li"),
+                Output::new(OutputKind::Stderr, "warning\r\n"),
+                Output::new(OutputKind::Stdout, "ne\nsecond\n\rprogress"),
             ]
         );
         let result = sink.into_result("example".into(), Some(0));

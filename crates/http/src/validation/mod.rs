@@ -1494,20 +1494,25 @@ impl Rules {
     ) -> std::pin::Pin<Box<dyn Future<Output = crate::Result<()>> + Send + 'a>> {
         Box::pin(async move {
             let parent = walk.snapshot();
-            // A dotted limit can appear after the nested schema that checks the items. Resolve it
-            // before descending, but leave its error in the normal rule order and Precognition scope.
+            // A dotted limit can follow its nested schema. Resolve it before descending, but report...
+            // the error in the usual rule order and Precognition scope...
             let previous_limits = validation.oversized.len();
             for (name, definition) in &self.0 {
                 if !name.contains('.') && validation.only.is_none() {
                     continue;
                 }
-                if let Some(limit) = definition.rules.iter().filter_map(Rule::item_limit).min() {
-                    let (name, value) = self.submitted_for(name, definition, object);
-                    if collections::raw_item_count(value).is_some_and(|count| count > limit) {
-                        validation.oversized.push(child_path(walk.dotted(), &name));
-                    }
+                let Some(limit) = definition.rules.iter().filter_map(Rule::item_limit).min() else {
+                    continue;
+                };
+                let (name, value) = self.submitted_for(name, definition, object);
+                if value
+                    .and_then(collections::raw_item_count)
+                    .is_some_and(|count| count > limit)
+                {
+                    validation.oversized.push(child_path(walk.dotted(), &name));
                 }
             }
+
             for (declared_name, definition) in &self.0 {
                 if validation.errors.is_full() {
                     break;
@@ -1572,23 +1577,20 @@ impl Rules {
                     }
 
                     let transformed_value = transformed_text(&decoded_ref, raw_value);
-                    let should_descend = {
-                        let value = transformed_value.as_ref().or(raw_value);
-                        let field = Field {
-                            key: Some(name),
-                            is_option,
-                            confirm,
-                            ..ctx.field(walk, owner, &definition.presentation, value, &decoded_ref)
-                        };
-                        if (definition.sometimes && !field.is_present())
-                            || !validate_rules(&definition.rules, definition.nullable, &field, validation).await?
-                        {
-                            false
-                        } else {
-                            field.is_present() && !(decoded_ref.is_null() && definition.nullable)
-                        }
+                    let value = transformed_value.as_ref().or(raw_value);
+                    let field = Field {
+                        key: Some(name),
+                        is_option,
+                        confirm,
+                        ..ctx.field(walk, owner, &definition.presentation, value, &decoded_ref)
                     };
-                    if !should_descend {
+                    if definition.sometimes && !field.is_present() {
+                        return Ok(());
+                    }
+                    if !validate_rules(&definition.rules, definition.nullable, &field, validation).await?
+                        || !field.is_present()
+                        || (decoded_ref.is_null() && definition.nullable)
+                    {
                         return Ok(());
                     }
 
@@ -2772,8 +2774,7 @@ pub(crate) struct Validation {
     stopped: Vec<String>,
     presentations: IndexMap<String, Presentation>,
     submitted_paths: IndexMap<String, String>,
-    // Paths that `merge_decode_errors` or `reject` may look up afterwards.
-    // Empty on valid requests with no conflicts, avoiding per-item allocations.
+    // Only decode errors and conflicts need these lookups, so valid requests avoid per-item allocations...
     needed_exact: HashSet<String>,
     needed_prefixes: HashSet<String>,
     ancestor_failed: bool,
@@ -3260,7 +3261,6 @@ mod tests {
         assert!(only.matches("tags.ab"));
         assert!(!only.matches("tags.a"));
 
-        // Thousands of wildcards must match cleanly without compiling a regex NFA/DFA.
         let huge = (0..4_000).map(|i| format!("*.f{i}.*")).collect::<Vec<_>>().join(",");
         let only = ValidateOnly::new(&huge);
         assert!(only.matches("a.f3999.b"));

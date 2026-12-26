@@ -493,14 +493,12 @@ async fn each_code_works_once() -> laravel::Result<()> {
         .await
         .assert_redirect_to("/dashboard");
 
-    // Someone who watched the code being typed can't use it again...
     let second = log_in(&app, false).await;
     enter(&app, &second, &used)
         .await
         .assert_redirect_to("http://localhost/two-factor-challenge")
         .assert_invalid_messages(&[("code", "The provided two-factor authentication code was invalid.")]);
 
-    // The previous step's code still works within the drift window, but not the used one...
     app.travel(30.seconds());
     enter(&app, &second, &code(&app, &two_factor).await)
         .await
@@ -877,14 +875,12 @@ async fn stateless_api_routes_can_verify_two_factor_codes() -> laravel::Result<(
     issued.assert_ok();
     assert_eq!(issued.json(), json!({ "user_id": 1 }));
 
-    // The same authenticator code can't be replayed...
     app.post("/api/tokens")
         .json(TAYLOR.with_code(&totp))
         .await
         .assert_status(422)
         .assert_invalid(&["code"]);
 
-    // Recovery codes work once and emit RecoveryCodeUsed...
     let recovery = two_factor.recovery_codes()[0].clone();
     let recovered = app
         .scope(async || {
@@ -898,7 +894,6 @@ async fn stateless_api_routes_can_verify_two_factor_codes() -> laravel::Result<(
     assert_eq!(recovered.json(), json!({ "user_id": 1 }));
     assert_eq!(stored_taylor(&app).await.two_factor.unwrap().recovery_codes().len(), 7);
 
-    // Replaying the used recovery code fails, and repeated bad guesses hit the 429 limit...
     for _ in 0..5 {
         app.post("/api/tokens")
             .json(TAYLOR.with_code(&recovery))

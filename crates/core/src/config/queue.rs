@@ -492,14 +492,6 @@ impl SqsQueue {
     /// | `SQS_OVERFLOW_ENABLED`, `SQS_OVERFLOW_STORE` | `overflow`, in the named cache store or the default store, when enabled |
     pub fn from_env(env: &Env) -> Self {
         let queue = Self::new();
-        let credentials = env
-            .get::<String>("AWS_ACCESS_KEY_ID")
-            .zip(env.get::<String>("AWS_SECRET_ACCESS_KEY"))
-            .map(|(key, secret)| AwsCredentials {
-                key,
-                secret,
-                token: env.get("AWS_SESSION_TOKEN"),
-            });
 
         Self {
             region: env.get("AWS_DEFAULT_REGION").or(queue.region),
@@ -507,7 +499,7 @@ impl SqsQueue {
             suffix: env.get("SQS_SUFFIX").unwrap_or(queue.suffix),
             queue: env.get("SQS_QUEUE").unwrap_or(queue.queue),
             endpoint: env.get("AWS_ENDPOINT_URL_SQS").or(queue.endpoint),
-            credentials,
+            credentials: AwsCredentials::from_env(env),
             overflow: env.get("SQS_OVERFLOW_ENABLED").unwrap_or(false).then(|| SqsOverflow {
                 store: env.get("SQS_OVERFLOW_STORE"),
                 always: false,
@@ -562,11 +554,7 @@ impl SqsQueue {
     /// finds.
     #[must_use]
     pub fn credentials(mut self, key: impl Into<String>, secret: impl Into<String>) -> Self {
-        self.credentials = Some(AwsCredentials {
-            key: key.into(),
-            secret: secret.into(),
-            token: None,
-        });
+        self.credentials = Some(AwsCredentials::new(key, secret));
         self
     }
 }
@@ -631,6 +619,24 @@ pub struct AwsCredentials {
     pub secret: String,
     /// A session token, for temporary credentials.
     pub token: Option<String>,
+}
+
+impl AwsCredentials {
+    pub(super) fn new(key: impl Into<String>, secret: impl Into<String>) -> Self {
+        Self {
+            key: key.into(),
+            secret: secret.into(),
+            token: None,
+        }
+    }
+
+    pub(super) fn from_env(env: &Env) -> Option<Self> {
+        Some(Self {
+            key: env.get("AWS_ACCESS_KEY_ID")?,
+            secret: env.get("AWS_SECRET_ACCESS_KEY")?,
+            token: env.get("AWS_SESSION_TOKEN"),
+        })
+    }
 }
 
 impl fmt::Debug for AwsCredentials {

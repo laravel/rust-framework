@@ -11,7 +11,7 @@ use laravel::testing::MakesConsoleRequests;
 use laravel::time::{Span, ToSpan};
 use tokio::sync::Notify;
 
-use crate::support::failure;
+use crate::support::{Lines, failure};
 
 struct Mailer {
     from: String,
@@ -1462,7 +1462,7 @@ impl WorkWebhooks {
 
 #[tokio::test]
 async fn long_running_commands_have_no_span_of_their_own() {
-    let (lines, _guard) = crate::logging::Lines::capture();
+    let (lines, _guard) = Lines::capture();
     let app = Application::configure()
         .replace_env(Env::default())
         .with_commands(|commands, _| {
