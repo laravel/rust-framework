@@ -1886,6 +1886,46 @@ mod database {
             .unwrap()
     }
 
+    #[tokio::test]
+    async fn recovery_gives_due_runs_time_to_leave_the_queue() {
+        let directory = crate::support::TempDir::new("workflows-recover");
+        let url = format!("sqlite://{}?mode=rwc", directory.join("workflows.sqlite").display());
+        let app = queued_application(url).await;
+        app.scope(async || WaitThenSleep { token: "ready".into() }.start().await)
+            .await
+            .unwrap();
+
+        app.travel(14.minutes());
+        app.command("workflow:recover")
+            .await
+            .assert_error_output_contains("No overdue workflow runs found.");
+        assert_eq!(job_count(&app).await, 1);
+
+        // A run whose job was lost is recovered once the wait is over...
+        app.scope(async || db::table(EARLY_WAKEUP_JOBS_TABLE).delete().await)
+            .await
+            .unwrap();
+        app.travel(1.minutes());
+        app.command("workflow:recover")
+            .await
+            .assert_error_output_contains("1 workflow run woken.");
+        assert_eq!(job_count(&app).await, 1);
+        app.command("queue:work --stop-when-empty").await.assert_successful();
+
+        // A resumed run doesn't wait...
+        app.scope(async || {
+            db::table(EARLY_WAKEUP_JOBS_TABLE).delete().await?;
+            let _queue = laravel::queue::fake();
+            workflow::resume("ready", "ok").await
+        })
+        .await
+        .unwrap();
+        app.command("workflow:recover")
+            .await
+            .assert_error_output_contains("1 workflow run woken.");
+        assert_eq!(job_count(&app).await, 1);
+    }
+
     async fn early_wake_up_reschedules_instead_of_hanging(app: Application) {
         let base = laravel::time::Timestamp::new(1_796_644_800, 800_123_456).unwrap();
 
