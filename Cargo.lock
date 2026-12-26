@@ -3182,9 +3182,8 @@ dependencies = [
 
 [[package]]
 name = "laravel-vite-rust"
-version = "0.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "45ab6914d5afe7eb6d2e656ea90f3ff4156bbfba9fc891f3e5009f2fa98540dc"
+version = "0.1.2"
+source = "git+https://github.com/laravel/vite-rust?rev=6d6126e6f34695ae41562376ffe58b0469d0bb3d#6d6126e6f34695ae41562376ffe58b0469d0bb3d"
 dependencies = [
  "serde",
  "serde_json",

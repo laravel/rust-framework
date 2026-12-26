@@ -577,6 +577,28 @@ async fn vite_tags_come_from_the_build_manifest() {
 }
 
 #[tokio::test]
+async fn vite_uses_the_asset_url_for_built_files() {
+    let root = root("vite-cdn", &vite_files(false));
+    let app = Application::configure()
+        .for_testing(&root)
+        .with_env("ASSET_URL", "https://cdn.example.com/shop/")
+        .create();
+
+    let html = app
+        .scope(async || view("head", ()).render().unwrap().into_string())
+        .await;
+
+    assert!(
+        html.contains(r#"href="https://cdn.example.com/shop/build/assets/app-3c4d.css""#),
+        "{html}"
+    );
+    assert!(
+        html.contains(r#"src="https://cdn.example.com/shop/build/assets/app-1a2b.js""#),
+        "{html}"
+    );
+}
+
+#[tokio::test]
 async fn vite_tags_point_at_the_dev_server_while_it_runs() {
     let root = root("vite-hot", &vite_files(true));
 
