@@ -37,7 +37,7 @@ pub enum Execution {
 
 impl Execution {
     /// The nearest execution that the current code runs for, from the current context through its
-    /// parents. Commands and jobs are recorded only while Laravel Cloud's error monitoring is on.
+    /// parents. While Laravel Cloud's error monitoring is off, this finds only requests.
     pub fn enclosing() -> Option<Arc<Self>> {
         std::iter::successors(Context::current(), Context::parent).find_map(|context| {
             if context.request().is_some() {
