@@ -17,11 +17,12 @@ use crate::ai::embeddings::{EmbeddingProviderResponse, EmbeddingRequest};
 use crate::ai::error::ProviderError;
 use crate::ai::image::{ImageProviderResponse, ImageRequest, ImageSize};
 use crate::ai::message::{
-    AttachmentSource, Citation, ContentPart, FinishReason, Message, ReasoningEffort, ReplayBlock, Role, Usage,
+    Attachment, AttachmentSource, Citation, ContentPart, FinishReason, Message, ReasoningEffort, ReplayBlock, Role,
+    Usage,
 };
 use crate::ai::provider::{AudioProvider, EmbeddingProvider, ImageProvider, TextProvider, TranscriptionProvider};
 use crate::ai::step::{ResponseFormat, StepEvent, StepRequest, StepResponse, StepStream};
-use crate::ai::tool::{ProviderTool, ToolCall, ToolChoice, ToolDefinition};
+use crate::ai::tool::{ProviderTool, ToolCall, ToolChoice, ToolDefinition, ToolOutput};
 use crate::ai::transcription::{TranscriptionProviderResponse, TranscriptionRequest};
 use crate::http::client;
 use crate::{Error, Result};
@@ -957,43 +958,7 @@ fn encode_input(provider: &str, messages: &[Message]) -> Vec<Value> {
                             content.push(json!({ "type": "input_text", "text": text }));
                         }
                         ContentPart::Attachment(attachment) => {
-                            if attachment.is_image() {
-                                let url = match &attachment.source {
-                                    AttachmentSource::Base64 { data } => {
-                                        format!("data:{};base64,{data}", attachment.media_type)
-                                    }
-                                    AttachmentSource::Url { url } => url.clone(),
-                                    AttachmentSource::Path { .. }
-                                    | AttachmentSource::Storage { .. }
-                                    | AttachmentSource::Upload { .. } => {
-                                        unreachable!("attachments are resolved before provider dispatch")
-                                    }
-                                };
-                                content.push(json!({ "type": "input_image", "image_url": url }));
-                            } else {
-                                match &attachment.source {
-                                    AttachmentSource::Base64 { data } => {
-                                        let mut file = Map::new();
-                                        file.insert("type".into(), json!("input_file"));
-                                        file.insert(
-                                            "file_data".into(),
-                                            json!(format!("data:{};base64,{data}", attachment.media_type)),
-                                        );
-                                        if let Some(name) = &attachment.filename {
-                                            file.insert("filename".into(), json!(name));
-                                        }
-                                        content.push(Value::Object(file));
-                                    }
-                                    AttachmentSource::Url { url } => {
-                                        content.push(json!({ "type": "input_file", "file_url": url }));
-                                    }
-                                    AttachmentSource::Path { .. }
-                                    | AttachmentSource::Storage { .. }
-                                    | AttachmentSource::Upload { .. } => {
-                                        unreachable!("attachments are resolved before provider dispatch")
-                                    }
-                                }
-                            }
+                            content.push(encode_attachment_part(attachment));
                         }
                         _ => {}
                     }
@@ -1029,13 +994,67 @@ fn encode_input(provider: &str, messages: &[Message]) -> Vec<Value> {
                     items.push(json!({
                         "type": "function_call_output",
                         "call_id": result.result_id.as_deref().unwrap_or(&result.id),
-                        "output": result.output.as_text(),
+                        "output": encode_tool_output(&result.output),
                     }));
                 }
             }
         }
     }
     items
+}
+
+fn encode_attachment_part(attachment: &Attachment) -> Value {
+    if attachment.is_image() {
+        let url = match &attachment.source {
+            AttachmentSource::Base64 { data } => format!("data:{};base64,{data}", attachment.media_type),
+            AttachmentSource::Url { url } => url.clone(),
+            AttachmentSource::Path { .. } | AttachmentSource::Storage { .. } | AttachmentSource::Upload { .. } => {
+                unreachable!("attachments are resolved before provider dispatch")
+            }
+        };
+        json!({ "type": "input_image", "image_url": url })
+    } else {
+        match &attachment.source {
+            AttachmentSource::Base64 { data } => {
+                let mut file = Map::new();
+                file.insert("type".into(), json!("input_file"));
+                file.insert(
+                    "file_data".into(),
+                    json!(format!("data:{};base64,{data}", attachment.media_type)),
+                );
+                if let Some(name) = &attachment.filename {
+                    file.insert("filename".into(), json!(name));
+                }
+                Value::Object(file)
+            }
+            AttachmentSource::Url { url } => json!({ "type": "input_file", "file_url": url }),
+            AttachmentSource::Path { .. } | AttachmentSource::Storage { .. } | AttachmentSource::Upload { .. } => {
+                unreachable!("attachments are resolved before provider dispatch")
+            }
+        }
+    }
+}
+
+fn encode_tool_output(output: &ToolOutput) -> Value {
+    if !output.has_attachments() {
+        return json!(output.as_text());
+    }
+    let ToolOutput::Content(parts) = output else {
+        unreachable!("only ToolOutput::Content has attachments");
+    };
+    let mut content = Vec::new();
+    for part in parts {
+        match part {
+            ContentPart::Text { text } if !text.is_empty() => {
+                content.push(json!({ "type": "input_text", "text": text }));
+            }
+            ContentPart::Attachment(attachment) => {
+                content.push(encode_attachment_part(attachment));
+            }
+            _ => {}
+        }
+    }
+    Value::Array(content)
 }
 
 fn encode_tools(tools: &[ToolDefinition]) -> Vec<Value> {

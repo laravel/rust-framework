@@ -105,6 +105,13 @@ impl ToolOutput {
                 .join("\n"),
         }
     }
+
+    pub(crate) fn has_attachments(&self) -> bool {
+        matches!(
+            self,
+            Self::Content(parts) if parts.iter().any(|part| matches!(part, ContentPart::Attachment(_)))
+        )
+    }
 }
 
 impl From<String> for ToolOutput {
