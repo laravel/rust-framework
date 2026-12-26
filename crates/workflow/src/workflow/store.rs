@@ -697,9 +697,10 @@ pub trait Store: Send + Sync + 'static {
     fn cancel(&self, id: RunId, reason: Option<String>, now: Timestamp) -> impl Future<Output = Result<bool>> + Send;
 
     /// Mark a failed run [`Status::Pending`] again, due at `now`, without its error and without
-    /// its failed entries.
+    /// its failed entries, and take back its [`unique`](NewRun::unique) key if it had one.
     ///
-    /// Returns `false` if the run hasn't failed or has lost its data.
+    /// Returns `false` if the run hasn't failed, has lost its data, or another unfinished run
+    /// already holds its unique key.
     fn retry(&self, id: RunId, now: Timestamp) -> impl Future<Output = Result<bool>> + Send;
 
     /// Return the runs that should have advanced by `now` and haven't.

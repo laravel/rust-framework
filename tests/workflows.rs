@@ -1648,6 +1648,46 @@ mod database {
         assert_eq!(cancelled.error(), Some("refunded"));
         assert!(matches!(start_charge(&app, 1).await, workflow::Started::New(id) if id != first));
 
+        // Retrying a failed unique run takes its key back unless another active run holds it...
+        app.scope(async || {
+            let workflow::Started::New(failed) = BookTrip { trip_id: 99 }.start().unique("trips.99").await? else {
+                panic!("a unique run starts");
+            };
+            assert_eq!(
+                workflow::find(failed).await?.unwrap().status(),
+                workflow::Status::Failed
+            );
+            {
+                let _queue = laravel::queue::fake();
+                assert!(workflow::retry(failed).await?);
+                assert_eq!(
+                    BookTrip { trip_id: 99 }.start().unique("trips.99").await?,
+                    workflow::Started::Existing(failed)
+                );
+                assert!(workflow::cancel(failed).await?);
+            }
+
+            let workflow::Started::New(older) = BookTrip { trip_id: 100 }.start().unique("trips.100").await? else {
+                panic!("a unique run starts");
+            };
+            assert_eq!(workflow::find(older).await?.unwrap().status(), workflow::Status::Failed);
+            {
+                let _queue = laravel::queue::fake();
+                let workflow::Started::New(newer) = BookTrip { trip_id: 100 }.start().unique("trips.100").await? else {
+                    panic!("a fresh run takes the released key");
+                };
+                assert!(!workflow::retry(older).await?);
+                assert_eq!(workflow::find(older).await?.unwrap().status(), workflow::Status::Failed);
+                assert!(workflow::cancel(newer).await?);
+                assert!(workflow::retry(older).await?);
+                assert!(workflow::cancel(older).await?);
+            }
+
+            Ok::<_, laravel::Error>(())
+        })
+        .await
+        .unwrap();
+
         // A purged run loses its data...
         let id = app
             .scope(async || ReadBankDetails.start().purge_when_finished().await)

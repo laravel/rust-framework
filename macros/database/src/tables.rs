@@ -153,6 +153,7 @@ pub(crate) fn workflow() -> TokenStream {
                 table.timestamp("created_at");
                 table.timestamp("finished_at").nullable();
                 table.string("unique_key").nullable().unique();
+                table.string("retry_unique_key").nullable();
                 table.boolean("purge_data").default(false);
 
                 table.index(["workflow", "id"]);

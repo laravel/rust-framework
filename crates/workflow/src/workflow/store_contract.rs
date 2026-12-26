@@ -246,8 +246,15 @@ pub async fn contract(store: &dyn ErasedStore) {
     assert_eq!(store.waiting(token).await.unwrap(), Some(later));
     assert!(store.cancel(later, None, now).await.unwrap());
 
-    // An unfinished run holds its unique key, and a finished one gives it up...
-    let (first, second, third) = (RunId::generate(), RunId::generate(), RunId::generate());
+    // An unfinished run holds its unique key, a finished one gives it up, and retrying a failed
+    // run takes the key back unless another unfinished run already holds it...
+    let (first, second, third, fourth, fifth) = (
+        RunId::generate(),
+        RunId::generate(),
+        RunId::generate(),
+        RunId::generate(),
+        RunId::generate(),
+    );
     let unique = |id| NewRun {
         unique: Some("orders.42".into()),
         ..new_run(id, now)
@@ -257,6 +264,40 @@ pub async fn contract(store: &dyn ErasedStore) {
     assert_eq!(store.find(second).await.unwrap(), None);
     assert!(store.cancel(first, None, now).await.unwrap());
     assert_eq!(store.create(unique(third)).await.unwrap(), Created::Saved);
+    let Claim::Claimed { lease: third_lease, .. } = store.claim(third, Duration::ZERO).await.unwrap() else {
+        panic!("the third run takes its lease");
+    };
+    assert!(
+        store
+            .release(third, &third_lease, Outcome::Failed { error: "outage".into() }, now)
+            .await
+            .unwrap()
+    );
+    assert!(store.retry(third, now).await.unwrap());
+    assert_eq!(
+        store.create(unique(fourth)).await.unwrap(),
+        Created::Existing(third),
+        "a retried run holds its unique key again"
+    );
+    let Claim::Claimed { lease: third_lease, .. } = store.claim(third, Duration::ZERO).await.unwrap() else {
+        panic!("the retried run takes its lease");
+    };
+    assert!(
+        store
+            .release(third, &third_lease, Outcome::Failed { error: "outage".into() }, now)
+            .await
+            .unwrap()
+    );
+    assert_eq!(store.create(unique(fourth)).await.unwrap(), Created::Saved);
+    assert!(
+        !store.retry(third, now).await.unwrap(),
+        "a failed run can't be retried while another unfinished run holds its unique key"
+    );
+    assert_eq!(store.find(third).await.unwrap().unwrap().status, Status::Failed);
+    assert!(store.cancel(fourth, None, now).await.unwrap());
+    assert!(store.retry(third, now).await.unwrap());
+    assert_eq!(store.create(unique(fifth)).await.unwrap(), Created::Existing(third));
+    assert!(store.cancel(third, None, now).await.unwrap());
 
     // A purged run loses its data when it finishes, and can't be retried...
     let purged = RunId::generate();

@@ -111,6 +111,7 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
             table.timestamp("created_at");
             table.timestamp("finished_at").nullable();
             table.string("unique_key").nullable().unique();
+            table.string("retry_unique_key").nullable();
             table.boolean("purge_data").default(false);
 
             table.index(["workflow", "id"]);
@@ -901,7 +902,7 @@ Call `workflow::cancel(run_id)` to stop an active run and dispatch `RunCancelled
 workflow::cancel(run_id).reason("the customer closed their account").await?;
 ```
 
-If a run failed during a service outage, you can retry it once the service recovers. `workflow::retry` queues the run again and reuses the results of completed steps. It returns `false` if the run doesn't exist, hasn't failed, or Laravel has purged its data:
+If a run failed during a service outage, you can retry it once the service recovers. `workflow::retry` queues the run again and reuses the results of completed steps. It returns `false` if the run doesn't exist, hasn't failed, Laravel has purged its data, or another active run already holds its unique key:
 
 ```rust
 if !laravel::workflow::retry(run_id).await? {

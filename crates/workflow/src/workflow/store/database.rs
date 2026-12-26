@@ -66,7 +66,8 @@ type EntryRow = (
 /// Keeps runs in five database tables. Times are date-times.
 ///
 /// A run's `unique_key` is set while it's unfinished, and a unique index on it keeps two
-/// unfinished runs from holding one key. `lease_token` holds the active [`Lease`] token while a
+/// unfinished runs from holding one key; `retry_unique_key` remembers the key so [`Store::retry`]
+/// can take it back. `lease_token` holds the active [`Lease`] token while a
 /// worker holds the run, so stale advances whose lease expired can't write to the run, its steps,
 /// its waits, or its attributes. The attributes table holds one row per run and name.
 ///
@@ -301,7 +302,11 @@ impl DatabaseStore {
 
         if record.purge {
             self.run(&key)?
-                .update(values! { input: record.input.as_str(), context: record.context.as_str() })
+                .update(values! {
+                    input: record.input.as_str(),
+                    context: record.context.as_str(),
+                    retry_unique_key: None::<String>,
+                })
                 .await?;
             self.steps()?
                 .filter(col("run_id").eq(key.as_str()))
@@ -336,6 +341,7 @@ impl Store for DatabaseStore {
                 wake_at: run.wake_at,
                 created_at: run.created_at,
                 unique_key: unique.as_deref(),
+                retry_unique_key: unique.as_deref(),
                 purge_data: run.purge,
             }
         };
@@ -647,7 +653,7 @@ impl Store for DatabaseStore {
 
     async fn retry(&self, id: RunId, now: Timestamp) -> Result<bool> {
         let key = id.to_string();
-        let retried = self
+        let updated = self
             .run(&key)?
             .filter(col("status").eq(Status::Failed.as_str()) & col("purge_data").eq(false))
             .update(values! {
@@ -655,8 +661,14 @@ impl Store for DatabaseStore {
                 error: None::<String>,
                 wake_at: now,
                 finished_at: None::<Timestamp>,
+                unique_key: col("retry_unique_key"),
             })
-            .await?;
+            .await;
+        let retried = match updated {
+            Ok(count) => count,
+            Err(error) if crate::db::is_unique_violation(&error) => return Ok(false),
+            Err(error) => return Err(error),
+        };
         if retried == 0 {
             return Ok(false);
         }

@@ -67,10 +67,15 @@ impl State {
         let Some(kept) = self.runs.get_mut(&id) else {
             return;
         };
-        if let Some(key) = kept.unique.take() {
-            self.unique.remove(&key);
-        }
         let (status, purge) = (kept.run.status, kept.run.purge);
+        if let Some(key) = kept.unique.as_deref()
+            && self.unique.get(key) == Some(&id)
+        {
+            self.unique.remove(key);
+        }
+        if status != Status::Failed || purge {
+            kept.unique = None;
+        }
         if purge {
             for entry in &mut kept.entries {
                 entry.output = None;
@@ -304,7 +309,8 @@ impl Store for MemoryStore {
     }
 
     async fn retry(&self, id: RunId, now: Timestamp) -> Result<bool> {
-        let mut state = self.state();
+        let mut guard = self.state();
+        let state = &mut *guard;
         let Some(kept) = state
             .runs
             .get_mut(&id)
@@ -312,6 +318,12 @@ impl Store for MemoryStore {
         else {
             return Ok(false);
         };
+        if let Some(key) = &kept.unique {
+            if state.unique.contains_key(key) {
+                return Ok(false);
+            }
+            state.unique.insert(key.clone(), id);
+        }
         kept.run.status = Status::Pending;
         kept.run.error = None;
         kept.run.wake_at = Some(now);
