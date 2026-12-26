@@ -480,8 +480,12 @@ async fn run_steps<A: Agent>(
                     custom_meta: pending.conversation_meta.as_ref(),
                     ..TurnRecord::default()
                 };
-                append_conversation_message(conv_id, agent_name, persisted_msg.as_ref().unwrap_or(&msg), &record)
-                    .await?;
+                let tool_msg = persisted_msg.as_ref().unwrap_or(&msg);
+                store_together(async || {
+                    append_conversation_message(conv_id, agent_name, tool_msg, &record).await?;
+                    mark_latest_assistant_status(conv_id, MessageStatus::Completed).await
+                })
+                .await?;
             }
             all_messages.push(msg.clone());
             response_messages.push(msg);

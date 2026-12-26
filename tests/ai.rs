@@ -770,6 +770,55 @@ async fn tool_approvals_pause_edit_reject_and_mismatch() {
     .await;
 }
 
+#[cfg(feature = "database-sqlite")]
+#[tokio::test]
+async fn answering_a_tool_approval_completes_the_paused_assistant_message() -> Result<()> {
+    use laravel::db;
+
+    mod tables {
+        laravel::ai::tables!();
+    }
+
+    let app = Application::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_envs([("DATABASE_URL", "sqlite::memory:"), ("DB_MAX_CONNECTIONS", "1")])
+        .create();
+
+    app.scope(async || {
+        db::transaction(async |tx| tables::migrate(tx).await).await?;
+        let billing = || RefundAgent::default().for_user(("users", 1));
+
+        for decision in [
+            Decisions::approve_all(),
+            Decisions::reject_all("No."),
+            Decisions::reject_all(""),
+        ] {
+            let _fake = ai::fake()
+                .script::<RefundAgent>([Reply::call(
+                    "issue_refund",
+                    json!({ "order_id": 42, "amount_cents": 12_000 }),
+                )])
+                .reply::<RefundAgent>("Done.");
+            let paused = billing().prompt("Refund order #42").await?;
+            let conversation = paused.conversation_id.unwrap();
+            let assistant = db::table("agent_conversation_messages")
+                .filter(db::col("conversation_id").eq(conversation.as_str()))
+                .filter(db::col("role").eq("assistant"))
+                .order_by(db::col("id").asc());
+
+            assert_eq!(
+                assistant.value::<String>("status").await?.as_deref(),
+                Some("awaiting_approval")
+            );
+            billing().resume(&conversation).approvals(decision).await?;
+            assert_eq!(assistant.value::<String>("status").await?.as_deref(), Some("completed"));
+        }
+
+        Ok(())
+    })
+    .await
+}
+
 #[tokio::test]
 async fn a_new_message_denies_the_tool_calls_waiting_for_approval() {
     use laravel::config::database::ConnectionConfig;
