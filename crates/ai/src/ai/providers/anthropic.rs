@@ -9,11 +9,12 @@ use super::{TimeLimit, map_http_error, map_laravel_cloud_http_error, redact_api_
 use crate::ai::config::Anthropic;
 use crate::ai::error::{InsufficientCredits, Overloaded, ProviderError, RateLimited};
 use crate::ai::message::{
-    AttachmentSource, Citation, ContentPart, FinishReason, Message, ReasoningEffort, ReplayBlock, Role, Usage,
+    Attachment, AttachmentSource, Citation, ContentPart, FinishReason, Message, ReasoningEffort, ReplayBlock, Role,
+    Usage,
 };
 use crate::ai::provider::TextProvider;
 use crate::ai::step::{ResponseFormat, StepEvent, StepRequest, StepResponse, StepStream};
-use crate::ai::tool::{ProviderTool, ToolCall, ToolChoice, ToolDefinition};
+use crate::ai::tool::{ProviderTool, ToolCall, ToolChoice, ToolDefinition, ToolOutput};
 use crate::http::client;
 use crate::{Error, Result};
 
@@ -98,10 +99,8 @@ impl AnthropicProvider {
         );
 
         let mut output_config = Map::new();
-        let mut thinking_enabled = false;
 
         if let Some((thinking, effort)) = encode_reasoning(&request.model, request.reasoning) {
-            thinking_enabled = true;
             if request.max_tokens.is_none()
                 && let Some(budget) = thinking.get("budget_tokens").and_then(Value::as_u64)
             {
@@ -117,7 +116,7 @@ impl AnthropicProvider {
             }
         }
 
-        if supports_sampling_params(&request.model, thinking_enabled) {
+        if supports_sampling_params(&request.model, request.reasoning) {
             if let Some(temp) = request.temperature {
                 body.insert("temperature".into(), json!(temp));
             }
@@ -749,24 +748,7 @@ fn encode_messages(provider: &str, messages: &[Message]) -> Vec<Value> {
                             blocks.push(json!({ "type": "text", "text": text }));
                         }
                         ContentPart::Attachment(attachment) => {
-                            let block_type = if attachment.is_image() { "image" } else { "document" };
-                            let source = match &attachment.source {
-                                AttachmentSource::Base64 { data } => json!({
-                                    "type": "base64",
-                                    "media_type": attachment.media_type,
-                                    "data": data,
-                                }),
-                                AttachmentSource::Url { url } => json!({
-                                    "type": "url",
-                                    "url": url,
-                                }),
-                                AttachmentSource::Path { .. }
-                                | AttachmentSource::Storage { .. }
-                                | AttachmentSource::Upload { .. } => {
-                                    unreachable!("attachments are resolved before provider dispatch")
-                                }
-                            };
-                            blocks.push(json!({ "type": block_type, "source": source }));
+                            blocks.push(encode_attachment_block(attachment));
                         }
                         _ => {}
                     }
@@ -792,7 +774,7 @@ fn encode_messages(provider: &str, messages: &[Message]) -> Vec<Value> {
                         let mut block = Map::new();
                         block.insert("type".into(), json!("tool_result"));
                         block.insert("tool_use_id".into(), json!(result.id));
-                        block.insert("content".into(), json!(result.output.as_text()));
+                        block.insert("content".into(), encode_tool_output(&result.output));
                         if result.failed || result.denied {
                             block.insert("is_error".into(), json!(true));
                         }
@@ -806,6 +788,47 @@ fn encode_messages(provider: &str, messages: &[Message]) -> Vec<Value> {
         }
     }
     encoded
+}
+
+fn encode_attachment_block(attachment: &Attachment) -> Value {
+    let block_type = if attachment.is_image() { "image" } else { "document" };
+    let source = match &attachment.source {
+        AttachmentSource::Base64 { data } => json!({
+            "type": "base64",
+            "media_type": attachment.media_type,
+            "data": data,
+        }),
+        AttachmentSource::Url { url } => json!({
+            "type": "url",
+            "url": url,
+        }),
+        AttachmentSource::Path { .. } | AttachmentSource::Storage { .. } | AttachmentSource::Upload { .. } => {
+            unreachable!("attachments are resolved before provider dispatch")
+        }
+    };
+    json!({ "type": block_type, "source": source })
+}
+
+fn encode_tool_output(output: &ToolOutput) -> Value {
+    if !output.has_attachments() {
+        return json!(output.as_text());
+    }
+    let ToolOutput::Content(parts) = output else {
+        unreachable!("only ToolOutput::Content has attachments");
+    };
+    let mut blocks = Vec::new();
+    for part in parts {
+        match part {
+            ContentPart::Text { text } if !text.is_empty() => {
+                blocks.push(json!({ "type": "text", "text": text }));
+            }
+            ContentPart::Attachment(attachment) => {
+                blocks.push(encode_attachment_block(attachment));
+            }
+            _ => {}
+        }
+    }
+    Value::Array(blocks)
 }
 
 fn encode_tools(tools: &[ToolDefinition]) -> Vec<Value> {
@@ -876,8 +899,8 @@ fn encode_tool_choice(choice: &ToolChoice) -> Value {
     }
 }
 
-fn supports_sampling_params(model: &str, thinking_enabled: bool) -> bool {
-    if thinking_enabled {
+fn supports_sampling_params(model: &str, reasoning: ReasoningEffort) -> bool {
+    if !matches!(reasoning, ReasoningEffort::ProviderDefault | ReasoningEffort::None) {
         return false;
     }
     let lower = model.trim().to_ascii_lowercase();
@@ -887,7 +910,13 @@ fn supports_sampling_params(model: &str, thinking_enabled: bool) -> bool {
         || lower.starts_with("claude-sonnet-5")
         || lower.starts_with("claude-haiku-5")
         || lower.starts_with("claude-fable-5")
-        || lower.starts_with("claude-mythos-5"))
+        || lower.starts_with("claude-mythos")
+        || lower.contains("-4-7")
+        || lower.contains("-4.7")
+        || lower.contains("-4-8")
+        || lower.contains("-4.8")
+        || lower.contains("-4-9")
+        || lower.contains("-4.9"))
 }
 
 fn history_has_tool_blocks(messages: &[Message]) -> bool {
