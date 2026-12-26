@@ -111,7 +111,13 @@ pub async fn contract(store: &dyn ErasedStore) {
             .await
             .unwrap()
     );
-    let overdue: Vec<RunId> = store.overdue(now).await.unwrap().iter().map(|run| run.id).collect();
+    let overdue: Vec<RunId> = store
+        .overdue(now, now)
+        .await
+        .unwrap()
+        .iter()
+        .map(|run| run.id)
+        .collect();
     assert_eq!(overdue, [id], "a value the run waits for and hasn't read is due");
 
     // Reading the value ends the wait, so the run is no longer due...
@@ -128,7 +134,10 @@ pub async fn contract(store: &dyn ErasedStore) {
             .await
             .unwrap()
     );
-    assert!(store.overdue(now).await.unwrap().is_empty(), "taken values aren't due");
+    assert!(
+        store.overdue(now, now).await.unwrap().is_empty(),
+        "taken values aren't due"
+    );
     let Claim::Claimed { lease, .. } = store.claim(id, Duration::ZERO).await.unwrap() else {
         panic!("the third claim takes the lease");
     };
@@ -161,7 +170,7 @@ pub async fn contract(store: &dyn ErasedStore) {
     );
     assert!(store.retry(id, now).await.unwrap());
     assert_eq!(store.find(id).await.unwrap().unwrap().status, Status::Pending);
-    assert_eq!(store.overdue(now).await.unwrap().len(), 1);
+    assert_eq!(store.overdue(now, now).await.unwrap().len(), 1);
     let Claim::Claimed { lease, .. } = store.claim(id, Duration::from_secs(60)).await.unwrap() else {
         panic!("a retried run can be claimed again");
     };

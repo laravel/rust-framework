@@ -1886,6 +1886,43 @@ mod database {
             .unwrap()
     }
 
+    #[tokio::test]
+    async fn recovery_gives_each_queued_wake_up_time_to_run() {
+        let directory = crate::support::TempDir::new("workflows-recover");
+        let url = format!("sqlite://{}?mode=rwc", directory.join("workflows.sqlite").display());
+        let app = queued_application(url).await;
+        app.scope(async || WaitThenSleep { token: "ready".into() }.start().await)
+            .await
+            .unwrap();
+
+        app.travel(5.minutes());
+        app.command("workflow:recover").await.assert_successful();
+        assert_eq!(job_count(&app).await, 1);
+
+        app.command("queue:work --stop-when-empty").await.assert_successful();
+        app.scope(async || workflow::resume("ready", "ok").await).await.unwrap();
+        app.command("workflow:recover").await.assert_successful();
+        assert_eq!(job_count(&app).await, 2);
+        app.command("queue:work --stop-when-empty").await.assert_successful();
+
+        // The original wait times out while the next sleep still has a wake-up queued...
+        app.travel(1.hours());
+        app.command("queue:work --stop-when-empty").await.assert_successful();
+        app.travel(1.hours());
+        app.command("workflow:recover").await.assert_successful();
+        assert_eq!(job_count(&app).await, 1);
+
+        app.scope(async || db::table(EARLY_WAKEUP_JOBS_TABLE).delete().await)
+            .await
+            .unwrap();
+        app.travel(15.minutes());
+        app.command("workflow:recover").await.assert_successful();
+        assert_eq!(job_count(&app).await, 1);
+        app.travel(5.minutes());
+        app.command("workflow:recover").await.assert_successful();
+        assert_eq!(job_count(&app).await, 1);
+    }
+
     async fn early_wake_up_reschedules_instead_of_hanging(app: Application) {
         let base = laravel::time::Timestamp::new(1_796_644_800, 800_123_456).unwrap();
 

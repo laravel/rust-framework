@@ -390,7 +390,9 @@ struct Recover;
 #[crate::console::command]
 impl Recover {
     async fn handle(self, console: &mut Console) -> Result<()> {
-        let runs = store()?.overdue(now()).await?;
+        let now = now();
+        let cutoff = now.checked_sub(SignedDuration::from_mins(15)).unwrap_or(Timestamp::MIN);
+        let runs = store()?.overdue(now, cutoff).await?;
         for run in &runs {
             advance::schedule(run.id, &run.workflow, &run.connection, &run.queue, None).await?;
         }

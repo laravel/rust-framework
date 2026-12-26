@@ -200,6 +200,9 @@ async fn advance_claimed(
             // Skip queueing when an earlier wake-up is still pending, unless this job is that wake-up arriving early...
             let queued = record.wake_at == wake_at
                 && wake_at.is_some_and(|wake_at| wake_at > now && scheduled_for.is_none_or(|at| at < wake_at));
+            if queued && !runs_inline(&record.connection)? {
+                store.mark_queued(id, now).await?;
+            }
 
             Ok(Advanced::Waiting {
                 wake_at,
@@ -406,7 +409,8 @@ async fn enqueue(
 ) -> Result<()> {
     let context = Context::expect("a workflow wake-up");
     let due = at.filter(|at| *at > now());
-    if due.is_some() && QueueManager::of(context.services()).runs_inline(connection)? {
+    let inline = runs_inline(connection)?;
+    if due.is_some() && inline {
         return Ok(());
     }
 
@@ -418,8 +422,15 @@ async fn enqueue(
         dispatch = dispatch.delay(at);
     }
     dispatch.await?;
+    if !inline {
+        Manager::of(context.services()).store()?.mark_queued(id, now()).await?;
+    }
 
     Ok(())
+}
+
+fn runs_inline(connection: &str) -> Result<bool> {
+    QueueManager::of(Context::expect("a workflow wake-up").services()).runs_inline(connection)
 }
 
 /// The time on the application's clock, which runs keep their times by.

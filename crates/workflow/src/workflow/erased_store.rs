@@ -38,7 +38,8 @@ pub trait ErasedStore: Send + Sync + 'static {
     fn list(&self, filter: Filter) -> BoxFuture<'_, Result<Vec<RunRecord>>>;
     fn cancel(&self, id: RunId, reason: Option<String>, now: Timestamp) -> BoxFuture<'_, Result<bool>>;
     fn retry(&self, id: RunId, now: Timestamp) -> BoxFuture<'_, Result<bool>>;
-    fn overdue(&self, now: Timestamp) -> BoxFuture<'_, Result<Vec<RunRecord>>>;
+    fn mark_queued(&self, id: RunId, at: Timestamp) -> BoxFuture<'_, Result<()>>;
+    fn overdue(&self, now: Timestamp, cutoff: Timestamp) -> BoxFuture<'_, Result<Vec<RunRecord>>>;
     fn prune(&self, before: Timestamp) -> BoxFuture<'_, Result<u64>>;
 }
 
@@ -114,8 +115,12 @@ impl<S: Store> ErasedStore for S {
         Box::pin(Store::retry(self, id, now))
     }
 
-    fn overdue(&self, now: Timestamp) -> BoxFuture<'_, Result<Vec<RunRecord>>> {
-        Box::pin(Store::overdue(self, now))
+    fn mark_queued(&self, id: RunId, at: Timestamp) -> BoxFuture<'_, Result<()>> {
+        Box::pin(Store::mark_queued(self, id, at))
+    }
+
+    fn overdue(&self, now: Timestamp, cutoff: Timestamp) -> BoxFuture<'_, Result<Vec<RunRecord>>> {
+        Box::pin(Store::overdue(self, now, cutoff))
     }
 
     fn prune(&self, before: Timestamp) -> BoxFuture<'_, Result<u64>> {

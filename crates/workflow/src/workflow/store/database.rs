@@ -395,6 +395,7 @@ impl Store for DatabaseStore {
             .filter(col("status").is_in(unfinished()) & (col("leased_until").is_null() | col("leased_until").le(now)))
             .update(values! {
                 status: Status::Running.as_str(),
+                queued_at: None::<Timestamp>,
                 leased_until: after(now, lease),
                 lease_token: token.as_str(),
             })
@@ -654,6 +655,7 @@ impl Store for DatabaseStore {
                 status: Status::Pending.as_str(),
                 error: None::<String>,
                 wake_at: now,
+                queued_at: None::<Timestamp>,
                 finished_at: None::<Timestamp>,
             })
             .await?;
@@ -668,9 +670,20 @@ impl Store for DatabaseStore {
         Ok(true)
     }
 
-    async fn overdue(&self, now: Timestamp) -> Result<Vec<RunRecord>> {
+    async fn mark_queued(&self, id: RunId, at: Timestamp) -> Result<()> {
+        self.run(&id.to_string())?
+            .filter(col("status").is_in(unfinished()))
+            .update(values! { queued_at: at })
+            .await?;
+
+        Ok(())
+    }
+
+    async fn overdue(&self, now: Timestamp, cutoff: Timestamp) -> Result<Vec<RunRecord>> {
         let waiting = [Status::Pending, Status::Waiting].map(Status::as_str);
-        let due = col("status").is_in(waiting) & col("wake_at").le(now);
+        let due = col("status").is_in(waiting)
+            & col("wake_at").le(now)
+            & (col("queued_at").is_null() | col("wake_at").le(cutoff));
         let abandoned = col("status").eq(Status::Running.as_str())
             & (col("leased_until").is_null() | col("leased_until").le(system_now()));
         let resumed: Vec<String> = self
@@ -684,7 +697,9 @@ impl Store for DatabaseStore {
             overdue |= col("status").eq(Status::Waiting.as_str()) & col("id").is_in(&resumed);
         }
 
-        self.select(self.runs()?.filter(overdue).order_by("id")).await
+        let eligible = col("queued_at").is_null() | col("queued_at").le(cutoff);
+        self.select(self.runs()?.filter(overdue & eligible).order_by("id"))
+            .await
     }
 
     async fn prune(&self, before: Timestamp) -> Result<u64> {
