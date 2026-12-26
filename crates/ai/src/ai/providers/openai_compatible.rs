@@ -307,9 +307,7 @@ impl OpenAiCompatibleProvider {
 
     async fn transcribe_inner(&self, request: &TranscriptionRequest) -> Result<TranscriptionProviderResponse> {
         let base = self.config.base_url.trim_end_matches('/');
-        let bytes = request.audio.raw_bytes()?;
-        let filename = request.audio.resolved_filename("audio");
-        let part = client::Attachment::from_data(bytes, filename).mime(&request.audio.media_type);
+        let part = request.audio.multipart_part("audio")?;
 
         let mut fields: Vec<(String, String)> = Vec::new();
         fields.push(("model".to_owned(), request.model.clone()));
