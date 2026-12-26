@@ -8236,3 +8236,101 @@ async fn a_step_that_ends_while_its_tools_run_leaves_no_unanswered_calls() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn system_messages_are_sent_by_anthropic_openai_and_gemini() {
+    let app = Application::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .create();
+
+    app.scope(async || {
+        let anthropic_response = json!({
+            "id": "msg_1",
+            "model": "claude-sonnet-5-5",
+            "content": [{ "type": "text", "text": "Oui." }],
+            "stop_reason": "end_turn",
+            "usage": { "input_tokens": 1, "output_tokens": 1 }
+        });
+        let openai_response = json!({
+            "id": "resp_1",
+            "model": "gpt-6-luna",
+            "status": "completed",
+            "output": [{ "type": "message", "content": [{ "type": "output_text", "text": "Oui." }] }],
+            "usage": { "input_tokens": 1, "output_tokens": 1 }
+        });
+        let gemini_response = json!({
+            "id": "inter_1",
+            "status": "completed",
+            "outputs": [{ "type": "text", "text": "Oui." }],
+            "usage": { "total_input_tokens": 1, "total_output_tokens": 1 }
+        });
+
+        let http = client::fake()
+            .with(
+                "https://api.anthropic.com/v1/messages",
+                client::response().json(&anthropic_response),
+            )
+            .with(
+                "https://api.openai.com/v1/responses",
+                client::response().json(&openai_response),
+            )
+            .with(
+                "https://generativelanguage.googleapis.com/v1beta/interactions",
+                client::response().json(&gemini_response),
+            )
+            .prevent_stray_requests();
+
+        ai::prompt("Hi")
+            .messages(vec![Message::system("Always answer in French.")])
+            .provider(Anthropic::with_api_key("sk-ant-test"))
+            .await
+            .unwrap();
+
+        ai::agent("Be concise.")
+            .cache_instructions(true)
+            .prompt("Hi")
+            .messages(vec![Message::system("Always answer in French.")])
+            .provider(Anthropic::with_api_key("sk-ant-test"))
+            .await
+            .unwrap();
+
+        ai::agent("Be concise.")
+            .prompt("Hi")
+            .messages(vec![Message::system("Always answer in French.")])
+            .provider(OpenAi::with_api_key("sk-openai-test"))
+            .await
+            .unwrap();
+
+        ai::agent("Be concise.")
+            .prompt("Hi")
+            .messages(vec![Message::system("Always answer in French.")])
+            .provider(Gemini::with_api_key("gem-test-key"))
+            .await
+            .unwrap();
+
+        let bodies: Vec<Value> = http
+            .sent()
+            .into_iter()
+            .map(|request| serde_json::from_slice(request.body()).unwrap())
+            .collect();
+
+        assert_eq!(bodies[0]["system"], json!("Always answer in French."));
+        assert_eq!(
+            bodies[1]["system"],
+            json!([{
+                "type": "text",
+                "text": "Be concise.\n\nAlways answer in French.",
+                "cache_control": { "type": "ephemeral" }
+            }])
+        );
+        assert_eq!(
+            bodies[2]["instructions"],
+            json!("Be concise.\n\nAlways answer in French.")
+        );
+        assert_eq!(
+            bodies[3]["system_instruction"],
+            json!("Be concise.\n\nAlways answer in French.")
+        );
+    })
+    .await;
+}

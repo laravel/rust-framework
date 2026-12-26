@@ -285,9 +285,7 @@ impl GeminiProvider {
             );
         }
 
-        if let Some(instructions) = &request.instructions
-            && !instructions.is_empty()
-        {
+        if let Some(instructions) = super::system_instructions(request) {
             body.insert("system_instruction".into(), json!(instructions));
         }
 

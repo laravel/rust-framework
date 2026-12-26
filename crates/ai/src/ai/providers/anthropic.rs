@@ -77,9 +77,7 @@ impl AnthropicProvider {
         body.insert("max_tokens".into(), json!(request.max_tokens.unwrap_or(4096)));
         body.insert("stream".into(), json!(stream));
 
-        if let Some(instructions) = &request.instructions
-            && !instructions.is_empty()
-        {
+        if let Some(instructions) = super::system_instructions(request) {
             if request.cache_instructions {
                 body.insert(
                     "system".into(),

@@ -103,10 +103,31 @@ use super::embeddings::{Embedding, EmbeddingInput, EmbeddingProviderResponse};
 use super::error::{InsufficientCredits, Overloaded, ProviderError, RateLimited, parse_retry_after};
 use super::image::{GeneratedImage, ImageProviderResponse, ImageUsage};
 use super::media::decode_base64;
-use super::message::Usage;
+use super::message::{Role, Usage};
+use super::step::StepRequest;
 use super::transcription::{TranscriptionProviderResponse, TranscriptionSegment, TranscriptionUsage};
 use crate::http::client::{PendingRequest, Response};
 use crate::{Error, Result};
+
+/// Combine top-level `instructions` and any non-empty `Role::System` messages into one system prompt
+/// for providers that carry system instructions in a dedicated field instead of the message list.
+pub(crate) fn system_instructions(request: &StepRequest) -> Option<String> {
+    let mut parts = Vec::new();
+    if let Some(instructions) = request.instructions.as_deref()
+        && !instructions.is_empty()
+    {
+        parts.push(instructions.to_owned());
+    }
+    for message in &request.messages {
+        if message.role == Role::System {
+            let text = message.text();
+            if !text.is_empty() {
+                parts.push(text);
+            }
+        }
+    }
+    (!parts.is_empty()).then(|| parts.join("\n\n"))
+}
 
 pub(crate) trait TimeLimit {
     /// Let the request take up to `limit`, even when that outlasts the HTTP client's own timeout.
