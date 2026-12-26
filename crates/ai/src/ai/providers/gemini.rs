@@ -268,7 +268,7 @@ impl GeminiProvider {
         Ok(Value::Object(entry))
     }
 
-    fn build_body(&self, request: &StepRequest, stream: bool) -> (Value, bool) {
+    fn build_body(&self, request: &StepRequest, stream: bool) -> Result<(Value, bool)> {
         let mut body = Map::new();
         body.insert("model".into(), json!(request.model));
         // Conversation history is replayed from our own state unless the caller explicitly sets `store: true`...
@@ -290,7 +290,7 @@ impl GeminiProvider {
         }
 
         if !request.tools.is_empty() {
-            let tools = encode_tools(&request.tools);
+            let tools = encode_tools(&request.tools)?;
             if !tools.is_empty() {
                 body.insert("tools".into(), Value::Array(tools));
             }
@@ -360,7 +360,7 @@ impl GeminiProvider {
         }
 
         let stored = body.get("store").and_then(Value::as_bool).unwrap_or(false);
-        (Value::Object(body), stored)
+        Ok((Value::Object(body), stored))
     }
 
     fn prepare_http(&self, request: &StepRequest, body: Value, stream: bool) -> Result<client::PendingRequest> {
@@ -1113,7 +1113,7 @@ fn parse_gemini_embedding_values(provider: &str, entry: &Value) -> Result<Embedd
 
 impl TextProvider for GeminiProvider {
     async fn stream_step(&self, request: &StepRequest) -> Result<StepStream> {
-        let (body, stored) = self.build_body(request, true);
+        let (body, stored) = self.build_body(request, true)?;
         let streamed = self.prepare_http(request, body, true)?.stream().await?;
 
         if !streamed.successful() {
@@ -1179,7 +1179,7 @@ impl TextProvider for GeminiProvider {
     }
 
     async fn generate_step(&self, request: &StepRequest) -> Result<StepResponse> {
-        let (body, stored) = self.build_body(request, false);
+        let (body, stored) = self.build_body(request, false)?;
         let response = self.prepare_http(request, body, false)?.await?;
         if !response.successful() {
             return Err(self.map_error(&response));
@@ -1828,7 +1828,7 @@ fn attachment_block_type(media_type: &str) -> &'static str {
     }
 }
 
-fn encode_tools(tools: &[ToolDefinition]) -> Vec<Value> {
+fn encode_tools(tools: &[ToolDefinition]) -> Result<Vec<Value>> {
     let mut out = Vec::new();
     for tool in tools {
         match tool {
@@ -1852,7 +1852,16 @@ fn encode_tools(tools: &[ToolDefinition]) -> Vec<Value> {
                 out.push(Value::Object(def));
             }
             ToolDefinition::Provider(provider_tool) => match provider_tool {
-                ProviderTool::WebSearch { .. } => out.push(json!({ "type": "google_search" })),
+                ProviderTool::WebSearch {
+                    allowed_domains,
+                    blocked_domains,
+                    ..
+                } => {
+                    if !allowed_domains.is_empty() || !blocked_domains.is_empty() {
+                        return Err(Error::msg("Gemini doesn't support domain filters for web search"));
+                    }
+                    out.push(json!({ "type": "google_search" }));
+                }
                 ProviderTool::WebFetch { .. } => out.push(json!({ "type": "url_context" })),
                 ProviderTool::CodeExecution => out.push(json!({ "type": "code_execution" })),
                 ProviderTool::FileSearch { store_ids } => out.push(json!({
@@ -1862,7 +1871,7 @@ fn encode_tools(tools: &[ToolDefinition]) -> Vec<Value> {
             },
         }
     }
-    out
+    Ok(out)
 }
 
 fn convert_gemini_schema(schema: &Value) -> Value {

@@ -34,6 +34,7 @@ pub(crate) struct OpenAiProvider {
     extra_headers: BTreeMap<String, String>,
     laravel_cloud_errors: bool,
     api_key_env: &'static str,
+    blocked_domains_key: &'static str,
 }
 
 impl OpenAiProvider {
@@ -45,6 +46,7 @@ impl OpenAiProvider {
             extra_headers: BTreeMap::new(),
             laravel_cloud_errors: false,
             api_key_env: "OPENAI_API_KEY",
+            blocked_domains_key: "blocked_domains",
         }
     }
 
@@ -56,6 +58,7 @@ impl OpenAiProvider {
             extra_headers,
             laravel_cloud_errors: true,
             api_key_env: "LARAVEL_CLOUD_MODEL_GATEWAY_API_KEY",
+            blocked_domains_key: "blocked_domains",
         }
     }
 
@@ -67,6 +70,7 @@ impl OpenAiProvider {
             extra_headers,
             laravel_cloud_errors: false,
             api_key_env: "XAI_API_KEY",
+            blocked_domains_key: "excluded_domains",
         }
     }
 
@@ -182,7 +186,7 @@ impl OpenAiProvider {
         }
 
         if !request.tools.is_empty() {
-            let tools = encode_tools(&request.tools);
+            let tools = encode_tools(&request.tools, self.blocked_domains_key);
             if !tools.is_empty() {
                 body.insert("tools".into(), Value::Array(tools));
             }
@@ -1047,7 +1051,7 @@ fn encode_tool_output(output: &ToolOutput) -> Value {
     Value::Array(content)
 }
 
-fn encode_tools(tools: &[ToolDefinition]) -> Vec<Value> {
+fn encode_tools(tools: &[ToolDefinition], blocked_domains_key: &str) -> Vec<Value> {
     let mut out = Vec::new();
     for tool in tools {
         match tool {
@@ -1070,8 +1074,19 @@ fn encode_tools(tools: &[ToolDefinition]) -> Vec<Value> {
                     "strict": strict,
                 }));
             }
-            ToolDefinition::Provider(ProviderTool::WebSearch { .. }) => {
-                out.push(json!({ "type": "web_search_preview" }));
+            ToolDefinition::Provider(ProviderTool::WebSearch {
+                allowed_domains,
+                blocked_domains,
+                ..
+            }) => {
+                let mut search = json!({ "type": "web_search" });
+                if !allowed_domains.is_empty() {
+                    search["filters"]["allowed_domains"] = json!(allowed_domains);
+                }
+                if !blocked_domains.is_empty() {
+                    search["filters"][blocked_domains_key] = json!(blocked_domains);
+                }
+                out.push(search);
             }
             ToolDefinition::Provider(ProviderTool::FileSearch { store_ids }) => {
                 out.push(json!({ "type": "file_search", "vector_store_ids": store_ids }));
