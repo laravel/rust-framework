@@ -216,7 +216,7 @@ impl Sqs {
         };
         let mut body = encode(&envelope)?;
         if body.len() > MAX_MESSAGE || self.overflow.as_ref().is_some_and(|overflow| overflow.always) {
-            body = self.overflow(envelope, body.len()).await?;
+            body = self.overflow(envelope, delay, body.len()).await?;
         }
         let deduplication_id = fifo.then(|| match deduplication_id {
             Some(id) => id.to_owned(),
@@ -262,7 +262,7 @@ impl Sqs {
         })
     }
 
-    async fn overflow(&self, mut envelope: Envelope, size: usize) -> Result<String> {
+    async fn overflow(&self, mut envelope: Envelope, delay: Duration, size: usize) -> Result<String> {
         if envelope.cached {
             return encode(&envelope);
         }
@@ -273,7 +273,9 @@ impl Sqs {
         }
 
         let key = format!("{OVERFLOW_PREFIX}{}", crate::str::uuid7());
-        self.cache()?.put(&key, &envelope.payload, OVERFLOW_TTL).await?;
+        self.cache()?
+            .put(&key, &envelope.payload, delay.saturating_add(OVERFLOW_TTL))
+            .await?;
         envelope.payload = key;
         envelope.cached = true;
 
