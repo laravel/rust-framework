@@ -11,6 +11,7 @@ use laravel::hash::PasswordHash;
 use laravel::http::Request;
 use laravel::http::middleware::PreventStaleDatabaseReads;
 use laravel::lottery::Lottery;
+use laravel::routing::Router;
 use laravel::testing::MakesHttpRequests;
 use laravel::time::ToSpan;
 use serde_json::json;
@@ -351,12 +352,14 @@ async fn sqlite_keeps_sessions_in_the_table() -> laravel::Result<()> {
 }
 
 #[rstest::rstest]
-#[case(PreventStaleDatabaseReads::default(), 2)]
-#[case(PreventStaleDatabaseReads::new(5.seconds()), 5)]
+#[case(PreventStaleDatabaseReads::default(), 2, "/post")]
+#[case(PreventStaleDatabaseReads::new(5.seconds()), 5, "/post")]
+#[case(PreventStaleDatabaseReads::new(5.seconds()), 5, "/api/post")]
 #[tokio::test]
 async fn recent_writes_send_only_the_same_sessions_reads_to_the_writer(
     #[case] middleware: PreventStaleDatabaseReads,
     #[case] seconds: u64,
+    #[case] path: &str,
 ) -> laravel::Result<()> {
     let directory = TempDir::new("session-sqlite-replica");
     let writer = sqlite(&directory);
@@ -377,9 +380,10 @@ async fn recent_writes_send_only_the_same_sessions_reads_to_the_writer(
             config.web(|web| {
                 web.append(middleware);
             });
+            config.stateful_api();
         })
         .with_routing(|routing, _| {
-            routing.web(|route| {
+            let posts = |route: &mut Router| {
                 route.get("/post", || async {
                     let title = db::query!("SELECT title FROM posts WHERE id = 1")
                         .scalar::<String>()
@@ -392,7 +396,8 @@ async fn recent_writes_send_only_the_same_sessions_reads_to_the_writer(
                         .await?;
                     Ok::<_, laravel::Error>("Saved")
                 });
-            });
+            };
+            routing.web(posts).api(posts);
         })
         .create();
 
@@ -425,16 +430,16 @@ async fn recent_writes_send_only_the_same_sessions_reads_to_the_writer(
         "pruning an expired session must not make a read-only request sticky"
     );
 
-    let saved = app.post("/post").with_cookies_from(&first).await;
+    let saved = app.post(path).with_cookies_from(&first).await;
     assert_eq!(saved.text(), "Saved");
     assert_eq!(
-        app.get("/post").await.text(),
+        app.get(path).await.text(),
         "Old title",
         "another session uses the replica"
     );
 
     app.travel(Duration::from_secs(seconds) - Duration::from_millis(1));
-    let recent = app.get("/post").with_cookies_from(&saved).await;
+    let recent = app.get(path).with_cookies_from(&saved).await;
     assert_eq!(
         recent.text(),
         "New title",
@@ -443,7 +448,7 @@ async fn recent_writes_send_only_the_same_sessions_reads_to_the_writer(
 
     app.travel(Duration::from_millis(1));
     assert_eq!(
-        app.get("/post").with_cookies_from(&recent).await.text(),
+        app.get(path).with_cookies_from(&recent).await.text(),
         "Old title",
         "reads and session saves must not extend the window"
     );

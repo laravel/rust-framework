@@ -1191,6 +1191,13 @@ fn register(
 /// the environment.
 #[cfg(feature = "database")]
 fn register_database(registrar: &mut Registrar, config: &Config) -> Result<(), StartupError> {
+    use crate::http::MiddlewareConfigInternals as _;
+    use crate::http::middleware::PreventStaleDatabaseReads;
+
+    registrar
+        .middleware
+        .share_with_stateful_api::<PreventStaleDatabaseReads>();
+
     let migrations = std::mem::take(&mut registrar.migrations);
     migrations.validate().map_err(StartupError::Migrations)?;
     registrar.instance(migrations);

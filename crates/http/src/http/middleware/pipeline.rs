@@ -1037,9 +1037,25 @@ pub struct MiddlewareConfig {
     pub global: MiddlewareGroup,
     pub(crate) web: MiddlewareGroup,
     pub(crate) api: MiddlewareGroup,
-    pub(crate) stateful_api: bool,
+    pub(crate) stateful_api: Option<Vec<TypeId>>,
     #[doc(hidden)]
     pub proxies: TrustProxies,
+}
+
+/// Framework-only helpers on [`MiddlewareConfig`].
+pub trait MiddlewareConfigInternals {
+    /// Include `M` on stateful API requests if the web group uses it.
+    fn share_with_stateful_api<M: Middleware>(&mut self);
+}
+
+impl MiddlewareConfigInternals for MiddlewareConfig {
+    fn share_with_stateful_api<M: Middleware>(&mut self) {
+        if let Some(middleware) = &mut self.stateful_api
+            && self.web.contains::<M>()
+        {
+            middleware.push(TypeId::of::<M>());
+        }
+    }
 }
 
 impl MiddlewareConfig {
