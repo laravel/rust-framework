@@ -20,23 +20,20 @@ impl MiddlewareConfig {
     /// remember cookie run the `web` group's cookie, session, and CSRF middleware first.
     /// Requests with an `Authorization` header or `Sec-Fetch-Site: cross-site` stay stateless.
     pub fn stateful_api(&mut self) -> &mut Self {
-        self.stateful_api = true;
+        self.stateful_api = Some(vec![
+            TypeId::of::<EncryptCookies>(),
+            TypeId::of::<StartSession>(),
+            TypeId::of::<PreventRequestForgery>(),
+        ]);
         self
     }
 
     pub(crate) fn api_group(&self, excluded: &[TypeId]) -> MiddlewareGroup {
         let mut group = self.api.without(excluded);
-        if self.stateful_api {
-            let chain = self
-                .web
-                .route_chain(&[
-                    TypeId::of::<EncryptCookies>(),
-                    TypeId::of::<StartSession>(),
-                    TypeId::of::<PreventRequestForgery>(),
-                ])
-                .expect(
-                    "`stateful_api()` needs EncryptCookies, StartSession, and PreventRequestForgery in the `web` group",
-                );
+        if let Some(middleware) = &self.stateful_api {
+            let chain = self.web.route_chain(middleware).expect(
+                "`stateful_api()` needs EncryptCookies, StartSession, and PreventRequestForgery in the `web` group",
+            );
             group.prepend(StatefulApi(chain));
         }
         group
