@@ -2122,6 +2122,71 @@ async fn token_usage_reporting_matches_provider_and_protocol_contracts() {
 }
 
 #[tokio::test]
+async fn openai_chooses_strict_mode_per_schema() {
+    #[derive(Debug, Serialize, Deserialize, Schema)]
+    struct Product {
+        options: Option<std::collections::HashMap<String, String>>,
+    }
+
+    test_app()
+        .scope(async || {
+            let url = "https://schema.test/v1";
+            let text = r#"{"options":{"size":"M"}}"#;
+            let http = client::fake()
+                .with(
+                    "https://schema.test/v1/responses",
+                    client::response().json(json!({
+                        "status": "completed",
+                        "output": [{ "type": "message", "content": [{ "type": "output_text", "text": text }] }],
+                    })),
+                )
+                .with(
+                    "https://schema.test/v1/chat/completions",
+                    client::response().json(json!({
+                        "choices": [{ "message": { "content": text }, "finish_reason": "stop" }],
+                    })),
+                )
+                .prevent_stray_requests();
+
+            let providers: [ProviderTarget; 2] = [
+                OpenAi::with_api_key("key").base_url(url).into(),
+                OpenAiCompatible::new(url).default_model("llama-3.3").into(),
+            ];
+            for provider in providers {
+                let filter = json!({ "type": "object", "properties": { "value": {} } });
+                let checkout = json!({ "type": "object", "properties": {} });
+                ai::prompt("Find a shirt in size M.")
+                    .provider(provider)
+                    .output::<Product>()
+                    .tool(Tool::client("filter", "Filter products.", filter).strict(true))
+                    .tool(Tool::client("checkout", "Check out.", checkout).strict(true))
+                    .await
+                    .unwrap();
+            }
+
+            http.assert_sent_count(2);
+            for (request, _) in http.recorded() {
+                let body: Value = serde_json::from_slice(request.body()).unwrap();
+                let (format, filter, checkout) = if let Some(text) = body.get("text") {
+                    (&text["format"], &body["tools"][0], &body["tools"][1])
+                } else {
+                    (
+                        &body["response_format"]["json_schema"],
+                        &body["tools"][0]["function"],
+                        &body["tools"][1]["function"],
+                    )
+                };
+                assert_eq!(format["strict"], false);
+                assert_eq!(format["schema"], Product::schema());
+                assert_eq!(filter["strict"], false);
+                assert_eq!(checkout["strict"], true);
+                assert_eq!(checkout["parameters"]["additionalProperties"], false);
+            }
+        })
+        .await;
+}
+
+#[tokio::test]
 async fn openai_responses_wire_adapter_and_provider_failover() {
     let app = Application::configure()
         .for_testing(env!("CARGO_MANIFEST_DIR"))

@@ -20,16 +20,31 @@ pub(crate) use typesafe::{
 };
 pub(crate) use xai::XaiProvider;
 
-/// Normalize a JSON Schema for OpenAI's `strict: true` mode: every `object` schema sets
-/// `additionalProperties: false` and lists every property key in `required`, turning originally
-/// optional properties into nullable types so `Option<T>` deserializes cleanly.
-pub(crate) fn normalize_openai_strict_schema(schema: &Value) -> Value {
-    let Some(obj) = schema.as_object() else {
-        return schema.clone();
+fn openai_schema(schema: &Value, strict: bool) -> (Value, bool) {
+    if strict && let Some(normalized) = normalize_openai_strict_schema(schema) {
+        return (normalized, true);
+    }
+
+    (schema.clone(), false)
+}
+
+fn normalize_openai_strict_schema(schema: &Value) -> Option<Value> {
+    let obj = schema.as_object()?;
+    let is_object = match obj.get("type") {
+        Some(Value::String(ty)) => ty == "object",
+        Some(Value::Array(types)) => types.iter().any(|ty| ty == "object"),
+        _ if obj.contains_key("anyOf") || obj.contains_key("$ref") => false,
+        _ => return None,
     };
+    if let Some(additional) = obj.get("additionalProperties") {
+        if additional != false {
+            return None;
+        }
+    } else if is_object && !obj.contains_key("properties") {
+        return None;
+    }
 
     let mut out = obj.clone();
-
     if let Some(Value::Object(props)) = obj.get("properties") {
         let orig_required: std::collections::HashSet<&str> = obj
             .get("required")
@@ -40,7 +55,7 @@ pub(crate) fn normalize_openai_strict_schema(schema: &Value) -> Value {
         let mut new_props = serde_json::Map::new();
         let mut all_required = Vec::with_capacity(props.len());
         for (key, prop_schema) in props {
-            let mut normalized = normalize_openai_strict_schema(prop_schema);
+            let mut normalized = normalize_openai_strict_schema(prop_schema)?;
             if !orig_required.contains(key.as_str()) {
                 normalized = make_nullable(normalized);
             }
@@ -54,19 +69,24 @@ pub(crate) fn normalize_openai_strict_schema(schema: &Value) -> Value {
     }
 
     if let Some(items) = obj.get("items") {
-        out.insert("items".into(), normalize_openai_strict_schema(items));
+        out.insert("items".into(), normalize_openai_strict_schema(items)?);
     }
 
     for combinator in ["anyOf", "oneOf", "allOf"] {
-        if let Some(Value::Array(variants)) = obj.get(combinator) {
-            out.insert(
-                combinator.into(),
-                Value::Array(variants.iter().map(normalize_openai_strict_schema).collect()),
-            );
+        if let Some(Value::Array(variants)) = out.get_mut(combinator) {
+            for variant in variants {
+                *variant = normalize_openai_strict_schema(variant)?;
+            }
         }
     }
 
-    Value::Object(out)
+    if let Some(Value::Object(definitions)) = out.get_mut("$defs") {
+        for definition in definitions.values_mut() {
+            *definition = normalize_openai_strict_schema(definition)?;
+        }
+    }
+
+    Some(Value::Object(out))
 }
 
 fn make_nullable(mut schema: Value) -> Value {

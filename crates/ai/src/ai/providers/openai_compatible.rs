@@ -135,17 +135,13 @@ impl OpenAiCompatibleProvider {
                     parameters,
                     strict,
                 } => {
-                    let wire_params = if *strict {
-                        super::normalize_openai_strict_schema(parameters)
-                    } else {
-                        parameters.clone()
-                    };
+                    let (parameters, strict) = super::openai_schema(parameters, *strict);
                     Some(json!({
                         "type": "function",
                         "function": {
                             "name": name,
                             "description": description,
-                            "parameters": wire_params,
+                            "parameters": parameters,
                             "strict": strict,
                         }
                     }))
@@ -170,12 +166,8 @@ impl OpenAiCompatibleProvider {
         {
             let mut inner = Map::new();
             inner.insert("name".into(), json!(name));
-            let wire_schema = if *strict {
-                super::normalize_openai_strict_schema(schema)
-            } else {
-                schema.clone()
-            };
-            inner.insert("schema".into(), wire_schema);
+            let (schema, strict) = super::openai_schema(schema, *strict);
+            inner.insert("schema".into(), schema);
             inner.insert("strict".into(), json!(strict));
             if let Some(desc) = description {
                 inner.insert("description".into(), json!(desc));
