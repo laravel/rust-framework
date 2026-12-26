@@ -216,7 +216,9 @@ impl Message {
                 }
 
                 let name = attachment.filename.as_deref().unwrap_or("file");
-                tracing::warn!(attachment = name, %error, "a stored conversation's attachment no longer exists");
+                crate::foundation::telemetry::logging(&error, || {
+                    tracing::warn!(attachment = name, %error, "a stored conversation's attachment no longer exists");
+                });
                 let text = format!("[The attachment `{name}` is no longer available.]");
                 *part = ContentPart::Text { text };
             }

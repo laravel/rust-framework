@@ -483,7 +483,7 @@ impl SqsQueue {
     ///
     /// | Variable | Setting |
     /// | --- | --- |
-    /// | `AWS_DEFAULT_REGION` | `region` |
+    /// | `SQS_REGION`, then `AWS_DEFAULT_REGION` | `region` |
     /// | `SQS_PREFIX` | `prefix` |
     /// | `SQS_SUFFIX` | `suffix` |
     /// | `SQS_QUEUE` | `queue` |
@@ -494,7 +494,7 @@ impl SqsQueue {
         let queue = Self::new();
 
         Self {
-            region: env.get("AWS_DEFAULT_REGION").or(queue.region),
+            region: env.get("SQS_REGION").or_else(|| env.get("AWS_DEFAULT_REGION")),
             prefix: env.get("SQS_PREFIX").unwrap_or(queue.prefix),
             suffix: env.get("SQS_SUFFIX").unwrap_or(queue.suffix),
             queue: env.get("SQS_QUEUE").unwrap_or(queue.queue),
@@ -942,6 +942,15 @@ mod tests {
             })
         );
         assert_eq!(Queue::from_env(&Env::default()), Queue::default());
+    }
+
+    #[test]
+    fn sqs_uses_its_own_region_unless_it_is_empty() {
+        for (region, expected) in [("ap-southeast-1", "ap-southeast-1"), ("", "us-east-1")] {
+            let env = Env::from_iter([("AWS_DEFAULT_REGION", "us-east-1"), ("SQS_REGION", region)]);
+
+            assert_eq!(SqsQueue::from_env(&env).region.as_deref(), Some(expected));
+        }
     }
 
     #[test]
