@@ -147,9 +147,7 @@ impl OpenAiProvider {
         body.insert("model".into(), json!(request.model));
         body.insert("stream".into(), json!(stream));
 
-        if let Some(instructions) = &request.instructions
-            && !instructions.is_empty()
-        {
+        if let Some(instructions) = super::system_instructions(request) {
             body.insert("instructions".into(), json!(instructions));
         }
 
