@@ -311,16 +311,10 @@ impl OpenAiProvider {
                 .time_limit(request.timeout);
 
             for attachment in &request.attachments {
-                let bytes = attachment.raw_bytes()?;
-                let filename = attachment.resolved_filename("image");
-                let part = client::Attachment::from_data(bytes, filename).mime(&attachment.media_type);
-                req = req.attach(field, part);
+                req = req.attach(field, attachment.multipart_part("image")?);
             }
             if let Some(mask) = &request.mask {
-                let bytes = mask.raw_bytes()?;
-                let filename = mask.resolved_filename("mask");
-                let part = client::Attachment::from_data(bytes, filename).mime(&mask.media_type);
-                req = req.attach("mask", part);
+                req = req.attach("mask", mask.multipart_part("mask")?);
             }
 
             let mut fields: Vec<(String, String)> = Vec::new();
@@ -428,9 +422,7 @@ impl OpenAiProvider {
 
         let api_key = self.api_key()?;
         let base = self.config.base_url.trim_end_matches('/');
-        let bytes = request.audio.raw_bytes()?;
-        let filename = request.audio.resolved_filename("audio");
-        let part = client::Attachment::from_data(bytes, filename).mime(&request.audio.media_type);
+        let part = request.audio.multipart_part("audio")?;
 
         let mut fields: Vec<(String, String)> = Vec::new();
         for (key, value) in &request.provider_options {

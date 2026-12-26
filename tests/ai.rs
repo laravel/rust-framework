@@ -7450,6 +7450,68 @@ async fn transcription_openai_gemini_eleven_and_failover() {
 }
 
 #[tokio::test]
+async fn transcription_strips_mime_parameters_for_filename_and_part_type() {
+    let app = Application::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_config(|cfg, _| {
+            let mut ai_config = laravel::config::ai::Ai::default();
+            ai_config.add_provider(
+                "openai",
+                laravel::config::ai::OpenAi::with_api_key("test-openai-key").base_url("https://openai.test/v1"),
+            );
+            ai_config.add_provider(
+                "eleven",
+                laravel::config::ai::ElevenLabs::with_api_key("test-eleven-key").base_url("https://eleven.test/v1"),
+            );
+            cfg.set(ai_config);
+        })
+        .create();
+
+    app.scope(async || {
+        let http = client::fake()
+            .with(
+                "https://openai.test/v1/audio/transcriptions",
+                |_req: &client::Request| client::response().json(json!({ "text": "ok" })),
+            )
+            .with("https://eleven.test/v1/speech-to-text*", |_req: &client::Request| {
+                client::response().json(json!({ "text": "ok" }))
+            })
+            .prevent_stray_requests();
+
+        ai::transcribe(ai::Attachment::from_bytes(b"webm", "audio/webm;codecs=opus"))
+            .provider("openai")
+            .await
+            .unwrap();
+        ai::transcribe(ai::Attachment::from_bytes(b"mp4", "Audio/MP4; codecs=mp4a.40.2"))
+            .provider("openai")
+            .await
+            .unwrap();
+        ai::transcribe(ai::Attachment::from_bytes(b"webm", "audio/webm;codecs=opus"))
+            .provider("eleven")
+            .await
+            .unwrap();
+
+        let sent = http.recorded();
+        let files: Vec<(&str, &str)> = sent
+            .iter()
+            .map(|(req, _)| {
+                let file = &req.files()[0];
+                (file.file_name(), file.content_type())
+            })
+            .collect();
+        assert_eq!(
+            files,
+            vec![
+                ("audio.webm", "audio/webm"),
+                ("audio.m4a", "audio/mp4"),
+                ("file.webm", "audio/webm"),
+            ]
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn media_fakes_and_direct_uploaded_file_attachments_work_across_ai_sdk() {
     use laravel::http::{Json, UploadedFile};
     use laravel::routing::Router;
