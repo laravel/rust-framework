@@ -1826,6 +1826,45 @@ async fn typesafe_errors_expose_the_detail_message_and_error_type() {
 }
 
 #[tokio::test]
+async fn openai_compatible_classifies_errors_in_successful_responses() {
+    test_app()
+        .scope(async || {
+            let invalid = json!({"error": {"code": 400, "message": "Invalid key: sk-test"}});
+            let rate_limit = json!({"error": {"code": 429, "message": "Slow down"}});
+            let choice = json!({"choices": [{
+                "delta": {"content": "Partial"},
+                "error": {"code": 502, "message": "Upstream failed"}
+            }]});
+            let _http = client::fake()
+                .with(
+                    "https://compatible.test/*",
+                    client::sequence()
+                        .push(client::response().json(invalid))
+                        .push(client::response().body(format!("data: {rate_limit}\n\ndata: [DONE]\n\n")))
+                        .push(client::response().body(format!("data: {choice}\n\ndata: [DONE]\n\n"))),
+                )
+                .prevent_stray_requests();
+            let prompt =
+                || ai::prompt("Hi").provider(OpenAiCompatible::new("https://compatible.test/v1").api_key("sk-test"));
+
+            let error = prompt().await.unwrap_err();
+            let error = error.downcast_ref::<ai::ProviderError>().unwrap();
+            assert_eq!(error.status, Some(400));
+            assert!(!error.failoverable);
+            assert_eq!(error.message, "Invalid key: [redacted]");
+
+            let error = prompt().stream().finish().await.unwrap_err();
+            assert!(error.is::<ai::RateLimited>());
+
+            let error = prompt().stream().finish().await.unwrap_err();
+            let error = error.downcast_ref::<ai::ProviderError>().unwrap();
+            assert_eq!(error.status, Some(502));
+            assert_eq!(error.message, "Upstream failed");
+        })
+        .await;
+}
+
+#[tokio::test]
 async fn provider_errors_redact_an_api_key_that_the_provider_quotes() {
     const KEY: &str = "gsk-6d7e8f9a0b1c";
     let quoted = json!({ "type": "error", "error": { "message": format!("Invalid API Key: {KEY}") } });
