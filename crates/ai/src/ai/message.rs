@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::tool::{ToolCall, ToolOutput, ToolResult};
+use crate::error::ErrorContext as _;
 use crate::{Error, Result};
 
 /// The speaker role of a [`Message`].
@@ -170,47 +171,87 @@ impl Message {
         })
     }
 
-    pub(crate) async fn resolve_uploads(&mut self) -> Result<()> {
-        for part in &mut self.content {
-            match part {
-                ContentPart::Attachment(attachment) if matches!(attachment.source, AttachmentSource::Upload { .. }) => {
-                    attachment.resolve().await?;
-                }
-                ContentPart::ToolResult(result) => {
-                    if let ToolOutput::Content(parts) = &mut result.output {
-                        for nested in parts {
-                            if let ContentPart::Attachment(attachment) = nested
-                                && matches!(attachment.source, AttachmentSource::Upload { .. })
-                            {
-                                attachment.resolve().await?;
-                            }
-                        }
-                    }
+    /// Make attachments safe to store with a conversation. Uploads are read now because they don't
+    /// outlive the request, and files on the default disk record its name so that changing the
+    /// default later doesn't change which file they refer to.
+    pub(crate) async fn prepare_attachments_for_storage(&mut self) -> Result<()> {
+        for part in self.attachment_parts_mut() {
+            let ContentPart::Attachment(attachment) = part else {
+                continue;
+            };
+
+            match &mut attachment.source {
+                AttachmentSource::Upload { .. } => attachment.resolve().await?,
+                AttachmentSource::Storage { disk: disk @ None, .. } => {
+                    *disk = Some(crate::config().filesystems.default.clone());
                 }
                 _ => {}
             }
         }
+
         Ok(())
     }
 
     pub(crate) async fn resolve_attachments(&mut self) -> Result<()> {
+        for part in self.attachment_parts_mut() {
+            if let ContentPart::Attachment(attachment) = part {
+                attachment.resolve().await?;
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Resolve the attachments of a message loaded from a stored conversation, replacing each file
+    /// that no longer exists with a note so one deleted file doesn't fail every later turn.
+    pub(crate) async fn resolve_stored_attachments(&mut self) -> Result<()> {
+        for part in self.attachment_parts_mut() {
+            let ContentPart::Attachment(attachment) = &mut *part else {
+                continue;
+            };
+
+            if let Err(error) = attachment.resolve().await {
+                if !is_missing_file(&error) {
+                    return Err(error);
+                }
+
+                let name = attachment.filename.as_deref().unwrap_or("file");
+                tracing::warn!(attachment = name, %error, "a stored conversation's attachment no longer exists");
+                let text = format!("[The attachment `{name}` is no longer available.]");
+                *part = ContentPart::Text { text };
+            }
+        }
+
+        Ok(())
+    }
+
+    /// The attachment parts of this message, including those inside tool results.
+    fn attachment_parts_mut(&mut self) -> Vec<&mut ContentPart> {
+        let mut attachments = Vec::new();
         for part in &mut self.content {
             match part {
-                ContentPart::Attachment(attachment) => attachment.resolve().await?,
-                ContentPart::ToolResult(result) => {
-                    if let ToolOutput::Content(parts) = &mut result.output {
-                        for nested in parts {
-                            if let ContentPart::Attachment(attachment) = nested {
-                                attachment.resolve().await?;
-                            }
-                        }
-                    }
-                }
+                ContentPart::Attachment(_) => attachments.push(part),
+                ContentPart::ToolResult(ToolResult {
+                    output: ToolOutput::Content(parts),
+                    ..
+                }) => attachments.extend(
+                    parts
+                        .iter_mut()
+                        .filter(|part| matches!(part, ContentPart::Attachment(_))),
+                ),
                 _ => {}
             }
         }
-        Ok(())
+
+        attachments
     }
+}
+
+fn is_missing_file(error: &Error) -> bool {
+    error.is::<crate::storage::NotFound>()
+        || error
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound)
 }
 
 /// One typed part inside a [`Message`].
@@ -410,9 +451,9 @@ impl Attachment {
             AttachmentSource::Base64 { .. } | AttachmentSource::Url { .. } => return Ok(()),
             AttachmentSource::Path { path } => {
                 let resolved = crate::config().app.base_path.join(path);
-                tokio::fs::read(&resolved).await.map_err(|error| {
-                    Error::msg(format!("failed to read attachment `{}`: {error}", resolved.display()))
-                })?
+                tokio::fs::read(&resolved)
+                    .await
+                    .with_context(|| format!("failed to read attachment `{}`", resolved.display()))?
             }
             AttachmentSource::Storage { disk: None, path } => crate::storage::get(path).await?.to_vec(),
             AttachmentSource::Storage { disk: Some(disk), path } => {
