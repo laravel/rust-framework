@@ -72,9 +72,7 @@ pub use self::driver::{ErasedDriver, ErasedJob, Factories};
 pub use self::fake::JobListInternals;
 pub use self::fake::{CallbackList, JobList, JobTypes, Pushed, PushedBatch, QueueFake, fake};
 #[doc(hidden)]
-pub use self::job::__Registration;
-#[doc(hidden)]
-pub use self::job::duplicate_names;
+pub use self::job::{__Registration, JobOptionsInternals, duplicate_names};
 pub use self::job::{Job, JobId, JobOptions, JobResult, JobTimedOut, ParseIdError};
 pub use self::middleware::{IntoMiddleware, Middleware, MiddlewareGroup, Next};
 #[doc(hidden)]

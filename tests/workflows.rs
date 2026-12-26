@@ -2039,6 +2039,99 @@ mod database {
         assert_eq!(finished.output::<String>().unwrap().as_deref(), Some("current"));
     }
 
+    #[derive(Default)]
+    struct LongStepGate {
+        attempts: std::sync::atomic::AtomicU32,
+        started: tokio::sync::Notify,
+    }
+
+    #[derive(laravel::queue::Queueable)]
+    struct LongStep;
+
+    #[workflow::workflow]
+    impl LongStep {
+        async fn handle(
+            self,
+            run: &super::Run,
+            gate: laravel::container::Inject<LongStepGate>,
+        ) -> laravel::Result<String> {
+            run.step("export", async {
+                gate.attempts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                gate.started.notify_one();
+                tokio::time::sleep(std::time::Duration::from_secs(90 * 60)).await;
+                Ok("done".to_owned())
+            })
+            .tries(1)
+            .timeout(3.hours())
+            .await
+        }
+    }
+
+    #[tokio::test]
+    async fn a_step_running_longer_than_an_hour_finishes_within_its_timeout() {
+        let directory = crate::support::TempDir::new("workflows-long-step");
+        let url = format!("sqlite://{}?mode=rwc", directory.join("workflows.sqlite").display());
+        let app = configure_worker(url, DatabaseQueue::new().table(EARLY_WAKEUP_JOBS_TABLE))
+            .with_services(|services| {
+                services.instance(LongStepGate::default());
+            })
+            .create();
+        app.scope(async || {
+            let connection = db::default_connection()?;
+            migrate(&connection).await?;
+            connection.schema().drop_if_exists(EARLY_WAKEUP_JOBS_TABLE).await?;
+            connection
+                .schema()
+                .create(EARLY_WAKEUP_JOBS_TABLE, |table| {
+                    table.id();
+                    table.string("queue");
+                    table.long_text("payload");
+                    table.integer("attempts").default(0);
+                    table.timestamp("reserved_at").nullable();
+                    table.timestamp("available_at");
+                    table.timestamp("created_at");
+                })
+                .await
+        })
+        .await
+        .unwrap();
+
+        let gate = app.resolve::<LongStepGate>().await;
+        let id = app.scope(async || LongStep.start().await).await.unwrap();
+
+        let worker_app = app.clone();
+        let worker = tokio::spawn(async move {
+            worker_app
+                .command("queue:work --stop-when-empty")
+                .await
+                .assert_successful();
+        });
+
+        gate.started.notified().await;
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+
+        // Pass the old one-hour job timeout, then finish the 90-minute step...
+        tokio::time::pause();
+        tokio::time::advance(std::time::Duration::from_secs(61 * 60)).await;
+        tokio::time::resume();
+
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+
+        tokio::time::pause();
+        tokio::time::advance(std::time::Duration::from_secs(30 * 60)).await;
+        tokio::time::resume();
+
+        tokio::time::timeout(std::time::Duration::from_secs(5), worker)
+            .await
+            .expect("the worker should finish once the step completes")
+            .unwrap();
+
+        let finished = app.scope(async || workflow::find(id).await).await.unwrap().unwrap();
+        assert_eq!(finished.status(), workflow::Status::Completed);
+        assert_eq!(finished.output::<String>().unwrap().as_deref(), Some("done"));
+        assert_eq!(gate.attempts.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
     #[tokio::test]
     #[ignore = "requires LARAVEL_TEST_POSTGRES_URL pointing to a disposable database"]
     async fn postgres_keeps_runs() {

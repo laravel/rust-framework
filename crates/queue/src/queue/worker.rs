@@ -89,7 +89,7 @@ impl Worker {
                 queue: job.queue(),
                 number: job.attempts(),
             },
-            timeout: options.timeout.map_or(DEFAULT_TIMEOUT, Duration::from),
+            timeout: options.timeout_limit(DEFAULT_TIMEOUT),
             errors: options.max_errors.map(|max| Errors::new(payload.id, max)),
             options,
             payload,
@@ -210,7 +210,7 @@ struct Run<'a> {
     payload: Payload,
     place: Place<'a>,
     options: JobOptions,
-    timeout: Duration,
+    timeout: Option<Duration>,
     errors: Option<Errors>,
 }
 
@@ -225,7 +225,7 @@ impl Run<'_> {
         let renewals = heartbeat(Arc::clone(self.job)).instrument(untraced());
         let heartbeat = AbortOnDrop(crate::task::spawn(renewals));
 
-        let ran = match tokio::time::timeout(self.timeout, self.payload.attempt(self.place)).await {
+        let ran = match limit(self.timeout, self.payload.attempt(self.place)).await {
             Ok(Ran {
                 outcome,
                 chain,
@@ -243,9 +243,9 @@ impl Run<'_> {
                 };
                 (outcome, context)
             }
-            Err(_) => (
+            Err(after) => (
                 Outcome::Failed {
-                    error: JobTimedOut::new(self.payload.name(), self.timeout).into(),
+                    error: JobTimedOut::new(self.payload.name(), after).into(),
                     retry: true,
                 },
                 None,
@@ -380,12 +380,9 @@ impl Run<'_> {
             Failed::Kept => {}
         }
         self.release_unique().await;
-        if tokio::time::timeout(self.timeout, payload.run_failed_hook(place, error, context))
-            .await
-            .is_err()
-        {
+        if let Err(after) = limit(self.timeout, payload.run_failed_hook(place, error, context)).await {
             payload
-                .report(JobTimedOut::new(payload.name(), self.timeout).into(), context)
+                .report(JobTimedOut::new(payload.name(), after).into(), context)
                 .await;
         }
         payload
@@ -400,6 +397,16 @@ impl Run<'_> {
             .await;
 
         Ok(JobOutcome::Failed)
+    }
+}
+
+async fn limit<F: std::future::Future>(
+    timeout: Option<Duration>,
+    future: F,
+) -> std::result::Result<F::Output, Duration> {
+    match timeout {
+        Some(after) => tokio::time::timeout(after, future).await.map_err(|_| after),
+        None => Ok(future.await),
     }
 }
 

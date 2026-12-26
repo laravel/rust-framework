@@ -129,6 +129,7 @@ pub struct JobOptions {
     /// Whether to fail the job for good, rather than delete it, when the row of one of its models
     /// is gone.
     pub fail_when_missing_models: bool,
+    without_timeout: bool,
 }
 
 impl JobOptions {
@@ -173,6 +174,7 @@ impl JobOptions {
     #[must_use]
     pub fn timeout(mut self, timeout: impl Into<ZonedDateTimeArithmetic>) -> Self {
         self.timeout = Some(crate::clock::exact_duration(timeout).into());
+        self.without_timeout = false;
         self
     }
 
@@ -220,6 +222,25 @@ impl JobOptions {
     #[must_use]
     pub const fn fail_when_missing_models(mut self) -> Self {
         self.fail_when_missing_models = true;
+        self
+    }
+
+    pub(crate) fn timeout_limit(&self, default: Duration) -> Option<Duration> {
+        (!self.without_timeout).then(|| self.timeout.map_or(default, Duration::from))
+    }
+}
+
+/// Framework-only methods on [`JobOptions`].
+pub trait JobOptionsInternals: Sized {
+    /// Run without a worker timeout, because the job enforces its own limits.
+    #[must_use]
+    fn without_timeout(self) -> Self;
+}
+
+impl JobOptionsInternals for JobOptions {
+    fn without_timeout(mut self) -> Self {
+        self.timeout = None;
+        self.without_timeout = true;
         self
     }
 }

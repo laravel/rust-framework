@@ -24,7 +24,7 @@ use super::{Manager, RunId, Status};
 use crate::context::{Context, Internals, Values};
 use crate::errors::panic;
 use crate::event::emit;
-use crate::queue::{Attempt, Job, JobOptions, QueueManager, QueueManagerInternals as _};
+use crate::queue::{Attempt, Job, JobOptions, JobOptionsInternals as _, QueueManager, QueueManagerInternals as _};
 use crate::{Error, Result};
 
 /// How long an advance holds its run before another may take it, unless the advance renews it.
@@ -446,8 +446,8 @@ impl Job for Advance {
     const NAME: &'static str = "laravel.workflow.advance.v1";
 
     fn options() -> JobOptions {
-        // A step may run as long as its own timeout allows, and the lease keeps other advances out...
-        JobOptions::new().tries(10).timeout(Duration::from_hours(1)).backoff([
+        // Steps enforce their own timeouts, and the run's lease is renewed while it works...
+        JobOptions::new().tries(10).without_timeout().backoff([
             Duration::from_secs(1),
             Duration::from_secs(10),
             Duration::from_secs(60),
