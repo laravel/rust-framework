@@ -501,9 +501,13 @@ To serve your Vite build from a CDN, set `ASSET_URL` both where you run `npm run
 ASSET_URL=https://cdn.example.com
 ```
 
-Upload `public/build` to `https://cdn.example.com/build` and keep the manifest in your application. The `vite` helper now uses the same CDN URLs as your scripts and styles. While the development server runs, `vite` still points to it.
+Then upload `public/build` to the CDN as `/build`, and keep the manifest on your server too. Your pages load each file from the CDN:
 
-Configure the CDN to allow cross-origin requests from your application so browsers can load JavaScript modules. If you use a [Content Security Policy](#content-security-policy-nonces), make sure it allows your CDN assets.
+```text
+https://cdn.example.com/build/assets/app-4f2a.js
+```
+
+The CDN must allow cross-origin requests from your application, or browsers won't run your scripts.
 
 <a name="content-security-policy-nonces"></a>
 #### Content Security Policy nonces
