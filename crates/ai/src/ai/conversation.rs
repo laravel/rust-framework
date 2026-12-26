@@ -369,15 +369,18 @@ pub async fn prune_conversations(older_than: impl Into<jiff::ZonedDateTimeArithm
             return Ok(deleted);
         }
 
-        crate::db::table("agent_conversation_messages")
-            .filter(crate::db::col("conversation_id").is_in(&ids))
-            .delete()
-            .await?;
+        deleted += crate::db::transaction(async |_| {
+            crate::db::table("agent_conversation_messages")
+                .filter(crate::db::col("conversation_id").is_in(&ids))
+                .delete()
+                .await?;
 
-        deleted += crate::db::table("agent_conversations")
-            .filter(crate::db::col("id").is_in(&ids))
-            .delete()
-            .await?;
+            crate::db::table("agent_conversations")
+                .filter(crate::db::col("id").is_in(&ids))
+                .delete()
+                .await
+        })
+        .await?;
     }
 }
 
