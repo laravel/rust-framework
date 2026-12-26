@@ -29,7 +29,6 @@ struct State {
 struct Kept {
     run: RunRecord,
     entries: Vec<Entry>,
-    queued_at: Option<Timestamp>,
     leased_until: Option<Instant>,
     lease: Option<Lease>,
     next_lease: u64,
@@ -124,7 +123,6 @@ impl Store for MemoryStore {
             unique: run.unique.clone(),
             run: RunRecord::new(run),
             entries: Vec::new(),
-            queued_at: None,
             leased_until: None,
             lease: None,
             next_lease: 0,
@@ -144,7 +142,6 @@ impl Store for MemoryStore {
         }
 
         kept.run.status = Status::Running;
-        kept.queued_at = None;
         kept.leased_until = Some(Instant::now() + lease);
         kept.next_lease += 1;
         let token = Lease::new(kept.next_lease.to_string());
@@ -318,27 +315,13 @@ impl Store for MemoryStore {
         kept.run.status = Status::Pending;
         kept.run.error = None;
         kept.run.wake_at = Some(now);
-        kept.queued_at = None;
         kept.run.finished_at = None;
         kept.entries.retain(|entry| entry.status != EntryStatus::Failed);
 
         Ok(true)
     }
 
-    async fn mark_queued(&self, id: RunId, at: Timestamp) -> Result<()> {
-        if let Some(kept) = self
-            .state()
-            .runs
-            .get_mut(&id)
-            .filter(|kept| !kept.run.status.has_ended())
-        {
-            kept.queued_at = Some(at);
-        }
-
-        Ok(())
-    }
-
-    async fn overdue(&self, now: Timestamp, cutoff: Timestamp) -> Result<Vec<RunRecord>> {
+    async fn overdue(&self, now: Timestamp) -> Result<Vec<RunRecord>> {
         let state = self.state();
         let resumed: HashSet<RunId> = state
             .owners
@@ -350,16 +333,13 @@ impl Store for MemoryStore {
         Ok(state
             .runs
             .values()
-            .filter(|kept| kept.queued_at.is_none_or(|at| at <= cutoff))
-            .filter(|kept| {
-                let deadline = if kept.queued_at.is_some() { cutoff } else { now };
-                let due = kept.run.wake_at.is_some_and(|at| at <= deadline);
-                match kept.run.status {
-                    Status::Pending => due,
-                    Status::Waiting => due || resumed.contains(&kept.run.id),
-                    Status::Running => !kept.is_leased(),
-                    Status::Completed | Status::Failed | Status::Cancelled => false,
+            .filter(|kept| match kept.run.status {
+                Status::Pending => kept.run.wake_at.is_some_and(|wake_at| wake_at <= now),
+                Status::Waiting => {
+                    kept.run.wake_at.is_some_and(|wake_at| wake_at <= now) || resumed.contains(&kept.run.id)
                 }
+                Status::Running => !kept.is_leased(),
+                Status::Completed | Status::Failed | Status::Cancelled => false,
             })
             .map(|kept| kept.run.clone())
             .collect())

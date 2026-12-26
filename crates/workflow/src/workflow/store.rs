@@ -573,13 +573,8 @@ impl Filter {
 ///         Ok(false)
 ///     }
 ///
-///     async fn mark_queued(&self, id: RunId, at: Timestamp) -> laravel::Result<()> {
-///         # let _ = (id, at);
-///         Ok(())
-///     }
-///
-///     async fn overdue(&self, now: Timestamp, cutoff: Timestamp) -> laravel::Result<Vec<RunRecord>> {
-///         # let _ = (now, cutoff);
+///     async fn overdue(&self, now: Timestamp) -> laravel::Result<Vec<RunRecord>> {
+///         # let _ = now;
 ///         Ok(Vec::new())
 ///     }
 ///
@@ -603,7 +598,7 @@ pub trait Store: Send + Sync + 'static {
     /// Take the run's lease for `lease`, mark the run [`Status::Running`], mint a distinct
     /// [`Lease`] fencing token, and return the run with its entries and lease.
     ///
-    /// A lease that has run out counts as given up. Clear the queued wake-up when taking the lease.
+    /// A lease that has run out counts as given up.
     ///
     /// Of two calls for one run, only one may get [`Claim::Claimed`].
     fn claim(&self, id: RunId, lease: Duration) -> impl Future<Output = Result<Claim>> + Send;
@@ -701,22 +696,18 @@ pub trait Store: Send + Sync + 'static {
     /// doesn't exist or has already completed, failed, or been cancelled.
     fn cancel(&self, id: RunId, reason: Option<String>, now: Timestamp) -> impl Future<Output = Result<bool>> + Send;
 
-    /// Mark a failed run [`Status::Pending`] again, due at `now`, and clear its error, failed
-    /// entries, and queued wake-up.
+    /// Mark a failed run [`Status::Pending`] again, due at `now`, without its error and without
+    /// its failed entries.
     ///
     /// Returns `false` if the run hasn't failed or has lost its data.
     fn retry(&self, id: RunId, now: Timestamp) -> impl Future<Output = Result<bool>> + Send;
-
-    /// Record when a wake-up was queued for an unfinished run. Leave its `wake_at` unchanged.
-    fn mark_queued(&self, id: RunId, at: Timestamp) -> impl Future<Output = Result<()>> + Send;
 
     /// Return the runs that should have advanced by `now` and haven't.
     ///
     /// These are pending and waiting runs whose `wake_at` has passed, waiting runs whose
     /// [`wait`](Self::wait) a [`resume`](Self::resume) has answered, and running runs whose lease
-    /// has run out. Skip wake-ups queued after `cutoff`. For a queued timer, also wait until
-    /// `wake_at` is at or before `cutoff`, unless a resume or expired lease makes the run due.
-    fn overdue(&self, now: Timestamp, cutoff: Timestamp) -> impl Future<Output = Result<Vec<RunRecord>>> + Send;
+    /// has run out.
+    fn overdue(&self, now: Timestamp) -> impl Future<Output = Result<Vec<RunRecord>>> + Send;
 
     /// Delete the runs that finished before `before`, with their entries and values.
     ///

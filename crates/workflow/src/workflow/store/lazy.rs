@@ -72,12 +72,8 @@ impl Store for LazyStore {
         self.get().await?.retry(id, now).await
     }
 
-    async fn mark_queued(&self, id: RunId, at: Timestamp) -> Result<()> {
-        self.get().await?.mark_queued(id, at).await
-    }
-
-    async fn overdue(&self, now: Timestamp, cutoff: Timestamp) -> Result<Vec<RunRecord>> {
-        self.get().await?.overdue(now, cutoff).await
+    async fn overdue(&self, now: Timestamp) -> Result<Vec<RunRecord>> {
+        self.get().await?.overdue(now).await
     }
 
     async fn prune(&self, before: Timestamp) -> Result<u64> {

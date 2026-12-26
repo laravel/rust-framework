@@ -312,8 +312,7 @@ impl Registrar {
     /// #     async fn list(&self, _: Filter) -> laravel::Result<Vec<RunRecord>> { Ok(Vec::new()) }
     /// #     async fn cancel(&self, _: RunId, _: Option<String>, _: Timestamp) -> laravel::Result<bool> { Ok(false) }
     /// #     async fn retry(&self, _: RunId, _: Timestamp) -> laravel::Result<bool> { Ok(false) }
-    /// #     async fn mark_queued(&self, _: RunId, _: Timestamp) -> laravel::Result<()> { Ok(()) }
-    /// #     async fn overdue(&self, _: Timestamp, _: Timestamp) -> laravel::Result<Vec<RunRecord>> { Ok(Vec::new()) }
+    /// #     async fn overdue(&self, _: Timestamp) -> laravel::Result<Vec<RunRecord>> { Ok(Vec::new()) }
     /// #     async fn prune(&self, _: Timestamp) -> laravel::Result<u64> { Ok(0) }
     /// # }
     ///

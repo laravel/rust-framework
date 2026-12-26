@@ -106,7 +106,6 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
             table.long_text("output").nullable();
             table.text("error").nullable();
             table.timestamp("wake_at").nullable();
-            table.timestamp("queued_at").nullable();
             table.timestamp("leased_until").nullable();
             table.string("lease_token").length(36).nullable();
             table.timestamp("created_at");
@@ -942,7 +941,7 @@ if let Some(run_id) = user.onboarding_run_id {
 | `workflow:show {id}` | Displays a run's input, status, attributes, output or error, and each step's attempts, timing, and errors |
 | `workflow:retry {id}` | Resumes a failed run from the failing step while keeping earlier recorded steps intact and resetting the step's retries |
 | `workflow:cancel {id}` | Cancels active runs. Pass `--reason="..."` to record why |
-| `workflow:recover` | Requeues overdue runs, allowing 15 minutes for a queued wake-up to run once it's due |
+| `workflow:recover` | Requeues runs whose start, sleep, timeout, or retry was due at least 15 minutes ago, and resumed runs that haven't continued |
 | `workflow:prune` | Removes runs finished more than 24 hours ago, with their steps and resume values. Customize retention with `--hours=72` |
 
 Pass `--json` to `workflow:list` or `workflow:show {id}` for single-line JSON output suitable for scripts and dashboards.
@@ -993,7 +992,6 @@ use std::time::Duration;
 
 use laravel::time::Timestamp;
 use laravel::workflow::RunId;
-
 use laravel::workflow::store::{
     Claim, Created, Delivery, Entry, Filter, Lease, NewRun, Outcome, RunRecord, Store, Waited,
 };
@@ -1021,7 +1019,7 @@ impl Store for DynamoStore {
     }
 
     async fn claim(&self, id: RunId, lease: Duration) -> laravel::Result<Claim> {
-        // Acquire a fresh lease, clear the queued wake-up, and return the run...
+        // Acquire the lease with a fresh `Lease` token and return the run...
         Ok(Claim::Ended)
     }
 
@@ -1123,17 +1121,12 @@ impl Store for DynamoStore {
     }
 
     async fn retry(&self, id: RunId, now: Timestamp) -> laravel::Result<bool> {
-        // Reset the run to pending at `now` and clear failed entries and the queued wake-up...
+        // Reset a failed run to pending at `now` and clear failed entries...
         Ok(false)
     }
 
-    async fn mark_queued(&self, id: RunId, at: Timestamp) -> laravel::Result<()> {
-        // Record when the wake-up was queued without changing `wake_at`...
-        Ok(())
-    }
-
-    async fn overdue(&self, now: Timestamp, cutoff: Timestamp) -> laravel::Result<Vec<RunRecord>> {
-        // Return due runs, skipping wake-ups queued or first due after `cutoff`...
+    async fn overdue(&self, now: Timestamp) -> laravel::Result<Vec<RunRecord>> {
+        // Return runs with an expired `wake_at`, lease, or ready wait...
         Ok(Vec::new())
     }
 
