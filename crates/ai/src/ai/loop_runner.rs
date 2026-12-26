@@ -1126,6 +1126,18 @@ async fn run_steps<A: Agent>(
             }
 
             let last_step = steps.last().expect("pushed above");
+            if last_step.finish_reason == FinishReason::ContentFilter && !is_plain_text::<A::Output>() {
+                let reason = if last_step.text.is_empty() {
+                    "the model refused the request".to_owned()
+                } else {
+                    format!("the model refused the request: {}", last_step.text)
+                };
+                return Err(Error::from(InvalidOutput {
+                    reason,
+                    raw_text: last_step.text.clone(),
+                }));
+            }
+
             let model_wants_more =
                 !last_step.tool_results.is_empty() || last_step.finish_reason == FinishReason::Continue;
 
