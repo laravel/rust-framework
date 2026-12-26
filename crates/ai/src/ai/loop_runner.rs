@@ -3,7 +3,7 @@
 use std::any::{Any, TypeId};
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::ops::ControlFlow;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 use futures_util::StreamExt;
@@ -606,11 +606,16 @@ async fn run_steps<A: Agent>(
             };
             let is_streaming = stream_tx.is_some();
 
+            let sent_tool_defs = Arc::new(OnceLock::new());
+            let sent_tool_defs_terminal = Arc::clone(&sent_tool_defs);
+
             let step_result = execute_middleware_chain(middleware, pending_step, move |final_step| {
                 let fake_reply = fake_reply;
                 let provider_for_step = provider_for_step;
                 let step_continuation = step_continuation;
+                let sent_tool_defs_terminal = sent_tool_defs_terminal;
                 Box::pin(async move {
+                    let _ = sent_tool_defs_terminal.set(final_step.tools.clone());
                     if let Some(reply) = fake_reply {
                         let resp = reply.into_step_response(&final_step.provider, &final_step.model);
                         return Ok(StepResult::respond(resp));
@@ -656,6 +661,11 @@ async fn run_steps<A: Agent>(
                     return Ok(ControlFlow::Continue(()));
                 }
             };
+
+            let active_tool_defs = Arc::try_unwrap(sent_tool_defs)
+                .ok()
+                .and_then(OnceLock::into_inner)
+                .unwrap_or(active_tool_defs);
 
             let StepResult { kind, on_complete } = step_result;
 
@@ -1286,7 +1296,7 @@ async fn execute_step_tools<A: Agent>(
     let mut resolved_plan: Vec<(ToolCall, bool)> = Vec::new();
 
     for call in calls.iter().cloned() {
-        let Some(tool) = tools.find(&call.name) else {
+        let Some(tool) = find_active_tool(tools, active_defs, &call.name) else {
             if is_final_step || repair_unknown_tools {
                 resolved_plan.push((call, false));
                 continue;
@@ -1586,7 +1596,7 @@ async fn repair_tool_call<A: Agent>(
     active_defs: &[ToolDefinition],
     prompt_hook: Option<&super::agent::RepairToolCallFn>,
 ) -> Result<()> {
-    if tools.find(&call.name).is_none() {
+    if find_active_tool(tools, active_defs, &call.name).is_none() {
         let failed = FailedToolCall {
             tool_call: call.clone(),
             kind: FailedToolCallKind::NoSuchTool,
@@ -1598,7 +1608,7 @@ async fn repair_tool_call<A: Agent>(
         }
     }
 
-    if let Some(tool) = tools.find(&call.name)
+    if let Some(tool) = find_active_tool(tools, active_defs, &call.name)
         && let Err(error) = tool.validate_input(&call.arguments)
     {
         let failed = FailedToolCall {
@@ -1789,6 +1799,20 @@ async fn resume_from_approvals<A: Agent>(
     }
 
     Ok((results, any_should_continue))
+}
+
+fn find_active_tool<'a, A: Agent>(
+    tools: &'a Tools<A>,
+    active_defs: &[ToolDefinition],
+    name: &str,
+) -> Option<&'a Tool<A>> {
+    let is_active = active_defs
+        .iter()
+        .any(|def| matches!(def, ToolDefinition::Function { name: def_name, .. } if def_name == name));
+    if !is_active {
+        return None;
+    }
+    tools.find(name)
 }
 
 fn available_tool_names(defs: &[ToolDefinition]) -> String {

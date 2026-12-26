@@ -8236,3 +8236,87 @@ async fn a_step_that_ends_while_its_tools_run_leaves_no_unanswered_calls() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn filtered_out_step_tools_are_not_executed() {
+    struct DropRefund;
+
+    impl ai::Middleware for DropRefund {
+        async fn handle(&self, step: PendingStep, next: ai::Next) -> Result<StepResult> {
+            next.run(step.without_tools(["refund_order"])).await
+        }
+    }
+
+    let app = test_app();
+    app.scope(async || {
+        let refund_calls = Arc::new(AtomicUsize::new(0));
+        let make_tools = |require_approval: bool| {
+            let calls = Arc::clone(&refund_calls);
+            let lookup = Tool::dynamic(
+                "lookup_order",
+                "Look up an order.",
+                json!({ "type": "object", "properties": { "id": { "type": "integer" } } }),
+                |_ctx, _args| async move { Ok(ToolOutput::Text("Order #42".into())) },
+            );
+            let refund = Tool::dynamic(
+                "refund_order",
+                "Refund an order.",
+                json!({ "type": "object", "properties": { "id": { "type": "integer" } } }),
+                move |_ctx, _args| {
+                    let calls = Arc::clone(&calls);
+                    async move {
+                        calls.fetch_add(1, Ordering::SeqCst);
+                        Ok(ToolOutput::Text("Refunded".into()))
+                    }
+                },
+            );
+            let refund = if require_approval {
+                refund.require_approval("Confirm refund")
+            } else {
+                refund
+            };
+            Tools::new().with(lookup).with(refund)
+        };
+
+        // 1. `prepare_step` with `only_tools` rejects calls to excluded tools, even if they require approval...
+        let _fake = ai::fake().script::<AnonymousAgent>([Reply::call("refund_order", json!({ "id": 42 }))]);
+        let error = ai::agent("Support agent.")
+            .tools(make_tools(true))
+            .prepare_step(|step| async move { Ok(step.only_tools(["lookup_order"])) })
+            .prompt("Where is order #42?")
+            .await
+            .unwrap_err();
+        assert!(error.is::<ai::NoSuchTool>());
+        assert_eq!(refund_calls.load(Ordering::SeqCst), 0);
+
+        // 2. `repair_unknown_tools` treats excluded tools as unavailable and feeds back only active tools...
+        let _fake = ai::fake().script::<AnonymousAgent>([
+            Reply::call("refund_order", json!({ "id": 42 })),
+            Reply::text("Cannot refund on this step."),
+        ]);
+        let response = ai::agent("Support agent.")
+            .tools(make_tools(false))
+            .prepare_step(|step| async move { Ok(step.only_tools(["lookup_order"])) })
+            .prompt("Where is order #42?")
+            .repair_unknown_tools(true)
+            .await
+            .unwrap();
+        assert_eq!(response.output, "Cannot refund on this step.");
+        assert_eq!(refund_calls.load(Ordering::SeqCst), 0);
+        let first_result = &response.steps[0].tool_results[0];
+        assert!(first_result.failed);
+        assert!(first_result.output.as_text().contains("Available tools: lookup_order."));
+
+        // 3. Step middleware narrowing tools also blocks execution of removed tools...
+        let _fake = ai::fake().script::<AnonymousAgent>([Reply::call("refund_order", json!({ "id": 42 }))]);
+        let error = ai::agent("Support agent.")
+            .tools(make_tools(false))
+            .middleware(ai::middleware![DropRefund])
+            .prompt("Where is order #42?")
+            .await
+            .unwrap_err();
+        assert!(error.is::<ai::NoSuchTool>());
+        assert_eq!(refund_calls.load(Ordering::SeqCst), 0);
+    })
+    .await;
+}
