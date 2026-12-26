@@ -1,6 +1,64 @@
 # Laravel Rust Changelog
 
-## [Unreleased](https://github.com/laravel/rust-framework/compare/v0.6.0...0.x)
+## [Unreleased](https://github.com/laravel/rust-framework/compare/v0.7.0...0.x)
+
+## [v0.7.0](https://github.com/laravel/rust-framework/compare/v0.6.0...v0.7.0) - 2026-12-26
+
+Before you upgrade, read the [upgrade guide](docs/upgrade.md#v0-7-0). If your environment sets `ASSET_URL`, your pages now load their assets from it.
+
+### Added
+
+* Set `ASSET_URL` to [serve your built Vite assets from a CDN](docs/templates.md#serving-assets-from-a-cdn). [#1587](https://github.com/laravel/rust-framework/pull/1587)
+* Set `SQS_REGION` when your [SQS queues](docs/queues.md#amazon-sqs) are in a different region from your other AWS services. [#1582](https://github.com/laravel/rust-framework/pull/1582)
+* The HTTP client uses HTTP/2 when the server supports it. [#1590](https://github.com/laravel/rust-framework/pull/1590)
+* `json_contains` can use a GIN index on PostgreSQL and a multi-valued index on MySQL. [#1579](https://github.com/laravel/rust-framework/pull/1579)
+* AI tools can return images and files to the model on every provider, instead of only text. [#1576](https://github.com/laravel/rust-framework/pull/1576)
+* Agents can send PDFs, audio, and other files to OpenAI-compatible providers, instead of only images. [#1593](https://github.com/laravel/rust-framework/pull/1593)
+
+### Changed
+
+* Stored AI conversations keep a [reference to each file](docs/ai.md#conversations) attached from a storage disk or a local path, instead of a copy of the file. [#1574](https://github.com/laravel/rust-framework/pull/1574)
+* Gemini requests fail when a web search has a domain filter, because Gemini can't apply it. [#1592](https://github.com/laravel/rust-framework/pull/1592)
+* Typesense searches that filter by `null` return an error, and so do Meilisearch searches that compare a range or a list with `null`. [#1605](https://github.com/laravel/rust-framework/pull/1605)
+* [`workflow:recover`](docs/workflows.md#commands) waits until a run is 15 minutes overdue, so it no longer repeats jobs that are still in the queue. [#1594](https://github.com/laravel/rust-framework/pull/1594)
+* `.env` is loaded into the process environment before your application is built, so libraries you set up in a service provider can read it. [#1603](https://github.com/laravel/rust-framework/pull/1603)
+
+### Fixed
+
+Database, cache, and queues:
+
+* Changing join rows through a filtered `belongs_to_many` relationship leaves the pair's other join rows alone. [#1578](https://github.com/laravel/rust-framework/pull/1578)
+* On MySQL and MariaDB, an update that both sets a column and reads it in another expression reads the value from before the update. [#1606](https://github.com/laravel/rust-framework/pull/1606)
+* SQLite compares decimals as numbers in raw expressions and subquery results. [#1588](https://github.com/laravel/rust-framework/pull/1588)
+* The database cache store accepts keys longer than 255 characters. [#1573](https://github.com/laravel/rust-framework/pull/1573)
+* Large SQS payloads are kept for 14 days after a delayed job is due, instead of 14 days after you dispatch it. [#1600](https://github.com/laravel/rust-framework/pull/1600)
+* API requests that use a session follow `PreventStaleDatabaseReads` when your `web` middleware group has it. [#1602](https://github.com/laravel/rust-framework/pull/1602)
+
+AI SDK:
+
+* Web searches on OpenAI and xAI follow the domains you allow or block. [#1592](https://github.com/laravel/rust-framework/pull/1592)
+* Failover tries the next provider when it can't connect to the first one. [#1565](https://github.com/laravel/rust-framework/pull/1565)
+* A stream from Anthropic or an OpenAI-compatible provider that ends early fails instead of looking like a complete answer. [#1584](https://github.com/laravel/rust-framework/pull/1584)
+* Errors that an OpenAI-compatible provider sends in a successful response or in a stream are reported as errors. [#1598](https://github.com/laravel/rust-framework/pull/1598)
+* When OpenAI refuses a request, you receive the refusal message, and Laravel doesn't ask for the structured output again. [#1591](https://github.com/laravel/rust-framework/pull/1591)
+* A failed attempt at structured output no longer stays in the stored conversation. [#1585](https://github.com/laravel/rust-framework/pull/1585)
+* Tools and output with open-ended fields, such as a `serde_json::Value` or a map, work on OpenAI. [#1595](https://github.com/laravel/rust-framework/pull/1595)
+* A `null` reply for a field with a Serde default uses the default. [#1597](https://github.com/laravel/rust-framework/pull/1597)
+* An agent can't run a tool that you removed for the current step. [#1570](https://github.com/laravel/rust-framework/pull/1570)
+* `output()` keeps the tools of an agent you build inline. [#1568](https://github.com/laravel/rust-framework/pull/1568)
+* System messages in a conversation's history reach Anthropic, OpenAI, and Gemini. [#1566](https://github.com/laravel/rust-framework/pull/1566)
+* Claude requests use the thinking and sampling settings that the model's version supports. [#1567](https://github.com/laravel/rust-framework/pull/1567), [#1596](https://github.com/laravel/rust-framework/pull/1596)
+* Provider options under `xai` reach xAI. [#1604](https://github.com/laravel/rust-framework/pull/1604)
+* Gemini conversations continue after Laravel repairs a tool call. [#1601](https://github.com/laravel/rust-framework/pull/1601)
+* A conversation is no longer marked as waiting for approval after you answer its tool calls. [#1589](https://github.com/laravel/rust-framework/pull/1589)
+* Pruning old conversations deletes them in batches. [#1571](https://github.com/laravel/rust-framework/pull/1571)
+* Uploads and generated media get the right extension and MIME type, such as `.aac` and `.webm`. [#1569](https://github.com/laravel/rust-framework/pull/1569), [#1583](https://github.com/laravel/rust-framework/pull/1583)
+* Traces for streamed agents appear under the request that started them. [#1572](https://github.com/laravel/rust-framework/pull/1572)
+
+Other fixes:
+
+* A process keeps all of its output when your output callback is slow. [#1599](https://github.com/laravel/rust-framework/pull/1599)
+* Placeholders in translated template text show nothing for `None`, instead of the word `none`. [#1586](https://github.com/laravel/rust-framework/pull/1586)
 
 ## [v0.6.0](https://github.com/laravel/rust-framework/compare/v0.5.0...v0.6.0) - 2026-12-26
 
