@@ -124,10 +124,7 @@ impl ElevenLabsProvider {
                 fields.push(("source_url".to_owned(), url.clone()));
             }
             _ => {
-                let bytes = request.audio.raw_bytes()?;
-                let filename = request.audio.resolved_filename("file");
-                let part = client::Attachment::from_data(bytes, filename).mime(&request.audio.media_type);
-                req = req.attach("file", part);
+                req = req.attach("file", request.audio.multipart_part("file")?);
             }
         }
 
