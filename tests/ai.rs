@@ -2664,6 +2664,54 @@ async fn laravel_cloud_gateway_routes_anthropic_and_open_responses_and_enforces_
 }
 
 #[tokio::test]
+async fn web_search_domain_filters() {
+    test_app()
+        .scope(async || {
+            let allowed = ai::tools::web_search().allow_domains(["rust-lang.org", "docs.rs"]);
+            let blocked = ai::ProviderTool::WebSearch {
+                max_uses: None,
+                allowed_domains: vec![],
+                blocked_domains: vec!["example.com".into()],
+            };
+            let openai = ProviderTarget::from(OpenAi::with_api_key("key"));
+            let xai = ProviderTarget::from(laravel::config::ai::Xai::with_api_key("key"));
+
+            for (provider, blocked_key) in [(openai, "blocked_domains"), (xai, "excluded_domains")] {
+                for (search, filters) in [
+                    (
+                        allowed.clone(),
+                        json!({ "allowed_domains": ["rust-lang.org", "docs.rs"] }),
+                    ),
+                    (blocked.clone(), json!({ (blocked_key): ["example.com"] })),
+                ] {
+                    let http = client::fake().with("*", json!({ "status": "completed", "output": [] }));
+                    ai::prompt("What changed in Rust?")
+                        .provider(provider.clone())
+                        .tool(search)
+                        .await
+                        .unwrap();
+                    assert_eq!(
+                        http.sent()[0].data()["tools"],
+                        json!([{ "type": "web_search", "filters": filters }])
+                    );
+                }
+            }
+
+            let http = client::fake();
+            for search in [allowed, blocked] {
+                let error = ai::prompt("What changed in Rust?")
+                    .provider(Gemini::with_api_key("key"))
+                    .tool(search)
+                    .await
+                    .unwrap_err();
+                assert!(error.to_string().contains("domain"), "{error}");
+            }
+            http.assert_nothing_sent();
+        })
+        .await;
+}
+
+#[tokio::test]
 async fn gemini_interactions_wire_adapter_handles_json_sse_tools_citations_and_errors() {
     #[derive(Debug, Schema, Serialize, Deserialize, PartialEq)]
     struct WeatherReport {
