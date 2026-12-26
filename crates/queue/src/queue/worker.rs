@@ -70,12 +70,6 @@ impl Worker {
     }
 
     pub(crate) async fn process(&self, job: Reserved) -> Result<Processed> {
-        let context = Context::expect("a queue worker").fresh();
-
-        context.run_work(self.process_in_own_context(job)).await
-    }
-
-    async fn process_in_own_context(&self, job: Reserved) -> Result<Processed> {
         let started = Instant::now();
         let payload = match Payload::decode(job.payload()) {
             Ok(payload) => payload,

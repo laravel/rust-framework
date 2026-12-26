@@ -120,7 +120,10 @@ impl Work {
                     taken += 1;
                     error_wait = None;
                     let worker = Arc::clone(&worker);
-                    running.push(crate::task::spawn(async move { worker.process(job).await }));
+                    let context = Context::expect("queue:work").fresh();
+                    running.push(crate::task::spawn(
+                        context.run_work(async move { worker.process(job).await }),
+                    ));
                     continue;
                 }
                 Ok(None) if *stop.borrow() || (self.stop_when_empty && running.is_empty()) => break,
