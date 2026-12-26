@@ -8236,3 +8236,79 @@ async fn a_step_that_ends_while_its_tools_run_leaves_no_unanswered_calls() {
     })
     .await;
 }
+
+#[cfg(feature = "database-sqlite")]
+#[tokio::test]
+async fn prune_conversations_handles_more_expired_rows_than_sql_variable_limit() {
+    use laravel::config::database::ConnectionConfig;
+    use laravel::time::ToSpan;
+
+    const EXPIRED: u64 = 32_767;
+
+    let app = Application::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_config(|config, _| {
+            config.set(Ai::default());
+            config.database.default = "primary".into();
+            let mut conn = ConnectionConfig::new("sqlite::memory:");
+            conn.max_connections = 1;
+            config.database.connections.insert("primary".into(), conn);
+        })
+        .create();
+
+    app.scope(async || {
+        mod ai_tables_migration {
+            laravel::ai::tables!();
+        }
+
+        laravel::db::transaction(async |tx| ai_tables_migration::migrate(tx).await)
+            .await
+            .unwrap();
+
+        let now = laravel::now().timestamp();
+        let old = now - jiff::SignedDuration::from_hours(40 * 24);
+
+        // Insert 32,767 expired conversations (exceeding SQLite's 32,766 bind limit) plus one recent conversation.
+        let expired = EXPIRED as i64;
+        laravel::db::query!(
+            "WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < {expired}) \
+             INSERT INTO agent_conversations (id, participant_type, participant_id, title, created_at, updated_at) \
+             SELECT printf('expired-%05d', n), 'users', '1', 'Old', {old}, {old} FROM seq"
+        )
+        .statement()
+        .await
+        .unwrap();
+
+        laravel::db::table("agent_conversations")
+            .insert(laravel::db::values! {
+                id: "recent-1",
+                participant_type: "users",
+                participant_id: "1",
+                title: "Recent",
+                created_at: now,
+                updated_at: now,
+            })
+            .await
+            .unwrap();
+
+        laravel::db::query!(
+            "INSERT INTO agent_conversation_messages (conversation_id, agent, role, status, content, payload, created_at) \
+             VALUES ('expired-00001', 'bot', 'user', 'completed', 'hi', '{{}}', {old}), \
+                    ('expired-32767', 'bot', 'user', 'completed', 'hi', '{{}}', {old}), \
+                    ('recent-1', 'bot', 'user', 'completed', 'hi', '{{}}', {now})"
+        )
+        .statement()
+        .await
+        .unwrap();
+
+        let deleted = ai::prune_conversations(30.days()).await.unwrap();
+        assert_eq!(deleted, EXPIRED);
+
+        assert_eq!(laravel::db::table("agent_conversations").count().await.unwrap(), 1);
+        assert_eq!(
+            laravel::db::table("agent_conversation_messages").count().await.unwrap(),
+            1
+        );
+    })
+    .await;
+}
