@@ -33,8 +33,8 @@ mod testing;
 use laravel_oauth::oauth::{__register_commands, __routes, Fakes, Installed};
 #[doc(inline)]
 pub use laravel_oauth::oauth::{
-    AccessToken, Client, Consent, ConsentClient, ConsentScope, Grant, IssuedTokens, NewClient, OAuthConfig, OAuthFake,
-    PendingClient, PendingToken, PendingUpdate, Registration, events, fake, token,
+    AccessToken, ApprovalHandler, Client, Consent, ConsentClient, ConsentScope, Grant, IssuedTokens, NewClient,
+    OAuthConfig, OAuthFake, PendingClient, PendingToken, PendingUpdate, Registration, events, fake, token,
 };
 /// Define a migration's `migrate` function to create the `oauth_clients`, `oauth_grants`, and
 /// `oauth_tokens` tables.

@@ -4,7 +4,7 @@
 
 ### OAuth server
 
-Enable the `oauth` feature and call `app.oauth()` to let [other apps act for your users](docs/oauth.md) with their approval. Apps such as Claude register themselves, users approve them on a page you can replace, and `Authenticate` and `RequireScopes` accept their tokens. Use `Grant` to list and disconnect a user's apps.
+Enable the `oauth` feature and call `app.oauth()` to let [other apps act for your users](docs/oauth.md) with their approval. Apps such as Claude register themselves, users approve them on a page you can replace, and `Authenticate` and `RequireScopes` accept their tokens. Use `Grant` to list and disconnect a user's apps. Pass a function to `approving` to save what users choose on the approval page, such as the one team an app may reach.
 
 ### Laravel Cloud error monitoring
 

@@ -16,6 +16,7 @@
     - [Managing clients](#managing-clients)
 - [The approval page](#the-approval-page)
     - [Customizing the page](#customizing-the-page)
+    - [Letting users choose more than scopes](#letting-users-choose-more)
     - [When the page is skipped](#when-the-page-is-skipped)
 - [Connected apps](#connected-apps)
 - [Tokens](#tokens)
@@ -327,6 +328,92 @@ If your application speaks [other languages](localization.md), `laravel lang:pub
 > [!WARNING]
 > Always show `redirect_host` and the `warnings`. Any app can call itself "Claude", but it can't fake where the user goes next.
 
+<a name="letting-users-choose-more"></a>
+### Letting users choose more than scopes
+
+Scopes say what an app may do, but they can't say where. Suppose your users belong to several teams, and one of them wants Claude to read orders only in the Acme team. Add a team picker to [your approval page](#customizing-the-page), then save the choice with `approving`:
+
+```rust
+use laravel::db::{self, values};
+use laravel::oauth::Grant;
+use laravel::prelude::*;
+use laravel::validation::invalid;
+
+app.oauth()
+    .scope("orders:read", "View your orders")
+    .consent(show_consent)
+    .approving(save_team);
+
+#[laravel::input]
+#[validate(authenticated)]
+struct ApproveApp {
+    #[validate(required)]
+    team_id: i64,
+}
+
+async fn save_team(
+    grant: Grant,
+    Authenticated(user): Authenticated<User>,
+    form: Valid<ApproveApp>,
+) -> laravel::Result<()> {
+    if !user.belongs_to_team(form.team_id).await? {
+        invalid!(team_id => "You aren't in this team.");
+    }
+
+    db::table("app_teams")
+        .upsert([values! { grant_id: &grant.id, team_id: form.team_id }], ["grant_id"], ["team_id"])
+        .await?;
+
+    Ok(())
+}
+```
+
+The function runs each time a user submits the page. It takes the [`Grant`](#connected-apps), then any extractors, and one that reads the form, such as `Valid`, comes last. It runs in the transaction that stores the approval. If it returns an error, the app gets no access, and a validation error returns the user to the page.
+
+Send the extra fields along with the approval. With Inertia, pass them to `router.post`:
+
+```jsx
+router.post(consent.approve_url, { team_id: teamId });
+```
+
+Keep the choice in a table of your own. Let its rows go when the grant does, because disconnecting an app, revoking a client, and [pruning](#pruning) all delete grants:
+
+```rust
+schema
+    .create("app_teams", |table| {
+        table
+            .string("grant_id")
+            .length(26)
+            .primary()
+            .references("oauth_grants")
+            .cascade_on_delete();
+        table.foreign_id("team_id").constrained().cascade_on_delete();
+    })
+    .await?;
+```
+
+On MySQL and MariaDB, also call `table.charset("utf8mb4")` and `table.collation("utf8mb4_bin")`, so the column matches the one it references.
+
+Then read the choice wherever the app calls you, through the token's `grant_id`:
+
+```rust
+use laravel::db::{self, col};
+use laravel::oauth::AccessToken;
+use laravel::prelude::*;
+
+pub async fn index(token: AccessToken) -> laravel::Result<Json<Vec<Order>>> {
+    let team_id = db::table("app_teams")
+        .filter(col("grant_id").eq(&token.grant_id))
+        .value::<i64>("team_id")
+        .await?
+        .or_abort(403)?;
+
+    // ...
+}
+```
+
+A user has one grant for each app and resource. Choosing another team therefore also changes it on the devices where that app is already logged in. When [the page is skipped](#when-the-page-is-skipped), the function doesn't run, and the earlier choice stays. Refuse a request without a saved choice, as `or_abort` does here, because users who approved the app before you added the picker haven't made one.
+
 <a name="when-the-page-is-skipped"></a>
 ### When the page is skipped
 
@@ -497,6 +584,12 @@ async fn claude_can_connect(app: Application) -> laravel::Result<()> {
 
     Ok(())
 }
+```
+
+If your application [saves a choice from the approval page](#letting-users-choose-more), fill in the form before you approve:
+
+```rust
+let token = request.form([("team_id", team.id)]).approve(&app, &user).await?;
 ```
 
 <a name="endpoints-and-standards"></a>

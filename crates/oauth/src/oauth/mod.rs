@@ -1,5 +1,6 @@
 //! The items behind `laravel::oauth`. The `laravel-rust` package re-exports them and documents the module.
 
+mod approving;
 mod authorize;
 mod client;
 mod commands;
@@ -12,6 +13,7 @@ mod grant;
 mod server;
 mod token;
 
+pub use self::approving::ApprovalHandler;
 pub use self::authorize::{Consent, ConsentClient, ConsentScope};
 pub use self::client::{Client, NewClient, PendingClient, PendingUpdate, Registration};
 pub use self::commands::__register_commands;

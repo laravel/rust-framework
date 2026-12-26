@@ -6,6 +6,7 @@ use std::sync::Arc;
 use futures_util::future::BoxFuture;
 use url::Url;
 
+use super::approving::{ApprovalHandler, Approving};
 use super::authorize::{self, Authorize};
 use super::client::MAX_ID;
 use super::config::OAuth as Settings;
@@ -15,6 +16,7 @@ use crate::auth::{BearerTokens, IssuedToken, TokenResource};
 use crate::config::app::{App, Environment};
 use crate::context::{Context, Internals as _};
 use crate::error::{Result, fail};
+use crate::http::Request;
 use crate::http::middleware::Throttle;
 use crate::routing::table::{has_api, is_ungrouped};
 use crate::routing::{Handler, RouteTable, Router};
@@ -49,6 +51,7 @@ type AddRoutes = Box<dyn FnOnce(&mut Router)>;
 pub struct OAuthConfig {
     scopes: Vec<(String, String)>,
     consent: Option<AddRoutes>,
+    approving: Option<Approving>,
 }
 
 impl OAuthConfig {
@@ -97,6 +100,49 @@ impl OAuthConfig {
         self
     }
 
+    /// Run this function each time a user submits the approval page, such as to save what they chose
+    /// there. It takes the [`Grant`](super::Grant), then any extractors. Calling this again replaces
+    /// the function.
+    ///
+    /// It runs in the transaction that stores the approval, so an error from it undoes the approval.
+    /// The extractors run before the transaction.
+    ///
+    /// ```no_run
+    /// # use laravel::auth::Authenticatable;
+    /// use laravel::db::{self, values};
+    /// use laravel::oauth::Grant;
+    /// use laravel::prelude::*;
+    ///
+    /// #[laravel::input]
+    /// #[validate(authenticated)]
+    /// struct ApproveApp {
+    ///     #[validate(required)]
+    ///     team_id: i64,
+    /// }
+    ///
+    /// async fn save_team(grant: Grant, form: Valid<ApproveApp>) -> laravel::Result<()> {
+    ///     db::table("app_teams")
+    ///         .upsert([values! { grant_id: &grant.id, team_id: form.team_id }], ["grant_id"], ["team_id"])
+    ///         .await?;
+    ///
+    ///     Ok(())
+    /// }
+    ///
+    /// laravel::Application::configure().with_services(|app| {
+    ///     app.oauth().scope("orders:read", "View your orders").approving(save_team);
+    /// });
+    /// ```
+    ///
+    /// It doesn't run for a user who goes straight back to an app they approved before, because they
+    /// submit nothing.
+    pub fn approving<H, T>(&mut self, handler: H) -> &mut Self
+    where
+        H: ApprovalHandler<T>,
+    {
+        self.approving = Some(Arc::new(move |request| handler.clone().__extract(request)));
+        self
+    }
+
     /// The server, and the routes of its `web` pages.
     #[doc(hidden)]
     pub fn __build(
@@ -113,7 +159,7 @@ impl OAuthConfig {
             has_consent_page: self.consent.is_some() || cfg!(feature = "minijinja"),
             settings,
         };
-        let consent = self.consent;
+        let (consent, approving) = (self.consent, self.approving);
         let pages = move |route: &mut Router| {
             match consent {
                 Some(consent) => consent(route),
@@ -128,7 +174,9 @@ impl OAuthConfig {
                 None => {}
             }
             route
-                .post(authorize::APPROVE, authorize::approve)
+                .post(authorize::APPROVE, move |request: Request| {
+                    authorize::approve(request, approving.clone())
+                })
                 .middleware(authorize::throttle());
             route
                 .post(authorize::DENY, authorize::deny)
