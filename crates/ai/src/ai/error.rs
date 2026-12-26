@@ -224,7 +224,10 @@ pub(crate) fn is_failoverable(error: &Error) -> bool {
     if let Some(provider) = error.downcast_ref::<ProviderError>() {
         return provider.failoverable;
     }
-    error.is::<crate::http::client::ConnectionError>()
+    matches!(
+        error.downcast_ref::<crate::http::client::Error>(),
+        Some(crate::http::client::Error::Connection(_))
+    ) || error.is::<crate::http::client::ConnectionError>()
 }
 
 /// What a tool failure is allowed to tell the model, matching Laravel's JSON error response rule:

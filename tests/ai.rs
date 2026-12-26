@@ -1934,6 +1934,57 @@ async fn openai_responses_wire_adapter_and_provider_failover() {
 }
 
 #[tokio::test]
+async fn failover_triggers_on_http_client_connection_errors() {
+    let app = Application::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_config(|config, _| {
+            let mut ai_cfg = Ai {
+                default: "resilient".into(),
+                ..Default::default()
+            };
+            let openai = OpenAi {
+                api_key: Some("sk-openai-test".into()),
+                base_url: "https://api.openai.test/v1".into(),
+                ..Default::default()
+            };
+            ai_cfg.add_provider("openai", openai);
+            ai_cfg.add_provider(
+                "local",
+                OpenAiCompatible::new("https://local.llm.test/v1").default_model("llama-3.3"),
+            );
+            ai_cfg.add_provider("resilient", ProviderConfig::failover(["openai", "local"]));
+            config.set(ai_cfg);
+        })
+        .create();
+
+    app.scope(async || {
+        let local_json = json!({
+            "id": "chatcmpl-1",
+            "model": "llama-3.3",
+            "choices": [{
+                "index": 0,
+                "message": { "role": "assistant", "content": "Recovered from connection error!" },
+                "finish_reason": "stop"
+            }],
+            "usage": { "prompt_tokens": 5, "completion_tokens": 4 }
+        });
+
+        let _http_fake = client::fake()
+            .with("https://api.openai.test/v1/responses", client::failed_connection())
+            .with(
+                "https://local.llm.test/v1/chat/completions",
+                client::response().json(&local_json),
+            )
+            .prevent_stray_requests();
+
+        let response = ai::prompt("Test connection failover").await.unwrap();
+        assert_eq!(response.output, "Recovered from connection error!");
+        assert_eq!(response.provider, "local");
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn failover_after_a_tool_step_continues_the_run_on_the_next_provider() {
     use laravel::config::database::ConnectionConfig;
 
