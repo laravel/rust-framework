@@ -488,6 +488,30 @@ async fn the_applications_client_sets_defaults_and_hooks() {
 }
 
 #[tokio::test]
+async fn https_requests_offer_both_http2_and_http1() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("https://{}", listener.local_addr().unwrap());
+    let handshake = async {
+        let (stream, _) = listener.accept().await.unwrap();
+        tokio_rustls::LazyConfigAcceptor::new(rustls::server::Acceptor::default(), stream)
+            .await
+            .unwrap()
+    };
+
+    let app = application();
+    app.scope(async || {
+        let hello = tokio::select! {
+            hello = handshake => hello,
+            result = client::get(url).send() => panic!("request ended before the TLS handshake: {result:?}"),
+        };
+        let protocols: Vec<_> = hello.client_hello().alpn().unwrap().collect();
+        assert!(protocols.contains(&b"h2".as_slice()));
+        assert!(protocols.contains(&b"http/1.1".as_slice()));
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn transport_configuration_controls_redirects_without_bypassing_fakes() {
     let url = serve(
         axum::Router::new()

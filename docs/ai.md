@@ -1136,7 +1136,7 @@ The `laravel::ai::tables!()` migration creates two tables that you can also quer
 
 Free-form text works well for chat replies, but many workflows need structured data your application can branch on or store in a database, like summarizing an incoming support ticket with a confidence score and an optional assignee. Parsing those values out of prose is brittle, so Laravel lets you ask the model for a typed Rust struct instead.
 
-Derive `ai::Schema` on a `Serialize` and `Deserialize` struct and pass it to `output` in `#[ai::agent]`. Laravel generates a strict JSON Schema from your struct, sends it to the model, and parses the reply into your type:
+Derive `ai::Schema` on a `Serialize` and `Deserialize` struct and pass it to `output` in `#[ai::agent]`. Laravel generates a JSON Schema from your struct, sends it to the model, and parses the reply into your type:
 
 ```rust
 use laravel::ai::{self, Schema};

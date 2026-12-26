@@ -9,12 +9,13 @@ use serde_json::{Map, Value, json};
 
 use super::{
     TimeLimit, image_mime_for_format, map_http_error, parse_openai_audio_response, parse_openai_embeddings_response,
-    parse_openai_image_response, parse_openai_transcription_response, push_form_value, require_text_embedding_inputs,
+    parse_openai_image_response, parse_openai_transcription_response, push_form_value, redact_api_key,
+    require_text_embedding_inputs,
 };
 use crate::ai::audio::{AudioProviderResponse, AudioRequest, Voice};
 use crate::ai::config::OpenAiCompatible;
 use crate::ai::embeddings::{EmbeddingProviderResponse, EmbeddingRequest};
-use crate::ai::error::ProviderError;
+use crate::ai::error::{ProviderError, UnsupportedAttachment};
 use crate::ai::image::{ImageProviderResponse, ImageRequest, ImageSize};
 use crate::ai::message::{Attachment, AttachmentSource, ContentPart, FinishReason, Message, Role, Usage};
 use crate::ai::provider::{AudioProvider, EmbeddingProvider, ImageProvider, TextProvider, TranscriptionProvider};
@@ -90,7 +91,7 @@ impl OpenAiCompatibleProvider {
         parse_openai_embeddings_response(&self.name, &request.model, &payload)
     }
 
-    fn build_body(&self, request: &StepRequest, stream: bool) -> Value {
+    fn build_body(&self, request: &StepRequest, stream: bool) -> Result<Value> {
         let mut body = Map::new();
         body.insert("model".into(), json!(request.model));
         body.insert("stream".into(), json!(stream));
@@ -104,7 +105,7 @@ impl OpenAiCompatibleProvider {
         {
             messages.push(json!({ "role": "system", "content": instructions }));
         }
-        messages.extend(encode_messages(&request.messages));
+        messages.extend(encode_messages(&self.name, &request.messages)?);
         body.insert("messages".into(), Value::Array(messages));
 
         if let Some(max_tokens) = request.max_tokens {
@@ -134,17 +135,13 @@ impl OpenAiCompatibleProvider {
                     parameters,
                     strict,
                 } => {
-                    let wire_params = if *strict {
-                        super::normalize_openai_strict_schema(parameters)
-                    } else {
-                        parameters.clone()
-                    };
+                    let (parameters, strict) = super::openai_schema(parameters, *strict);
                     Some(json!({
                         "type": "function",
                         "function": {
                             "name": name,
                             "description": description,
-                            "parameters": wire_params,
+                            "parameters": parameters,
                             "strict": strict,
                         }
                     }))
@@ -169,12 +166,8 @@ impl OpenAiCompatibleProvider {
         {
             let mut inner = Map::new();
             inner.insert("name".into(), json!(name));
-            let wire_schema = if *strict {
-                super::normalize_openai_strict_schema(schema)
-            } else {
-                schema.clone()
-            };
-            inner.insert("schema".into(), wire_schema);
+            let (schema, strict) = super::openai_schema(schema, *strict);
+            inner.insert("schema".into(), schema);
             inner.insert("strict".into(), json!(strict));
             if let Some(desc) = description {
                 inner.insert("description".into(), json!(desc));
@@ -191,7 +184,7 @@ impl OpenAiCompatibleProvider {
             }
         }
 
-        Value::Object(body)
+        Ok(Value::Object(body))
     }
 
     fn prepare_http(&self, request: &StepRequest, body: Value) -> client::PendingRequest {
@@ -376,7 +369,7 @@ impl EmbeddingProvider for OpenAiCompatibleProvider {
 
 impl TextProvider for OpenAiCompatibleProvider {
     async fn stream_step(&self, request: &StepRequest) -> Result<StepStream> {
-        let body = self.build_body(request, true);
+        let body = self.build_body(request, true)?;
         let streamed = self.prepare_http(request, body).stream().await?;
 
         if !streamed.successful() {
@@ -385,7 +378,7 @@ impl TextProvider for OpenAiCompatibleProvider {
         }
 
         let sse = streamed.events();
-        let state = ChatStreamState::new(self.name.clone(), request.model.clone());
+        let state = ChatStreamState::new(self.name.clone(), self.config.api_key.clone(), request.model.clone());
 
         let out = futures_util::stream::unfold(
             (sse, state, Vec::<Result<StepEvent>>::new(), false),
@@ -405,15 +398,15 @@ impl TextProvider for OpenAiCompatibleProvider {
                                 continue;
                             }
                             if data == "[DONE]" {
-                                state.emit_finish(&mut pending_events);
-                                if !pending_events.is_empty() {
-                                    let next = pending_events.remove(0);
-                                    return Some((next, (sse, state, pending_events, true)));
-                                }
-                                return None;
+                                break;
                             }
                             match serde_json::from_str::<Value>(data) {
-                                Ok(payload) => state.handle_chunk(&payload, &mut pending_events),
+                                Ok(payload) => {
+                                    if let Err(err) = state.handle_chunk(&payload, &mut pending_events) {
+                                        pending_events.push(Err(err));
+                                        return Some((pending_events.remove(0), (sse, state, pending_events, true)));
+                                    }
+                                }
                                 Err(error) => {
                                     return Some((
                                         Err(Error::from(ProviderError::new(
@@ -430,18 +423,13 @@ impl TextProvider for OpenAiCompatibleProvider {
                         Some(Err(error)) => {
                             return Some((Err(error.into()), (sse, state, pending_events, true)));
                         }
-                        None => {
-                            if !state.finished {
-                                state.emit_finish(&mut pending_events);
-                                if !pending_events.is_empty() {
-                                    let next = pending_events.remove(0);
-                                    return Some((next, (sse, state, pending_events, true)));
-                                }
-                            }
-                            return None;
-                        }
+                        None if state.raw_finish_reason.is_some() => break,
+                        None => return None,
                     }
                 }
+
+                state.emit_finish(&mut pending_events);
+                Some((pending_events.remove(0), (sse, state, pending_events, true)))
             },
         );
 
@@ -449,7 +437,7 @@ impl TextProvider for OpenAiCompatibleProvider {
     }
 
     async fn generate_step(&self, request: &StepRequest) -> Result<StepResponse> {
-        let body = self.build_body(request, false);
+        let body = self.build_body(request, false)?;
         let response = self.prepare_http(request, body).await?;
         if !response.successful() {
             return Err(self.map_error(&response));
@@ -469,6 +457,7 @@ struct PartialToolCall {
 
 struct ChatStreamState {
     provider: String,
+    api_key: Option<String>,
     model: String,
     response_id: Option<String>,
     text: String,
@@ -479,13 +468,13 @@ struct ChatStreamState {
     text_started: bool,
     reasoning_started: bool,
     calls: Vec<PartialToolCall>,
-    finished: bool,
 }
 
 impl ChatStreamState {
-    fn new(provider: String, model: String) -> Self {
+    fn new(provider: String, api_key: Option<String>, model: String) -> Self {
         Self {
             provider,
+            api_key,
             model,
             response_id: None,
             text: String::new(),
@@ -496,11 +485,10 @@ impl ChatStreamState {
             text_started: false,
             reasoning_started: false,
             calls: Vec::new(),
-            finished: false,
         }
     }
 
-    fn handle_chunk(&mut self, payload: &Value, out: &mut Vec<Result<StepEvent>>) {
+    fn handle_chunk(&mut self, payload: &Value, out: &mut Vec<Result<StepEvent>>) -> Result<()> {
         if let Some(id) = payload.get("id").and_then(Value::as_str) {
             self.response_id = Some(id.to_owned());
         }
@@ -514,8 +502,19 @@ impl ChatStreamState {
             out.push(Ok(StepEvent::Usage(parse_chat_usage(usage))));
         }
 
+        if !payload["error"].is_null() || payload["type"] == "error" {
+            let message = payload
+                .pointer("/error/message")
+                .or_else(|| payload.get("message"))
+                .or_else(|| payload.get("error"))
+                .and_then(Value::as_str)
+                .unwrap_or("Chat Completions stream error");
+            let message = redact_api_key(message, self.api_key.as_deref());
+            return Err(Error::from(ProviderError::new(&self.provider, None, message, true)));
+        }
+
         let Some(choice) = payload.pointer("/choices/0") else {
-            return;
+            return Ok(());
         };
 
         if let Some(delta) = choice.get("delta") {
@@ -565,10 +564,13 @@ impl ChatStreamState {
             }
         }
 
-        if let Some(reason) = choice.get("finish_reason").and_then(Value::as_str) {
+        if let Some(reason) = choice.get("finish_reason").and_then(Value::as_str)
+            && !reason.is_empty()
+        {
             self.raw_finish_reason = Some(reason.to_owned());
             self.finish_reason = map_chat_finish(reason);
         }
+        Ok(())
     }
 
     fn handle_tool_delta(&mut self, tool_delta: &Value, out: &mut Vec<Result<StepEvent>>) {
@@ -629,11 +631,6 @@ impl ChatStreamState {
     }
 
     fn emit_finish(&mut self, out: &mut Vec<Result<StepEvent>>) {
-        if self.finished {
-            return;
-        }
-        self.finished = true;
-
         if self.reasoning_started {
             self.reasoning_started = false;
             out.push(Ok(StepEvent::ReasoningEnd {
@@ -759,7 +756,7 @@ fn content_text(message: &Value) -> Option<String> {
     }
 }
 
-fn encode_messages(messages: &[Message]) -> Vec<Value> {
+fn encode_messages(provider: &str, messages: &[Message]) -> Result<Vec<Value>> {
     let mut out = Vec::new();
     for message in messages {
         match message.role {
@@ -780,8 +777,8 @@ fn encode_messages(messages: &[Message]) -> Vec<Value> {
                             ContentPart::Text { text } if !text.is_empty() => {
                                 parts.push(json!({ "type": "text", "text": text }));
                             }
-                            ContentPart::Attachment(attachment) if attachment.is_image() => {
-                                parts.push(encode_image_part(attachment));
+                            ContentPart::Attachment(attachment) => {
+                                parts.push(encode_attachment_part(provider, attachment)?);
                             }
                             _ => {}
                         }
@@ -818,7 +815,7 @@ fn encode_messages(messages: &[Message]) -> Vec<Value> {
                 out.push(Value::Object(msg));
             }
             Role::Tool => {
-                let mut image_parts = Vec::new();
+                let mut attachments = Vec::new();
                 for result in message.tool_results_iter() {
                     out.push(json!({
                         "role": "tool",
@@ -827,33 +824,56 @@ fn encode_messages(messages: &[Message]) -> Vec<Value> {
                     }));
                     if let ToolOutput::Content(parts) = &result.output {
                         for part in parts {
-                            if let ContentPart::Attachment(attachment) = part
-                                && attachment.is_image()
-                            {
-                                image_parts.push(encode_image_part(attachment));
+                            if let ContentPart::Attachment(attachment) = part {
+                                attachments.push(encode_attachment_part(provider, attachment)?);
                             }
                         }
                     }
                 }
-                // Chat Completions tool messages only accept text; forward images in a follow-up user message.
-                if !image_parts.is_empty() {
-                    out.push(json!({ "role": "user", "content": image_parts }));
+                // Chat Completions tool messages only accept text, so send attachments in a user message...
+                if !attachments.is_empty() {
+                    out.push(json!({ "role": "user", "content": attachments }));
                 }
             }
         }
     }
-    out
+    Ok(out)
 }
 
-fn encode_image_part(attachment: &Attachment) -> Value {
+fn encode_attachment_part(provider: &str, attachment: &Attachment) -> Result<Value> {
+    let is_image = attachment.is_image();
     let url = match &attachment.source {
-        AttachmentSource::Base64 { data } => format!("data:{};base64,{data}", attachment.media_type),
-        AttachmentSource::Url { url } => url.clone(),
+        AttachmentSource::Base64 { data } => {
+            if let Some(subtype) = attachment.media_type_essence().strip_prefix("audio/") {
+                let format = match subtype {
+                    "mpeg" => "mp3",
+                    "x-wav" => "wav",
+                    "mp4" | "x-m4a" => "m4a",
+                    "l16" => "pcm",
+                    other => other,
+                };
+                return Ok(json!({ "type": "input_audio", "input_audio": { "data": data, "format": format } }));
+            }
+            format!("data:{};base64,{data}", attachment.media_type)
+        }
+        AttachmentSource::Url { url } if is_image => url.clone(),
+        AttachmentSource::Url { .. } => {
+            return Err(UnsupportedAttachment::unprocessable(
+                provider,
+                "only images can be attached by URL; attach the file contents instead",
+            ));
+        }
         AttachmentSource::Path { .. } | AttachmentSource::Storage { .. } | AttachmentSource::Upload { .. } => {
             unreachable!("attachments are resolved before provider dispatch")
         }
     };
-    json!({ "type": "image_url", "image_url": { "url": url } })
+
+    if is_image {
+        return Ok(json!({ "type": "image_url", "image_url": { "url": url } }));
+    }
+
+    let filename = attachment.filename.as_deref().unwrap_or("attachment");
+    Ok(json!({ "type": "file", "file": { "filename": filename, "file_data": url } }))
 }
 
 fn encode_tool_choice(choice: &ToolChoice) -> Value {

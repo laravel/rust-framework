@@ -112,6 +112,7 @@ pub(crate) fn compile(driver: Driver, statement: Statement<'_>) -> Result<Sql> {
         sql: String::new(),
         parameters: &mut bindings,
         pending_vectors: Some(&mut pending_vectors),
+        derived: None,
         binding_count: 0,
         embed_as_query: true,
     };
@@ -161,6 +162,7 @@ pub(crate) fn render(driver: Driver, fragment: Fragment<'_>, parameters: &mut dy
         sql: String::new(),
         parameters,
         pending_vectors: None,
+        derived: None,
         binding_count: 0,
         embed_as_query: true,
     };
@@ -199,6 +201,7 @@ struct Compiler<'p> {
     sql: String,
     parameters: &'p mut dyn Parameters,
     pending_vectors: Option<&'p mut Vec<PendingVector>>,
+    derived: Option<Arc<Select>>,
     binding_count: usize,
     embed_as_query: bool,
 }
@@ -264,6 +267,10 @@ impl Compiler<'_> {
 
     /// Everything up to `having`.
     fn select_body(&mut self, query: &Select) -> Result<()> {
+        let outer = self.derived.take();
+        if let SourceKind::Subquery { query, .. } = &query.from.0 {
+            self.derived = Some(Arc::clone(query));
+        }
         self.sql
             .push_str(if query.distinct { "select distinct " } else { "select " });
         if query.columns.is_empty() {
@@ -298,7 +305,10 @@ impl Compiler<'_> {
             self.sql.push_str(" group by ");
             self.list(&query.group_by)?;
         }
-        self.filter(" having ", &query.having)
+        self.filter(" having ", &query.having)?;
+        self.derived = outer;
+
+        Ok(())
     }
 
     /// SQLite rejects parenthesized union members, so it selects from each as a subquery.
@@ -711,11 +721,10 @@ impl Compiler<'_> {
     /// Write the left side of a comparison, and decide how the values compared with it bind.
     fn compared(&mut self, left: &Expr, values: &[&Expr]) -> Result<Operand> {
         let Expr(ExprKind::Json(path)) = left else {
-            let computed = !matches!(left.0, ExprKind::Column(_));
             let operand = match self.driver {
                 Driver::MySql => Operand::CastJson,
                 Driver::MariaDb if values.iter().all(|value| is_json(value)) => Operand::NormalizedJson,
-                Driver::Sqlite if computed => Operand::Numeric,
+                Driver::Sqlite if self.computed(left) => Operand::Numeric,
                 Driver::Postgres | Driver::MariaDb | Driver::Sqlite => Operand::Plain,
             };
             if operand == Operand::NormalizedJson {
@@ -734,6 +743,19 @@ impl Compiler<'_> {
         self.json_read(path, operand == Operand::Jsonb)?;
 
         Ok(operand)
+    }
+
+    // SQLite gives a subquery column the affinity of its underlying expression...
+    fn computed(&self, expr: &Expr) -> bool {
+        let ExprKind::Column(column) = &expr.0 else {
+            return true;
+        };
+
+        self.derived.as_ref().is_some_and(|query| {
+            query.columns.iter().any(|selection| {
+                selection.output_name() == column.named() && !matches!(selection.expr.0, ExprKind::Column(_))
+            })
+        })
     }
 
     fn operand(&mut self, expr: &Expr, operand: Operand) -> Result<()> {
@@ -1873,6 +1895,9 @@ impl Compiler<'_> {
     /// Write an expression between raw SQL, parenthesized when an operator beside it could split it.
     fn raw_operand(&mut self, expr: &Expr) -> Result<()> {
         match &expr.0 {
+            ExprKind::Value(Value::Decimal(_)) if self.driver == Driver::Sqlite => {
+                self.operand(expr, Operand::Numeric)?
+            }
             ExprKind::Value(value) => self.bind(value.clone()),
             ExprKind::Binary(..) | ExprKind::Json(_) | ExprKind::Raw(_) => {
                 self.parenthesized(|compiler| compiler.expr(expr))?;

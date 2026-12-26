@@ -172,6 +172,113 @@ async fn structured_output_schema_validation_and_retry_once() {
     .await;
 }
 
+#[cfg(feature = "database-sqlite")]
+#[tokio::test]
+async fn a_repaired_answer_stores_one_message_with_usage_from_both_attempts() {
+    let app = Application::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_env("DATABASE_URL", "sqlite::memory:")
+        .with_env("DB_MAX_CONNECTIONS", "1")
+        .create();
+
+    app.scope(async || {
+        mod ai_tables {
+            laravel::ai::tables!();
+        }
+        laravel::db::transaction(async |tx| ai_tables::migrate(tx).await)
+            .await
+            .unwrap();
+
+        let rejected = r#"{"priority":"urgent","confidence":250,"summary":"Outage"}"#;
+        let accepted = r#"{"priority":"urgent","confidence":95,"summary":"Database outage"}"#;
+        let _fake = ai::fake().script::<TriageAgent>([
+            Reply::text(rejected),
+            Reply::text(accepted).with_usage(Usage {
+                input_tokens: 30,
+                output_tokens: 5,
+                ..Usage::default()
+            }),
+        ]);
+
+        let response = TriageAgent
+            .for_user(("users", 1))
+            .prompt("Prod DB is down")
+            .prepare_step(move |step| async move {
+                if step.number == 1 {
+                    assert_eq!(step.messages[1].text(), rejected);
+                    assert_eq!(step.messages[2].role, ai::Role::User);
+                }
+                Ok(step)
+            })
+            .await
+            .unwrap();
+        assert_eq!(response.steps.len(), 2);
+        assert_eq!(response.steps[0].text, rejected);
+        assert_eq!(response.steps[1].text, accepted);
+        assert_eq!(response.usage, response.steps[0].usage.merge(&response.steps[1].usage));
+
+        #[derive(Debug, laravel::db::FromRow)]
+        struct Answer {
+            content: String,
+            usage: String,
+        }
+        let answers = laravel::db::table("agent_conversation_messages")
+            .filter(laravel::db::col("role").eq("assistant"))
+            .get::<Answer>()
+            .await
+            .unwrap();
+        assert_eq!(answers.len(), 1, "{answers:?}");
+        assert_eq!(answers[0].content, accepted);
+        assert_eq!(
+            serde_json::from_str::<Usage>(&answers[0].usage).unwrap(),
+            response.usage
+        );
+        assert_eq!(response.messages.len(), 2);
+        assert_eq!(response.messages[1].text(), accepted);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn openai_accepts_null_for_defaulted_fields_and_optional_enums() {
+    #[derive(Debug, Serialize, Deserialize, Schema)]
+    struct Ticket {
+        #[serde(default)]
+        tags: Vec<String>,
+        priority: Option<Priority>,
+    }
+
+    test_app()
+        .scope(async || {
+            let http = client::fake()
+                .with(
+                    "https://openai.test/v1/responses",
+                    client::response().json(json!({
+                        "output": [{"type": "message", "content": [{
+                            "type": "output_text", "text": r#"{"tags":null,"priority":null}"#
+                        }]}]
+                    })),
+                )
+                .prevent_stray_requests();
+
+            let response = ai::agent("Classify tickets.")
+                .output::<Ticket>()
+                .provider(OpenAi::with_api_key("key").base_url("https://openai.test/v1"))
+                .prompt("How do I update my card?")
+                .await
+                .unwrap();
+
+            assert!(response.output.tags.is_empty());
+            assert_eq!(response.output.priority, None);
+            let body: Value = serde_json::from_slice(http.recorded()[0].0.body()).unwrap();
+            assert_eq!(
+                body["text"]["format"]["schema"]["properties"]["priority"]["enum"],
+                json!(["low", "normal", "urgent", null])
+            );
+        })
+        .await;
+}
+
 #[tokio::test]
 async fn ad_hoc_agent_with_structured_output() {
     let app = test_app();
@@ -768,6 +875,55 @@ async fn tool_approvals_pause_edit_reject_and_mismatch() {
         );
     })
     .await;
+}
+
+#[cfg(feature = "database-sqlite")]
+#[tokio::test]
+async fn answering_a_tool_approval_completes_the_paused_assistant_message() -> Result<()> {
+    use laravel::db;
+
+    mod tables {
+        laravel::ai::tables!();
+    }
+
+    let app = Application::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_envs([("DATABASE_URL", "sqlite::memory:"), ("DB_MAX_CONNECTIONS", "1")])
+        .create();
+
+    app.scope(async || {
+        db::transaction(async |tx| tables::migrate(tx).await).await?;
+        let billing = || RefundAgent::default().for_user(("users", 1));
+
+        for decision in [
+            Decisions::approve_all(),
+            Decisions::reject_all("No."),
+            Decisions::reject_all(""),
+        ] {
+            let _fake = ai::fake()
+                .script::<RefundAgent>([Reply::call(
+                    "issue_refund",
+                    json!({ "order_id": 42, "amount_cents": 12_000 }),
+                )])
+                .reply::<RefundAgent>("Done.");
+            let paused = billing().prompt("Refund order #42").await?;
+            let conversation = paused.conversation_id.unwrap();
+            let assistant = db::table("agent_conversation_messages")
+                .filter(db::col("conversation_id").eq(conversation.as_str()))
+                .filter(db::col("role").eq("assistant"))
+                .order_by(db::col("id").asc());
+
+            assert_eq!(
+                assistant.value::<String>("status").await?.as_deref(),
+                Some("awaiting_approval")
+            );
+            billing().resume(&conversation).approvals(decision).await?;
+            assert_eq!(assistant.value::<String>("status").await?.as_deref(), Some("completed"));
+        }
+
+        Ok(())
+    })
+    .await
 }
 
 #[tokio::test]
@@ -1966,6 +2122,71 @@ async fn token_usage_reporting_matches_provider_and_protocol_contracts() {
 }
 
 #[tokio::test]
+async fn openai_chooses_strict_mode_per_schema() {
+    #[derive(Debug, Serialize, Deserialize, Schema)]
+    struct Product {
+        options: Option<std::collections::HashMap<String, String>>,
+    }
+
+    test_app()
+        .scope(async || {
+            let url = "https://schema.test/v1";
+            let text = r#"{"options":{"size":"M"}}"#;
+            let http = client::fake()
+                .with(
+                    "https://schema.test/v1/responses",
+                    client::response().json(json!({
+                        "status": "completed",
+                        "output": [{ "type": "message", "content": [{ "type": "output_text", "text": text }] }],
+                    })),
+                )
+                .with(
+                    "https://schema.test/v1/chat/completions",
+                    client::response().json(json!({
+                        "choices": [{ "message": { "content": text }, "finish_reason": "stop" }],
+                    })),
+                )
+                .prevent_stray_requests();
+
+            let providers: [ProviderTarget; 2] = [
+                OpenAi::with_api_key("key").base_url(url).into(),
+                OpenAiCompatible::new(url).default_model("llama-3.3").into(),
+            ];
+            for provider in providers {
+                let filter = json!({ "type": "object", "properties": { "value": {} } });
+                let checkout = json!({ "type": "object", "properties": {} });
+                ai::prompt("Find a shirt in size M.")
+                    .provider(provider)
+                    .output::<Product>()
+                    .tool(Tool::client("filter", "Filter products.", filter).strict(true))
+                    .tool(Tool::client("checkout", "Check out.", checkout).strict(true))
+                    .await
+                    .unwrap();
+            }
+
+            http.assert_sent_count(2);
+            for (request, _) in http.recorded() {
+                let body: Value = serde_json::from_slice(request.body()).unwrap();
+                let (format, filter, checkout) = if let Some(text) = body.get("text") {
+                    (&text["format"], &body["tools"][0], &body["tools"][1])
+                } else {
+                    (
+                        &body["response_format"]["json_schema"],
+                        &body["tools"][0]["function"],
+                        &body["tools"][1]["function"],
+                    )
+                };
+                assert_eq!(format["strict"], false);
+                assert_eq!(format["schema"], Product::schema());
+                assert_eq!(filter["strict"], false);
+                assert_eq!(checkout["strict"], true);
+                assert_eq!(checkout["parameters"]["additionalProperties"], false);
+            }
+        })
+        .await;
+}
+
+#[tokio::test]
 async fn openai_responses_wire_adapter_and_provider_failover() {
     let app = Application::configure()
         .for_testing(env!("CARGO_MANIFEST_DIR"))
@@ -2040,6 +2261,47 @@ async fn openai_responses_wire_adapter_and_provider_failover() {
         assert_eq!(streamed.usage.output_tokens, 4);
     })
     .await;
+}
+
+#[tokio::test]
+async fn openai_refusals_keep_their_text_and_skip_structured_output_repair() {
+    let reply = json!({
+        "status": "completed",
+        "output": [{"type": "message", "content": [{"type": "refusal", "refusal": "I can't help."}]}],
+    });
+    let events = [
+        json!({"type": "response.refusal.delta", "delta": "I can't"}),
+        json!({"type": "response.refusal.delta", "delta": " help."}),
+        json!({"type": "response.refusal.done", "refusal": "I can't help."}),
+        json!({"type": "response.completed", "response": reply}),
+    ];
+
+    test_app()
+        .scope(async || {
+            let http = client::fake()
+                .with(
+                    "https://api.openai.test/v1/responses",
+                    client::sequence()
+                        .push(reply.clone())
+                        .push(events.map(|event| format!("data: {event}\n\n")).concat())
+                        .when_empty(reply),
+                )
+                .prevent_stray_requests();
+            let provider = OpenAi::with_api_key("key").base_url("https://api.openai.test/v1");
+            let prompt = || ai::prompt("Classify this ticket").provider(provider.clone());
+
+            for response in [prompt().await.unwrap(), prompt().stream().finish().await.unwrap()] {
+                assert_eq!(response.text, "I can't help.");
+                assert_eq!(response.finish_reason, ai::FinishReason::ContentFilter);
+            }
+
+            let error = prompt().output::<TicketTriage>().await.unwrap_err();
+            let invalid = error.downcast_ref::<ai::InvalidOutput>().unwrap();
+            assert!(invalid.reason.contains("refused"));
+            assert!(invalid.reason.contains("I can't help."));
+            http.assert_sent_count(3);
+        })
+        .await;
 }
 
 #[tokio::test]
@@ -2507,6 +2769,54 @@ async fn laravel_cloud_gateway_routes_anthropic_and_open_responses_and_enforces_
 }
 
 #[tokio::test]
+async fn web_search_domain_filters() {
+    test_app()
+        .scope(async || {
+            let allowed = ai::tools::web_search().allow_domains(["rust-lang.org", "docs.rs"]);
+            let blocked = ai::ProviderTool::WebSearch {
+                max_uses: None,
+                allowed_domains: vec![],
+                blocked_domains: vec!["example.com".into()],
+            };
+            let openai = ProviderTarget::from(OpenAi::with_api_key("key"));
+            let xai = ProviderTarget::from(laravel::config::ai::Xai::with_api_key("key"));
+
+            for (provider, blocked_key) in [(openai, "blocked_domains"), (xai, "excluded_domains")] {
+                for (search, filters) in [
+                    (
+                        allowed.clone(),
+                        json!({ "allowed_domains": ["rust-lang.org", "docs.rs"] }),
+                    ),
+                    (blocked.clone(), json!({ (blocked_key): ["example.com"] })),
+                ] {
+                    let http = client::fake().with("*", json!({ "status": "completed", "output": [] }));
+                    ai::prompt("What changed in Rust?")
+                        .provider(provider.clone())
+                        .tool(search)
+                        .await
+                        .unwrap();
+                    assert_eq!(
+                        http.sent()[0].data()["tools"],
+                        json!([{ "type": "web_search", "filters": filters }])
+                    );
+                }
+            }
+
+            let http = client::fake();
+            for search in [allowed, blocked] {
+                let error = ai::prompt("What changed in Rust?")
+                    .provider(Gemini::with_api_key("key"))
+                    .tool(search)
+                    .await
+                    .unwrap_err();
+                assert!(error.to_string().contains("domain"), "{error}");
+            }
+            http.assert_nothing_sent();
+        })
+        .await;
+}
+
+#[tokio::test]
 async fn gemini_interactions_wire_adapter_handles_json_sse_tools_citations_and_errors() {
     #[derive(Debug, Schema, Serialize, Deserialize, PartialEq)]
     struct WeatherReport {
@@ -2825,17 +3135,36 @@ async fn streams_cut_off_before_the_provider_finishes_fail_the_step() {
         "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_1\",\"model\":\"gpt-6.2-sol\"}}\n\n",
         "data: {\"type\":\"response.output_text.delta\",\"item_id\":\"msg_1\",\"delta\":\"The capital of\"}\n\n",
     );
+    let anthropic_call = concat!(
+        "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"call_1\",\"name\":\"refund_order\"}}\n\n",
+        "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+        "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"}}\n\n",
+    );
+    let compatible_text =
+        "data: {\"choices\":[{\"delta\":{\"content\":\"The capital of\"},\"finish_reason\":null}]}\n\n";
 
     test_app()
         .scope(async || {
             let _http = client::fake()
                 .with("https://gemini.cut.test/*", client::response().body(gemini_call))
                 .with("https://openai.cut.test/*", client::response().body(openai_text))
+                .with("https://anthropic.cut.test/*", client::response().body(anthropic_call))
+                .with(
+                    "https://compatible.cut.test/*",
+                    client::response().body(compatible_text),
+                )
                 .prevent_stray_requests();
             let gemini = Gemini::with_api_key("key").base_url("https://gemini.cut.test/v1beta");
             let openai = OpenAi::with_api_key("key").base_url("https://openai.cut.test/v1");
+            let anthropic = Anthropic::with_api_key("key").base_url("https://anthropic.cut.test/v1");
+            let compatible = OpenAiCompatible::new("https://compatible.cut.test/v1").default_model("llama-3.3");
 
-            for provider in [ProviderTarget::from(gemini), ProviderTarget::from(openai)] {
+            for provider in [
+                ProviderTarget::from(gemini),
+                openai.into(),
+                anthropic.into(),
+                compatible.into(),
+            ] {
                 let mut stream = ai::prompt("Hi").tool(refund_order::tool()).provider(provider).stream();
                 let mut error = None;
                 while let Some(event) = stream.next().await {
@@ -5476,6 +5805,56 @@ async fn openai_embeddings_base64_wire_ordering_headers_and_options() {
 }
 
 #[tokio::test]
+async fn openai_compatible_sends_inline_attachments_and_rejects_remote_files() {
+    test_app()
+        .scope(async || {
+            let http = client::fake()
+                .with(
+                    "https://llm.test/v1/chat/completions",
+                    client::response().json(json!({
+                        "choices": [{ "message": { "content": "They match." }, "finish_reason": "stop" }],
+                    })),
+                )
+                .prevent_stray_requests();
+            let provider = || OpenAiCompatible::new("https://llm.test/v1").default_model("llama-3.3");
+
+            ai::prompt("Compare the invoice and voice note.")
+                .attach(ai::Attachment::from_bytes(b"%PDF", "application/pdf").name("invoice.pdf"))
+                .attach(ai::Attachment::from_bytes(b"ID3", "audio/mpeg"))
+                .provider(provider())
+                .await
+                .unwrap();
+
+            let body: Value = serde_json::from_slice(http.sent()[0].body()).unwrap();
+            assert_eq!(
+                body["messages"][0]["content"],
+                json!([
+                    { "type": "text", "text": "Compare the invoice and voice note." },
+                    {
+                        "type": "file",
+                        "file": { "filename": "invoice.pdf", "file_data": "data:application/pdf;base64,JVBERg==" }
+                    },
+                    { "type": "input_audio", "input_audio": { "format": "mp3", "data": "SUQz" } },
+                ])
+            );
+
+            let err = ai::prompt("Read the invoice.")
+                .attach(ai::Attachment::from_url(
+                    "https://example.com/invoice.pdf",
+                    "application/pdf",
+                ))
+                .provider(provider())
+                .stream()
+                .finish()
+                .await
+                .unwrap_err();
+            assert!(err.is::<ai::UnsupportedAttachment>(), "unexpected error: {err:?}");
+            http.assert_sent_count(1);
+        })
+        .await;
+}
+
+#[tokio::test]
 async fn openai_compatible_embeddings_omits_dimensions_by_default() {
     let app = Application::configure()
         .for_testing(env!("CARGO_MANIFEST_DIR"))
@@ -7548,6 +7927,38 @@ async fn transcription_openai_gemini_eleven_and_failover() {
 }
 
 #[tokio::test]
+async fn stored_audio_and_transcription_uploads_use_the_media_extension() {
+    let app = test_app();
+    app.scope(async || {
+        let _local = laravel::storage::fake("local");
+        let http = client::fake()
+            .with("https://openai.test/v1/audio/transcriptions", |_: &client::Request| {
+                client::response().json(json!({ "text": "ok" }))
+            })
+            .prevent_stray_requests();
+
+        for (mime, extension) in [
+            ("audio/aac", "aac"),
+            ("Audio/WebM;codecs=opus", "webm"),
+            ("audio/unknown", "bin"),
+        ] {
+            let _audio = ai::fake_audio().reply_with_mime(b"speech", mime);
+            let speech = ai::audio("Welcome.").await.unwrap();
+            let path = speech.store("clips").await.unwrap();
+
+            ai::transcribe(ai::Attachment::from_bytes(speech.bytes(), speech.mime_type()))
+                .provider(OpenAi::with_api_key("test").base_url("https://openai.test/v1"))
+                .await
+                .unwrap();
+
+            assert!(path.ends_with(&format!(".{extension}")), "stored {mime} as {path}");
+            http.assert_sent(|req| req.files()[0].file_name() == format!("audio.{extension}"));
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn transcription_strips_mime_parameters_for_filename_and_part_type() {
     let app = Application::configure()
         .for_testing(env!("CARGO_MANIFEST_DIR"))
@@ -8812,72 +9223,50 @@ async fn a_step_that_ends_while_its_tools_run_leaves_no_unanswered_calls() {
 }
 
 #[tokio::test]
-async fn anthropic_reasoning_none_preserves_sampling_params_on_supported_models() {
+async fn anthropic_thinking_and_sampling_follow_the_model_version_and_reasoning_effort() {
+    use ReasoningEffort as Effort;
+
     let app = test_app();
 
     app.scope(async || {
-        let reply = json!({
-            "id": "msg_1",
-            "model": "claude-sonnet-4-6",
-            "content": [{ "type": "text", "text": "ok" }],
-            "stop_reason": "end_turn",
-            "usage": { "input_tokens": 5, "output_tokens": 2 }
-        });
-
         let http_fake = client::fake()
             .with(
                 "https://sampling.anthropic.test/v1/messages",
-                client::response().json(&reply),
+                anthropic_reply("end_turn", &json!([{ "type": "text", "text": "ok" }])),
             )
             .prevent_stray_requests();
 
-        let provider = || Anthropic::with_api_key("sk-ant-test").base_url("https://sampling.anthropic.test/v1");
-
-        ai::prompt("Classify this ticket.")
-            .provider(provider())
-            .model("claude-sonnet-4-6")
-            .reasoning(ReasoningEffort::None)
-            .temperature(0.0)
-            .top_p(0.5)
-            .await
-            .unwrap();
-
-        ai::prompt("Think through this ticket.")
-            .provider(provider())
-            .model("claude-sonnet-4-6")
-            .reasoning(ReasoningEffort::High)
-            .temperature(0.0)
-            .top_p(0.5)
-            .await
-            .unwrap();
-
-        for model in ["claude-opus-4-7", "claude-opus-4-8"] {
+        let budget = json!({ "type": "enabled", "budget_tokens": 10240 });
+        let disabled = json!({ "type": "disabled" });
+        let adaptive = json!({ "type": "adaptive" });
+        for (model, effort, thinking, sampling) in [
+            ("claude-sonnet-4-20250514", Effort::High, &budget, false),
+            ("anthropic/claude-sonnet-4.5", Effort::High, &budget, false),
+            ("claude-haiku-4-5-20251001", Effort::ProviderDefault, &Value::Null, true),
+            ("claude-sonnet-4-6", Effort::None, &disabled, true),
+            ("claude-sonnet-4-6", Effort::High, &adaptive, false),
+            ("claude-opus-4-7", Effort::None, &disabled, false),
+            ("claude-opus-4-8", Effort::None, &disabled, false),
+            (
+                "us.anthropic.claude-opus-5-6-v1:0",
+                Effort::ProviderDefault,
+                &Value::Null,
+                false,
+            ),
+        ] {
             ai::prompt("Classify this ticket.")
-                .provider(provider())
+                .provider(Anthropic::with_api_key("sk-ant-test").base_url("https://sampling.anthropic.test/v1"))
                 .model(model)
-                .reasoning(ReasoningEffort::None)
+                .reasoning(effort)
                 .temperature(0.0)
                 .top_p(0.5)
                 .await
                 .unwrap();
-        }
 
-        let recorded = http_fake.recorded();
-        let none_body: Value = serde_json::from_slice(recorded[0].0.body()).unwrap();
-        assert_eq!(none_body["thinking"], json!({ "type": "disabled" }));
-        assert_eq!(none_body["temperature"], json!(0.0));
-        assert_eq!(none_body["top_p"], json!(0.5));
-
-        let high_body: Value = serde_json::from_slice(recorded[1].0.body()).unwrap();
-        assert_eq!(high_body["thinking"], json!({ "type": "adaptive" }));
-        assert!(high_body.get("temperature").is_none());
-        assert!(high_body.get("top_p").is_none());
-
-        for (index, model) in [(2, "claude-opus-4-7"), (3, "claude-opus-4-8")] {
-            let body: Value = serde_json::from_slice(recorded[index].0.body()).unwrap();
-            assert_eq!(body["thinking"], json!({ "type": "disabled" }), "{model}");
-            assert!(body.get("temperature").is_none(), "{model} must omit temperature");
-            assert!(body.get("top_p").is_none(), "{model} must omit top_p");
+            let body: Value = serde_json::from_slice(http_fake.sent().last().unwrap().body()).unwrap();
+            assert_eq!(&body["thinking"], thinking, "{model}");
+            assert_eq!(body.get("temperature"), sampling.then_some(&json!(0.0)), "{model}");
+            assert_eq!(body.get("top_p"), sampling.then_some(&json!(0.5)), "{model}");
         }
     })
     .await;

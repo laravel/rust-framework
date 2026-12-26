@@ -34,6 +34,7 @@ pub(crate) struct OpenAiProvider {
     extra_headers: BTreeMap<String, String>,
     laravel_cloud_errors: bool,
     api_key_env: &'static str,
+    blocked_domains_key: &'static str,
 }
 
 impl OpenAiProvider {
@@ -45,6 +46,7 @@ impl OpenAiProvider {
             extra_headers: BTreeMap::new(),
             laravel_cloud_errors: false,
             api_key_env: "OPENAI_API_KEY",
+            blocked_domains_key: "blocked_domains",
         }
     }
 
@@ -56,6 +58,7 @@ impl OpenAiProvider {
             extra_headers,
             laravel_cloud_errors: true,
             api_key_env: "LARAVEL_CLOUD_MODEL_GATEWAY_API_KEY",
+            blocked_domains_key: "blocked_domains",
         }
     }
 
@@ -67,6 +70,7 @@ impl OpenAiProvider {
             extra_headers,
             laravel_cloud_errors: false,
             api_key_env: "XAI_API_KEY",
+            blocked_domains_key: "excluded_domains",
         }
     }
 
@@ -182,7 +186,7 @@ impl OpenAiProvider {
         }
 
         if !request.tools.is_empty() {
-            let tools = encode_tools(&request.tools);
+            let tools = encode_tools(&request.tools, self.blocked_domains_key);
             if !tools.is_empty() {
                 body.insert("tools".into(), Value::Array(tools));
             }
@@ -202,12 +206,8 @@ impl OpenAiProvider {
             let mut format = Map::new();
             format.insert("type".into(), json!("json_schema"));
             format.insert("name".into(), json!(name));
-            let wire_schema = if *strict {
-                super::normalize_openai_strict_schema(schema)
-            } else {
-                schema.clone()
-            };
-            format.insert("schema".into(), wire_schema);
+            let (schema, strict) = super::openai_schema(schema, *strict);
+            format.insert("schema".into(), schema);
             format.insert("strict".into(), json!(strict));
             if let Some(desc) = description {
                 format.insert("description".into(), json!(desc));
@@ -610,6 +610,7 @@ struct OpenAiStreamState {
     raw_usage: Value,
     finish_reason: FinishReason,
     raw_finish_reason: Option<String>,
+    refused: bool,
     text_started: bool,
     reasoning_started: bool,
     pending_calls: BTreeMap<String, (String, String, String)>,
@@ -630,6 +631,7 @@ impl OpenAiStreamState {
             raw_usage: Value::Null,
             finish_reason: FinishReason::Stop,
             raw_finish_reason: None,
+            refused: false,
             text_started: false,
             reasoning_started: false,
             pending_calls: BTreeMap::new(),
@@ -649,7 +651,8 @@ impl OpenAiStreamState {
                     }
                 }
             }
-            "response.output_text.delta" => {
+            "response.output_text.delta" | "response.refusal.delta" => {
+                self.refused |= kind == "response.refusal.delta";
                 let id = payload
                     .get("item_id")
                     .and_then(Value::as_str)
@@ -666,7 +669,7 @@ impl OpenAiStreamState {
                     delta: delta.to_owned(),
                 }));
             }
-            "response.output_text.done" => {
+            "response.output_text.done" | "response.refusal.done" => {
                 if self.text_started {
                     let id = payload
                         .get("item_id")
@@ -794,7 +797,8 @@ impl OpenAiStreamState {
                     let status = resp.get("status").and_then(Value::as_str).unwrap_or("completed");
                     let incomplete_reason = resp.pointer("/incomplete_details/reason").and_then(Value::as_str);
                     self.raw_finish_reason = incomplete_reason.or(Some(status)).map(str::to_owned);
-                    self.finish_reason = map_openai_finish(status, incomplete_reason, !self.tool_calls.is_empty());
+                    self.finish_reason =
+                        map_openai_finish(status, incomplete_reason, !self.tool_calls.is_empty(), self.refused);
                 }
                 self.emit_finish(out);
             }
@@ -842,6 +846,7 @@ impl OpenAiStreamState {
 
 fn parse_response(provider: &str, fallback_model: &str, payload: &Value) -> StepResponse {
     let mut text = String::new();
+    let mut refused = false;
     let mut reasoning = String::new();
     let mut tool_calls = Vec::new();
     let mut replay_blocks = Vec::new();
@@ -853,7 +858,11 @@ fn parse_response(provider: &str, fallback_model: &str, payload: &Value) -> Step
                 "message" => {
                     if let Some(parts) = item.get("content").and_then(Value::as_array) {
                         for part in parts {
-                            if matches!(part.get("type").and_then(Value::as_str), Some("output_text" | "text")) {
+                            let kind = part.get("type").and_then(Value::as_str);
+                            if kind == Some("refusal") {
+                                refused = true;
+                                text.push_str(part["refusal"].as_str().unwrap_or_default());
+                            } else if matches!(kind, Some("output_text" | "text")) {
                                 if let Some(t) = part.get("text").and_then(Value::as_str) {
                                     text.push_str(t);
                                 }
@@ -904,7 +913,7 @@ fn parse_response(provider: &str, fallback_model: &str, payload: &Value) -> Step
     let response_id = payload.get("id").and_then(Value::as_str).map(str::to_owned);
     let status = payload.get("status").and_then(Value::as_str).unwrap_or("completed");
     let incomplete_reason = payload.pointer("/incomplete_details/reason").and_then(Value::as_str);
-    let finish_reason = map_openai_finish(status, incomplete_reason, !tool_calls.is_empty());
+    let finish_reason = map_openai_finish(status, incomplete_reason, !tool_calls.is_empty(), refused);
 
     StepResponse {
         text,
@@ -1047,7 +1056,7 @@ fn encode_tool_output(output: &ToolOutput) -> Value {
     Value::Array(content)
 }
 
-fn encode_tools(tools: &[ToolDefinition]) -> Vec<Value> {
+fn encode_tools(tools: &[ToolDefinition], blocked_domains_key: &str) -> Vec<Value> {
     let mut out = Vec::new();
     for tool in tools {
         match tool {
@@ -1057,21 +1066,28 @@ fn encode_tools(tools: &[ToolDefinition]) -> Vec<Value> {
                 parameters,
                 strict,
             } => {
-                let wire_params = if *strict {
-                    super::normalize_openai_strict_schema(parameters)
-                } else {
-                    parameters.clone()
-                };
+                let (parameters, strict) = super::openai_schema(parameters, *strict);
                 out.push(json!({
                     "type": "function",
                     "name": name,
                     "description": description,
-                    "parameters": wire_params,
+                    "parameters": parameters,
                     "strict": strict,
                 }));
             }
-            ToolDefinition::Provider(ProviderTool::WebSearch { .. }) => {
-                out.push(json!({ "type": "web_search_preview" }));
+            ToolDefinition::Provider(ProviderTool::WebSearch {
+                allowed_domains,
+                blocked_domains,
+                ..
+            }) => {
+                let mut search = json!({ "type": "web_search" });
+                if !allowed_domains.is_empty() {
+                    search["filters"]["allowed_domains"] = json!(allowed_domains);
+                }
+                if !blocked_domains.is_empty() {
+                    search["filters"][blocked_domains_key] = json!(blocked_domains);
+                }
+                out.push(search);
             }
             ToolDefinition::Provider(ProviderTool::FileSearch { store_ids }) => {
                 out.push(json!({ "type": "file_search", "vector_store_ids": store_ids }));
@@ -1134,11 +1150,17 @@ fn parse_openai_usage(raw: &Value) -> Usage {
     }
 }
 
-fn map_openai_finish(status: &str, incomplete_reason: Option<&str>, has_tool_calls: bool) -> FinishReason {
+fn map_openai_finish(
+    status: &str,
+    incomplete_reason: Option<&str>,
+    has_tool_calls: bool,
+    refused: bool,
+) -> FinishReason {
     match (status, incomplete_reason) {
         (_, Some("max_output_tokens")) => FinishReason::Length,
         _ if has_tool_calls => FinishReason::ToolCalls,
         (_, Some("content_filter")) => FinishReason::ContentFilter,
+        ("completed", _) if refused => FinishReason::ContentFilter,
         ("completed", _) => FinishReason::Stop,
         ("cancelled", _) => FinishReason::Cancelled,
         ("failed", _) => FinishReason::Error,

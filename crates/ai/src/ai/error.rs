@@ -133,11 +133,11 @@ impl ProviderError {
     }
 }
 
-/// The model's structured reply could not be parsed or failed schema validation.
+/// The model refused the request or returned structured output that failed parsing or validation.
 #[derive(Debug, Clone, thiserror::Error)]
 #[error("structured output failed validation: {reason}")]
 pub struct InvalidOutput {
-    /// Why parsing or validation failed.
+    /// The refusal message or the reason parsing or validation failed.
     pub reason: String,
     /// Raw text returned by the model.
     pub raw_text: String,

@@ -7,6 +7,7 @@ use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::media::{extension_for_mime, mime_essence};
 use super::tool::{ToolCall, ToolOutput, ToolResult};
 use crate::error::ErrorContext as _;
 use crate::{Error, Result};
@@ -216,7 +217,9 @@ impl Message {
                 }
 
                 let name = attachment.filename.as_deref().unwrap_or("file");
-                tracing::warn!(attachment = name, %error, "a stored conversation's attachment no longer exists");
+                crate::foundation::telemetry::logging(&error, || {
+                    tracing::warn!(attachment = name, %error, "a stored conversation's attachment no longer exists");
+                });
                 let text = format!("[The attachment `{name}` is no longer available.]");
                 *part = ContentPart::Text { text };
             }
@@ -489,46 +492,15 @@ impl Attachment {
         }
     }
 
-    /// Return the normalized MIME essence (`type/subtype`), stripping any `;...` parameters.
-    pub(crate) fn media_type_essence(&self) -> String {
-        self.media_type
-            .split(';')
-            .next()
-            .unwrap_or("")
-            .trim()
-            .to_ascii_lowercase()
-    }
-
-    /// Resolve a display filename with an extension matching `media_type` when none was supplied.
-    pub(crate) fn resolved_filename(&self, fallback_stem: &str) -> String {
-        if let Some(name) = self.filename.as_deref().filter(|n| !n.is_empty()) {
-            return name.to_owned();
-        }
-        let ext = match self.media_type_essence().as_str() {
-            "image/png" => "png",
-            "image/jpeg" | "image/jpg" => "jpg",
-            "image/webp" => "webp",
-            "image/gif" => "gif",
-            "audio/mpeg" | "audio/mp3" => "mp3",
-            "audio/wav" | "audio/x-wav" => "wav",
-            "audio/ogg" => "ogg",
-            "audio/mp4" | "audio/m4a" | "audio/x-m4a" => "m4a",
-            "audio/flac" => "flac",
-            "audio/webm" => "webm",
-            "audio/opus" => "opus",
-            "video/mp4" => "mp4",
-            "video/webm" => "webm",
-            _ => "bin",
-        };
-        format!("{fallback_stem}.{ext}")
-    }
-
     /// Build a multipart upload part with a resolved filename and parameter-free MIME type.
     pub(crate) fn multipart_part(&self, fallback_stem: &str) -> Result<crate::http::client::Attachment> {
         let bytes = self.raw_bytes()?;
-        let filename = self.resolved_filename(fallback_stem);
+        let mime = mime_essence(&self.media_type);
+        let filename = match self.filename.as_deref() {
+            Some(name) if !name.is_empty() => name.to_owned(),
+            _ => format!("{fallback_stem}.{}", extension_for_mime(&mime)),
+        };
         let mut part = crate::http::client::Attachment::from_data(bytes, filename);
-        let mime = self.media_type_essence();
         if !mime.is_empty() {
             part = part.mime(mime);
         }
@@ -573,7 +545,7 @@ impl Attachment {
     /// Whether this attachment's MIME type is an image (`image/*`).
     #[must_use]
     pub fn is_image(&self) -> bool {
-        self.media_type_essence().starts_with("image/")
+        mime_essence(&self.media_type).starts_with("image/")
     }
 }
 
