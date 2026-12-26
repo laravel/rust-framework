@@ -240,6 +240,46 @@ async fn a_repaired_answer_stores_one_message_with_usage_from_both_attempts() {
 }
 
 #[tokio::test]
+async fn openai_accepts_null_for_defaulted_fields_and_optional_enums() {
+    #[derive(Debug, Serialize, Deserialize, Schema)]
+    struct Ticket {
+        #[serde(default)]
+        tags: Vec<String>,
+        priority: Option<Priority>,
+    }
+
+    test_app()
+        .scope(async || {
+            let http = client::fake()
+                .with(
+                    "https://openai.test/v1/responses",
+                    client::response().json(json!({
+                        "output": [{"type": "message", "content": [{
+                            "type": "output_text", "text": r#"{"tags":null,"priority":null}"#
+                        }]}]
+                    })),
+                )
+                .prevent_stray_requests();
+
+            let response = ai::agent("Classify tickets.")
+                .output::<Ticket>()
+                .provider(OpenAi::with_api_key("key").base_url("https://openai.test/v1"))
+                .prompt("How do I update my card?")
+                .await
+                .unwrap();
+
+            assert!(response.output.tags.is_empty());
+            assert_eq!(response.output.priority, None);
+            let body: Value = serde_json::from_slice(http.recorded()[0].0.body()).unwrap();
+            assert_eq!(
+                body["text"]["format"]["schema"]["properties"]["priority"]["enum"],
+                json!(["low", "normal", "urgent", null])
+            );
+        })
+        .await;
+}
+
+#[tokio::test]
 async fn ad_hoc_agent_with_structured_output() {
     let app = test_app();
     app.scope(async || {

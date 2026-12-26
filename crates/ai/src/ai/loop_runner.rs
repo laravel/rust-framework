@@ -1938,12 +1938,20 @@ fn parse_output<O: Schema + DeserializeOwned + 'static>(raw_text: &str) -> Resul
     }
 
     let cleaned = strip_json_fence(raw_text);
-    let parsed: O = serde_json::from_str(cleaned).map_err(|error| {
-        Error::from(InvalidOutput {
-            reason: error.to_string(),
-            raw_text: raw_text.to_owned(),
+    let parsed: O = serde_json::from_str(cleaned)
+        .or_else(|error| {
+            if error.is_data() {
+                super::schema::with_defaults(serde_json::from_str(cleaned)?, error)
+            } else {
+                Err(error)
+            }
         })
-    })?;
+        .map_err(|error| {
+            Error::from(InvalidOutput {
+                reason: error.to_string(),
+                raw_text: raw_text.to_owned(),
+            })
+        })?;
 
     if let Err(errors) = parsed.validate() {
         return Err(Error::from(InvalidOutput {

@@ -69,7 +69,13 @@ pub(crate) fn normalize_openai_strict_schema(schema: &Value) -> Value {
     Value::Object(out)
 }
 
-fn make_nullable(schema: Value) -> Value {
+fn make_nullable(mut schema: Value) -> Value {
+    if let Some(Value::Array(values)) = schema.get_mut("enum")
+        && !values.contains(&Value::Null)
+    {
+        values.push(Value::Null);
+    }
+
     if let Some(obj) = schema.as_object() {
         if let Some(Value::String(ty)) = obj.get("type") {
             if ty == "null" {
