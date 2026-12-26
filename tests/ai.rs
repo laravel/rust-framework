@@ -7548,6 +7548,38 @@ async fn transcription_openai_gemini_eleven_and_failover() {
 }
 
 #[tokio::test]
+async fn stored_audio_and_transcription_uploads_use_the_media_extension() {
+    let app = test_app();
+    app.scope(async || {
+        let _local = laravel::storage::fake("local");
+        let http = client::fake()
+            .with("https://openai.test/v1/audio/transcriptions", |_: &client::Request| {
+                client::response().json(json!({ "text": "ok" }))
+            })
+            .prevent_stray_requests();
+
+        for (mime, extension) in [
+            ("audio/aac", "aac"),
+            ("Audio/WebM;codecs=opus", "webm"),
+            ("audio/unknown", "bin"),
+        ] {
+            let _audio = ai::fake_audio().reply_with_mime(b"speech", mime);
+            let speech = ai::audio("Welcome.").await.unwrap();
+            let path = speech.store("clips").await.unwrap();
+
+            ai::transcribe(ai::Attachment::from_bytes(speech.bytes(), speech.mime_type()))
+                .provider(OpenAi::with_api_key("test").base_url("https://openai.test/v1"))
+                .await
+                .unwrap();
+
+            assert!(path.ends_with(&format!(".{extension}")), "stored {mime} as {path}");
+            http.assert_sent(|req| req.files()[0].file_name() == format!("audio.{extension}"));
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn transcription_strips_mime_parameters_for_filename_and_part_type() {
     let app = Application::configure()
         .for_testing(env!("CARGO_MANIFEST_DIR"))
