@@ -9118,72 +9118,50 @@ async fn a_step_that_ends_while_its_tools_run_leaves_no_unanswered_calls() {
 }
 
 #[tokio::test]
-async fn anthropic_reasoning_none_preserves_sampling_params_on_supported_models() {
+async fn anthropic_thinking_and_sampling_follow_the_model_version_and_reasoning_effort() {
+    use ReasoningEffort as Effort;
+
     let app = test_app();
 
     app.scope(async || {
-        let reply = json!({
-            "id": "msg_1",
-            "model": "claude-sonnet-4-6",
-            "content": [{ "type": "text", "text": "ok" }],
-            "stop_reason": "end_turn",
-            "usage": { "input_tokens": 5, "output_tokens": 2 }
-        });
-
         let http_fake = client::fake()
             .with(
                 "https://sampling.anthropic.test/v1/messages",
-                client::response().json(&reply),
+                anthropic_reply("end_turn", &json!([{ "type": "text", "text": "ok" }])),
             )
             .prevent_stray_requests();
 
-        let provider = || Anthropic::with_api_key("sk-ant-test").base_url("https://sampling.anthropic.test/v1");
-
-        ai::prompt("Classify this ticket.")
-            .provider(provider())
-            .model("claude-sonnet-4-6")
-            .reasoning(ReasoningEffort::None)
-            .temperature(0.0)
-            .top_p(0.5)
-            .await
-            .unwrap();
-
-        ai::prompt("Think through this ticket.")
-            .provider(provider())
-            .model("claude-sonnet-4-6")
-            .reasoning(ReasoningEffort::High)
-            .temperature(0.0)
-            .top_p(0.5)
-            .await
-            .unwrap();
-
-        for model in ["claude-opus-4-7", "claude-opus-4-8"] {
+        let budget = json!({ "type": "enabled", "budget_tokens": 10240 });
+        let disabled = json!({ "type": "disabled" });
+        let adaptive = json!({ "type": "adaptive" });
+        for (model, effort, thinking, sampling) in [
+            ("claude-sonnet-4-20250514", Effort::High, &budget, false),
+            ("anthropic/claude-sonnet-4.5", Effort::High, &budget, false),
+            ("claude-haiku-4-5-20251001", Effort::ProviderDefault, &Value::Null, true),
+            ("claude-sonnet-4-6", Effort::None, &disabled, true),
+            ("claude-sonnet-4-6", Effort::High, &adaptive, false),
+            ("claude-opus-4-7", Effort::None, &disabled, false),
+            ("claude-opus-4-8", Effort::None, &disabled, false),
+            (
+                "us.anthropic.claude-opus-5-6-v1:0",
+                Effort::ProviderDefault,
+                &Value::Null,
+                false,
+            ),
+        ] {
             ai::prompt("Classify this ticket.")
-                .provider(provider())
+                .provider(Anthropic::with_api_key("sk-ant-test").base_url("https://sampling.anthropic.test/v1"))
                 .model(model)
-                .reasoning(ReasoningEffort::None)
+                .reasoning(effort)
                 .temperature(0.0)
                 .top_p(0.5)
                 .await
                 .unwrap();
-        }
 
-        let recorded = http_fake.recorded();
-        let none_body: Value = serde_json::from_slice(recorded[0].0.body()).unwrap();
-        assert_eq!(none_body["thinking"], json!({ "type": "disabled" }));
-        assert_eq!(none_body["temperature"], json!(0.0));
-        assert_eq!(none_body["top_p"], json!(0.5));
-
-        let high_body: Value = serde_json::from_slice(recorded[1].0.body()).unwrap();
-        assert_eq!(high_body["thinking"], json!({ "type": "adaptive" }));
-        assert!(high_body.get("temperature").is_none());
-        assert!(high_body.get("top_p").is_none());
-
-        for (index, model) in [(2, "claude-opus-4-7"), (3, "claude-opus-4-8")] {
-            let body: Value = serde_json::from_slice(recorded[index].0.body()).unwrap();
-            assert_eq!(body["thinking"], json!({ "type": "disabled" }), "{model}");
-            assert!(body.get("temperature").is_none(), "{model} must omit temperature");
-            assert!(body.get("top_p").is_none(), "{model} must omit top_p");
+            let body: Value = serde_json::from_slice(http_fake.sent().last().unwrap().body()).unwrap();
+            assert_eq!(&body["thinking"], thinking, "{model}");
+            assert_eq!(body.get("temperature"), sampling.then_some(&json!(0.0)), "{model}");
+            assert_eq!(body.get("top_p"), sampling.then_some(&json!(0.5)), "{model}");
         }
     })
     .await;
