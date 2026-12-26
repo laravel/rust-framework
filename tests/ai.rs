@@ -2159,6 +2159,47 @@ async fn openai_responses_wire_adapter_and_provider_failover() {
 }
 
 #[tokio::test]
+async fn openai_refusals_keep_their_text_and_skip_structured_output_repair() {
+    let reply = json!({
+        "status": "completed",
+        "output": [{"type": "message", "content": [{"type": "refusal", "refusal": "I can't help."}]}],
+    });
+    let events = [
+        json!({"type": "response.refusal.delta", "delta": "I can't"}),
+        json!({"type": "response.refusal.delta", "delta": " help."}),
+        json!({"type": "response.refusal.done", "refusal": "I can't help."}),
+        json!({"type": "response.completed", "response": reply}),
+    ];
+
+    test_app()
+        .scope(async || {
+            let http = client::fake()
+                .with(
+                    "https://api.openai.test/v1/responses",
+                    client::sequence()
+                        .push(reply.clone())
+                        .push(events.map(|event| format!("data: {event}\n\n")).concat())
+                        .when_empty(reply),
+                )
+                .prevent_stray_requests();
+            let provider = OpenAi::with_api_key("key").base_url("https://api.openai.test/v1");
+            let prompt = || ai::prompt("Classify this ticket").provider(provider.clone());
+
+            for response in [prompt().await.unwrap(), prompt().stream().finish().await.unwrap()] {
+                assert_eq!(response.text, "I can't help.");
+                assert_eq!(response.finish_reason, ai::FinishReason::ContentFilter);
+            }
+
+            let error = prompt().output::<TicketTriage>().await.unwrap_err();
+            let invalid = error.downcast_ref::<ai::InvalidOutput>().unwrap();
+            assert!(invalid.reason.contains("refused"));
+            assert!(invalid.reason.contains("I can't help."));
+            http.assert_sent_count(3);
+        })
+        .await;
+}
+
+#[tokio::test]
 async fn failover_triggers_on_http_client_connection_errors() {
     let app = Application::configure()
         .for_testing(env!("CARGO_MANIFEST_DIR"))

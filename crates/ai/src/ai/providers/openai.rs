@@ -610,6 +610,7 @@ struct OpenAiStreamState {
     raw_usage: Value,
     finish_reason: FinishReason,
     raw_finish_reason: Option<String>,
+    refused: bool,
     text_started: bool,
     reasoning_started: bool,
     pending_calls: BTreeMap<String, (String, String, String)>,
@@ -630,6 +631,7 @@ impl OpenAiStreamState {
             raw_usage: Value::Null,
             finish_reason: FinishReason::Stop,
             raw_finish_reason: None,
+            refused: false,
             text_started: false,
             reasoning_started: false,
             pending_calls: BTreeMap::new(),
@@ -649,7 +651,8 @@ impl OpenAiStreamState {
                     }
                 }
             }
-            "response.output_text.delta" => {
+            "response.output_text.delta" | "response.refusal.delta" => {
+                self.refused |= kind == "response.refusal.delta";
                 let id = payload
                     .get("item_id")
                     .and_then(Value::as_str)
@@ -666,7 +669,7 @@ impl OpenAiStreamState {
                     delta: delta.to_owned(),
                 }));
             }
-            "response.output_text.done" => {
+            "response.output_text.done" | "response.refusal.done" => {
                 if self.text_started {
                     let id = payload
                         .get("item_id")
@@ -794,7 +797,8 @@ impl OpenAiStreamState {
                     let status = resp.get("status").and_then(Value::as_str).unwrap_or("completed");
                     let incomplete_reason = resp.pointer("/incomplete_details/reason").and_then(Value::as_str);
                     self.raw_finish_reason = incomplete_reason.or(Some(status)).map(str::to_owned);
-                    self.finish_reason = map_openai_finish(status, incomplete_reason, !self.tool_calls.is_empty());
+                    self.finish_reason =
+                        map_openai_finish(status, incomplete_reason, !self.tool_calls.is_empty(), self.refused);
                 }
                 self.emit_finish(out);
             }
@@ -842,6 +846,7 @@ impl OpenAiStreamState {
 
 fn parse_response(provider: &str, fallback_model: &str, payload: &Value) -> StepResponse {
     let mut text = String::new();
+    let mut refused = false;
     let mut reasoning = String::new();
     let mut tool_calls = Vec::new();
     let mut replay_blocks = Vec::new();
@@ -853,7 +858,11 @@ fn parse_response(provider: &str, fallback_model: &str, payload: &Value) -> Step
                 "message" => {
                     if let Some(parts) = item.get("content").and_then(Value::as_array) {
                         for part in parts {
-                            if matches!(part.get("type").and_then(Value::as_str), Some("output_text" | "text")) {
+                            let kind = part.get("type").and_then(Value::as_str);
+                            if kind == Some("refusal") {
+                                refused = true;
+                                text.push_str(part["refusal"].as_str().unwrap_or_default());
+                            } else if matches!(kind, Some("output_text" | "text")) {
                                 if let Some(t) = part.get("text").and_then(Value::as_str) {
                                     text.push_str(t);
                                 }
@@ -904,7 +913,7 @@ fn parse_response(provider: &str, fallback_model: &str, payload: &Value) -> Step
     let response_id = payload.get("id").and_then(Value::as_str).map(str::to_owned);
     let status = payload.get("status").and_then(Value::as_str).unwrap_or("completed");
     let incomplete_reason = payload.pointer("/incomplete_details/reason").and_then(Value::as_str);
-    let finish_reason = map_openai_finish(status, incomplete_reason, !tool_calls.is_empty());
+    let finish_reason = map_openai_finish(status, incomplete_reason, !tool_calls.is_empty(), refused);
 
     StepResponse {
         text,
@@ -1134,11 +1143,17 @@ fn parse_openai_usage(raw: &Value) -> Usage {
     }
 }
 
-fn map_openai_finish(status: &str, incomplete_reason: Option<&str>, has_tool_calls: bool) -> FinishReason {
+fn map_openai_finish(
+    status: &str,
+    incomplete_reason: Option<&str>,
+    has_tool_calls: bool,
+    refused: bool,
+) -> FinishReason {
     match (status, incomplete_reason) {
         (_, Some("max_output_tokens")) => FinishReason::Length,
         _ if has_tool_calls => FinishReason::ToolCalls,
         (_, Some("content_filter")) => FinishReason::ContentFilter,
+        ("completed", _) if refused => FinishReason::ContentFilter,
         ("completed", _) => FinishReason::Stop,
         ("cancelled", _) => FinishReason::Cancelled,
         ("failed", _) => FinishReason::Error,
