@@ -14,7 +14,7 @@ use super::{
 use crate::ai::audio::{AudioProviderResponse, AudioRequest, Voice};
 use crate::ai::config::OpenAiCompatible;
 use crate::ai::embeddings::{EmbeddingProviderResponse, EmbeddingRequest};
-use crate::ai::error::ProviderError;
+use crate::ai::error::{ProviderError, UnsupportedAttachment};
 use crate::ai::image::{ImageProviderResponse, ImageRequest, ImageSize};
 use crate::ai::message::{Attachment, AttachmentSource, ContentPart, FinishReason, Message, Role, Usage};
 use crate::ai::provider::{AudioProvider, EmbeddingProvider, ImageProvider, TextProvider, TranscriptionProvider};
@@ -90,7 +90,7 @@ impl OpenAiCompatibleProvider {
         parse_openai_embeddings_response(&self.name, &request.model, &payload)
     }
 
-    fn build_body(&self, request: &StepRequest, stream: bool) -> Value {
+    fn build_body(&self, request: &StepRequest, stream: bool) -> Result<Value> {
         let mut body = Map::new();
         body.insert("model".into(), json!(request.model));
         body.insert("stream".into(), json!(stream));
@@ -104,7 +104,7 @@ impl OpenAiCompatibleProvider {
         {
             messages.push(json!({ "role": "system", "content": instructions }));
         }
-        messages.extend(encode_messages(&request.messages));
+        messages.extend(encode_messages(&self.name, &request.messages)?);
         body.insert("messages".into(), Value::Array(messages));
 
         if let Some(max_tokens) = request.max_tokens {
@@ -191,7 +191,7 @@ impl OpenAiCompatibleProvider {
             }
         }
 
-        Value::Object(body)
+        Ok(Value::Object(body))
     }
 
     fn prepare_http(&self, request: &StepRequest, body: Value) -> client::PendingRequest {
@@ -376,7 +376,7 @@ impl EmbeddingProvider for OpenAiCompatibleProvider {
 
 impl TextProvider for OpenAiCompatibleProvider {
     async fn stream_step(&self, request: &StepRequest) -> Result<StepStream> {
-        let body = self.build_body(request, true);
+        let body = self.build_body(request, true)?;
         let streamed = self.prepare_http(request, body).stream().await?;
 
         if !streamed.successful() {
@@ -449,7 +449,7 @@ impl TextProvider for OpenAiCompatibleProvider {
     }
 
     async fn generate_step(&self, request: &StepRequest) -> Result<StepResponse> {
-        let body = self.build_body(request, false);
+        let body = self.build_body(request, false)?;
         let response = self.prepare_http(request, body).await?;
         if !response.successful() {
             return Err(self.map_error(&response));
@@ -759,7 +759,7 @@ fn content_text(message: &Value) -> Option<String> {
     }
 }
 
-fn encode_messages(messages: &[Message]) -> Vec<Value> {
+fn encode_messages(provider: &str, messages: &[Message]) -> Result<Vec<Value>> {
     let mut out = Vec::new();
     for message in messages {
         match message.role {
@@ -780,8 +780,8 @@ fn encode_messages(messages: &[Message]) -> Vec<Value> {
                             ContentPart::Text { text } if !text.is_empty() => {
                                 parts.push(json!({ "type": "text", "text": text }));
                             }
-                            ContentPart::Attachment(attachment) if attachment.is_image() => {
-                                parts.push(encode_image_part(attachment));
+                            ContentPart::Attachment(attachment) => {
+                                parts.push(encode_attachment_part(provider, attachment)?);
                             }
                             _ => {}
                         }
@@ -818,7 +818,7 @@ fn encode_messages(messages: &[Message]) -> Vec<Value> {
                 out.push(Value::Object(msg));
             }
             Role::Tool => {
-                let mut image_parts = Vec::new();
+                let mut attachments = Vec::new();
                 for result in message.tool_results_iter() {
                     out.push(json!({
                         "role": "tool",
@@ -827,33 +827,56 @@ fn encode_messages(messages: &[Message]) -> Vec<Value> {
                     }));
                     if let ToolOutput::Content(parts) = &result.output {
                         for part in parts {
-                            if let ContentPart::Attachment(attachment) = part
-                                && attachment.is_image()
-                            {
-                                image_parts.push(encode_image_part(attachment));
+                            if let ContentPart::Attachment(attachment) = part {
+                                attachments.push(encode_attachment_part(provider, attachment)?);
                             }
                         }
                     }
                 }
-                // Chat Completions tool messages only accept text; forward images in a follow-up user message.
-                if !image_parts.is_empty() {
-                    out.push(json!({ "role": "user", "content": image_parts }));
+                // Chat Completions tool messages only accept text, so send attachments in a user message...
+                if !attachments.is_empty() {
+                    out.push(json!({ "role": "user", "content": attachments }));
                 }
             }
         }
     }
-    out
+    Ok(out)
 }
 
-fn encode_image_part(attachment: &Attachment) -> Value {
+fn encode_attachment_part(provider: &str, attachment: &Attachment) -> Result<Value> {
+    let is_image = attachment.is_image();
     let url = match &attachment.source {
-        AttachmentSource::Base64 { data } => format!("data:{};base64,{data}", attachment.media_type),
-        AttachmentSource::Url { url } => url.clone(),
+        AttachmentSource::Base64 { data } => {
+            if let Some(subtype) = attachment.media_type_essence().strip_prefix("audio/") {
+                let format = match subtype {
+                    "mpeg" => "mp3",
+                    "x-wav" => "wav",
+                    "mp4" | "x-m4a" => "m4a",
+                    "l16" => "pcm",
+                    other => other,
+                };
+                return Ok(json!({ "type": "input_audio", "input_audio": { "data": data, "format": format } }));
+            }
+            format!("data:{};base64,{data}", attachment.media_type)
+        }
+        AttachmentSource::Url { url } if is_image => url.clone(),
+        AttachmentSource::Url { .. } => {
+            return Err(UnsupportedAttachment::unprocessable(
+                provider,
+                "only images can be attached by URL; attach the file contents instead",
+            ));
+        }
         AttachmentSource::Path { .. } | AttachmentSource::Storage { .. } | AttachmentSource::Upload { .. } => {
             unreachable!("attachments are resolved before provider dispatch")
         }
     };
-    json!({ "type": "image_url", "image_url": { "url": url } })
+
+    if is_image {
+        return Ok(json!({ "type": "image_url", "image_url": { "url": url } }));
+    }
+
+    let filename = attachment.filename.as_deref().unwrap_or("attachment");
+    Ok(json!({ "type": "file", "file": { "filename": filename, "file_data": url } }))
 }
 
 fn encode_tool_choice(choice: &ToolChoice) -> Value {

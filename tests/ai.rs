@@ -5476,6 +5476,56 @@ async fn openai_embeddings_base64_wire_ordering_headers_and_options() {
 }
 
 #[tokio::test]
+async fn openai_compatible_sends_inline_attachments_and_rejects_remote_files() {
+    test_app()
+        .scope(async || {
+            let http = client::fake()
+                .with(
+                    "https://llm.test/v1/chat/completions",
+                    client::response().json(json!({
+                        "choices": [{ "message": { "content": "They match." }, "finish_reason": "stop" }],
+                    })),
+                )
+                .prevent_stray_requests();
+            let provider = || OpenAiCompatible::new("https://llm.test/v1").default_model("llama-3.3");
+
+            ai::prompt("Compare the invoice and voice note.")
+                .attach(ai::Attachment::from_bytes(b"%PDF", "application/pdf").name("invoice.pdf"))
+                .attach(ai::Attachment::from_bytes(b"ID3", "audio/mpeg"))
+                .provider(provider())
+                .await
+                .unwrap();
+
+            let body: Value = serde_json::from_slice(http.sent()[0].body()).unwrap();
+            assert_eq!(
+                body["messages"][0]["content"],
+                json!([
+                    { "type": "text", "text": "Compare the invoice and voice note." },
+                    {
+                        "type": "file",
+                        "file": { "filename": "invoice.pdf", "file_data": "data:application/pdf;base64,JVBERg==" }
+                    },
+                    { "type": "input_audio", "input_audio": { "format": "mp3", "data": "SUQz" } },
+                ])
+            );
+
+            let err = ai::prompt("Read the invoice.")
+                .attach(ai::Attachment::from_url(
+                    "https://example.com/invoice.pdf",
+                    "application/pdf",
+                ))
+                .provider(provider())
+                .stream()
+                .finish()
+                .await
+                .unwrap_err();
+            assert!(err.is::<ai::UnsupportedAttachment>(), "unexpected error: {err:?}");
+            http.assert_sent_count(1);
+        })
+        .await;
+}
+
+#[tokio::test]
 async fn openai_compatible_embeddings_omits_dimensions_by_default() {
     let app = Application::configure()
         .for_testing(env!("CARGO_MANIFEST_DIR"))
