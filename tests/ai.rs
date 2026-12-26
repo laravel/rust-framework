@@ -172,6 +172,73 @@ async fn structured_output_schema_validation_and_retry_once() {
     .await;
 }
 
+#[cfg(feature = "database-sqlite")]
+#[tokio::test]
+async fn a_repaired_answer_stores_one_message_with_usage_from_both_attempts() {
+    let app = Application::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_env("DATABASE_URL", "sqlite::memory:")
+        .with_env("DB_MAX_CONNECTIONS", "1")
+        .create();
+
+    app.scope(async || {
+        mod ai_tables {
+            laravel::ai::tables!();
+        }
+        laravel::db::transaction(async |tx| ai_tables::migrate(tx).await)
+            .await
+            .unwrap();
+
+        let rejected = r#"{"priority":"urgent","confidence":250,"summary":"Outage"}"#;
+        let accepted = r#"{"priority":"urgent","confidence":95,"summary":"Database outage"}"#;
+        let _fake = ai::fake().script::<TriageAgent>([
+            Reply::text(rejected),
+            Reply::text(accepted).with_usage(Usage {
+                input_tokens: 30,
+                output_tokens: 5,
+                ..Usage::default()
+            }),
+        ]);
+
+        let response = TriageAgent
+            .for_user(("users", 1))
+            .prompt("Prod DB is down")
+            .prepare_step(move |step| async move {
+                if step.number == 1 {
+                    assert_eq!(step.messages[1].text(), rejected);
+                    assert_eq!(step.messages[2].role, ai::Role::User);
+                }
+                Ok(step)
+            })
+            .await
+            .unwrap();
+        assert_eq!(response.steps.len(), 2);
+        assert_eq!(response.steps[0].text, rejected);
+        assert_eq!(response.steps[1].text, accepted);
+        assert_eq!(response.usage, response.steps[0].usage.merge(&response.steps[1].usage));
+
+        #[derive(Debug, laravel::db::FromRow)]
+        struct Answer {
+            content: String,
+            usage: String,
+        }
+        let answers = laravel::db::table("agent_conversation_messages")
+            .filter(laravel::db::col("role").eq("assistant"))
+            .get::<Answer>()
+            .await
+            .unwrap();
+        assert_eq!(answers.len(), 1, "{answers:?}");
+        assert_eq!(answers[0].content, accepted);
+        assert_eq!(
+            serde_json::from_str::<Usage>(&answers[0].usage).unwrap(),
+            response.usage
+        );
+        assert_eq!(response.messages.len(), 2);
+        assert_eq!(response.messages[1].text(), accepted);
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn ad_hoc_agent_with_structured_output() {
     let app = test_app();
