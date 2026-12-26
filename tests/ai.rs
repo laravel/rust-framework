@@ -4804,6 +4804,358 @@ async fn attachment_helpers_resolve_base_path_storage_disk_and_overrides() {
     .await;
 }
 
+#[tokio::test]
+async fn conversation_persistence_keeps_storage_and_path_attachment_references() {
+    use base64::Engine as _;
+
+    #[derive(Clone)]
+    struct CaptureAttachments {
+        calls: Arc<std::sync::Mutex<Vec<Vec<ai::Message>>>>,
+    }
+
+    impl TextProvider for CaptureAttachments {
+        async fn stream_step(&self, request: &StepRequest) -> Result<StepStream> {
+            let mut calls = self.calls.lock().unwrap();
+            let call_index = calls.len();
+            calls.push(request.messages.clone());
+            drop(calls);
+
+            let response = if call_index == 0 {
+                let mut step = StepResponse::text("", &request.provider, &request.model);
+                step.finish_reason = ai::FinishReason::ToolCalls;
+                step.tool_calls = vec![ai::ToolCall {
+                    id: "call_1".into(),
+                    result_id: None,
+                    name: "fetch_scan".into(),
+                    arguments: json!({}),
+                }];
+                step
+            } else {
+                StepResponse::text("ok", &request.provider, &request.model)
+            };
+            Ok(Box::pin(futures_util::stream::iter([Ok(StepEvent::Finish(response))])))
+        }
+    }
+
+    #[ai::tool]
+    async fn fetch_scan() -> Result<ToolOutput> {
+        Ok(ToolOutput::Content(vec![
+            ai::ContentPart::Text {
+                text: "Here is the scan.".into(),
+            },
+            ai::ContentPart::Attachment(ai::Attachment::from_storage("invoices/scan.png")),
+        ]))
+    }
+
+    fn find_tool_attachment(msg: &ai::Message) -> &ai::Attachment {
+        msg.content
+            .iter()
+            .find_map(|part| match part {
+                ai::ContentPart::ToolResult(result) => match &result.output {
+                    ToolOutput::Content(parts) => parts.iter().find_map(|nested| match nested {
+                        ai::ContentPart::Attachment(attachment) => Some(attachment),
+                        _ => None,
+                    }),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .expect("tool attachment present")
+    }
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let resources = dir.path().join("resources");
+    std::fs::create_dir_all(&resources).expect("create resources");
+    std::fs::write(resources.join("terms.txt"), b"hello terms").expect("write terms");
+
+    let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let provider = CaptureAttachments {
+        calls: Arc::clone(&calls),
+    };
+    let route_provider = provider.clone();
+
+    let app = Application::configure()
+        .for_testing(dir.path())
+        .with_config(|config, _| {
+            config.set(Ai::default());
+            config.database.default = "primary".into();
+            let mut conn = laravel::config::database::ConnectionConfig::new("sqlite::memory:");
+            conn.max_connections = 1;
+            config.database.connections.insert("primary".into(), conn);
+        })
+        .with_routing(move |routes, _| {
+            routes.api(move |route| {
+                #[derive(serde::Deserialize, laravel::validation::Validate)]
+                #[validate(anyone)]
+                struct ChatUpload {
+                    #[validate(required)]
+                    upload: laravel::http::UploadedFile,
+                }
+                route.post("/chat", move |request: laravel::http::Request| {
+                    let route_provider = route_provider.clone();
+                    async move {
+                        let input: ChatUpload = request.validate().await?;
+                        let reply = ai::prompt("Inspect these files.")
+                            .for_user(("users", 1))
+                            .provider(ai::custom_provider(route_provider))
+                            .tool(fetch_scan::tool())
+                            .attach(ai::Attachment::from_storage("invoices/2026-04.pdf"))
+                            .attach(ai::Attachment::from_path("resources/terms.txt"))
+                            .attach(ai::Attachment::from_upload(&input.upload))
+                            .await?;
+                        Ok::<_, laravel::Error>(reply.conversation_id.unwrap_or_default())
+                    }
+                });
+            });
+        })
+        .create();
+
+    app.scope(async || {
+        mod ai_tables_migration {
+            laravel::ai::tables!();
+        }
+
+        laravel::db::transaction(async |tx| ai_tables_migration::migrate(tx).await)
+            .await
+            .expect("migrate ai tables");
+
+        laravel::storage::put("invoices/2026-04.pdf", b"%PDF-1.4")
+            .await
+            .expect("put invoice");
+        laravel::storage::put("invoices/scan.png", b"png-v1")
+            .await
+            .expect("put scan v1");
+    })
+    .await;
+
+    let conv_id = app
+        .post("/api/chat")
+        .attach(
+            "upload",
+            laravel::http::client::Attachment::from_data(b"uploaded-bytes".to_vec(), "note.txt").mime("text/plain"),
+        )
+        .await
+        .assert_ok()
+        .text();
+    assert!(!conv_id.is_empty());
+
+    let upload_b64 = base64::engine::general_purpose::STANDARD.encode(b"uploaded-bytes");
+    let scan_v1_b64 = base64::engine::general_purpose::STANDARD.encode(b"png-v1");
+    let scan_v2_b64 = base64::engine::general_purpose::STANDARD.encode(b"png-v2");
+
+    {
+        let recorded = calls.lock().unwrap();
+        assert_eq!(recorded.len(), 2);
+        let turn1_user_atts: Vec<&ai::Attachment> = recorded[0][0].attachments().collect();
+        assert_eq!(turn1_user_atts.len(), 3);
+        assert!(
+            turn1_user_atts
+                .iter()
+                .all(|a| matches!(a.source, ai::AttachmentSource::Base64 { .. }))
+        );
+        let turn1_tool = recorded[1].iter().find(|m| m.role == ai::Role::Tool).expect("tool msg");
+        assert!(matches!(
+            &find_tool_attachment(turn1_tool).source,
+            ai::AttachmentSource::Base64 { data } if data == &scan_v1_b64
+        ));
+    }
+
+    app.scope(async || {
+        #[derive(laravel::db::FromRow)]
+        struct StoredRow {
+            role: String,
+            payload: String,
+        }
+
+        let rows = laravel::db::table("agent_conversation_messages")
+            .select(["role", "payload"])
+            .filter(laravel::db::col("conversation_id").eq(conv_id.as_str()))
+            .order_by(laravel::db::col("id").asc())
+            .get::<StoredRow>()
+            .await
+            .expect("query stored messages");
+
+        let user_row = rows.iter().find(|r| r.role == "user").expect("stored user message");
+        let message: ai::Message = serde_json::from_str(&user_row.payload).expect("deserialize stored user message");
+        let attachments: Vec<&ai::Attachment> = message.attachments().collect();
+        assert_eq!(attachments.len(), 3);
+        assert!(matches!(
+            &attachments[0].source,
+            ai::AttachmentSource::Storage { disk: Some(disk), path } if disk == "local" && path == "invoices/2026-04.pdf"
+        ));
+        assert!(matches!(
+            &attachments[1].source,
+            ai::AttachmentSource::Path { path } if path == std::path::Path::new("resources/terms.txt")
+        ));
+        assert!(matches!(
+            &attachments[2].source,
+            ai::AttachmentSource::Base64 { data } if data == &upload_b64
+        ));
+
+        let tool_row = rows.iter().find(|r| r.role == "tool").expect("stored tool message");
+        let tool_message: ai::Message =
+            serde_json::from_str(&tool_row.payload).expect("deserialize stored tool message");
+        assert!(matches!(
+            &find_tool_attachment(&tool_message).source,
+            ai::AttachmentSource::Storage { disk: Some(disk), path } if disk == "local" && path == "invoices/scan.png"
+        ));
+
+        // Replace the stored file before turn 2 to verify resumed turns re-read it.
+        laravel::storage::put("invoices/scan.png", b"png-v2")
+            .await
+            .expect("put scan v2");
+
+        ai::prompt("Follow up")
+            .for_user(("users", 1))
+            .continue_conversation(&conv_id)
+            .provider(ai::custom_provider(provider))
+            .await
+            .expect("second turn resolves stored references");
+    })
+    .await;
+
+    let recorded = calls.lock().unwrap();
+    assert_eq!(recorded.len(), 3);
+    let turn2_user_atts: Vec<&ai::Attachment> = recorded[2][0].attachments().collect();
+    assert_eq!(turn2_user_atts.len(), 3);
+    assert!(
+        turn2_user_atts
+            .iter()
+            .all(|a| matches!(a.source, ai::AttachmentSource::Base64 { .. }))
+    );
+    let turn2_tool = recorded[2].iter().find(|m| m.role == ai::Role::Tool).expect("tool msg");
+    assert!(matches!(
+        &find_tool_attachment(turn2_tool).source,
+        ai::AttachmentSource::Base64 { data } if data == &scan_v2_b64
+    ));
+}
+
+#[tokio::test]
+async fn resumed_conversation_replaces_missing_files_with_a_note() {
+    #[derive(Clone, Default)]
+    struct CaptureMessages {
+        calls: Arc<std::sync::Mutex<Vec<Vec<ai::Message>>>>,
+    }
+
+    impl TextProvider for CaptureMessages {
+        async fn stream_step(&self, request: &StepRequest) -> Result<StepStream> {
+            let mut calls = self.calls.lock().unwrap();
+            calls.push(request.messages.clone());
+            let mut step = StepResponse::text("ok", &request.provider, &request.model);
+            if calls.len() == 1 {
+                step.finish_reason = ai::FinishReason::ToolCalls;
+                step.tool_calls = vec![ai::ToolCall {
+                    id: "call_1".into(),
+                    result_id: None,
+                    name: "fetch_scan".into(),
+                    arguments: json!({}),
+                }];
+            }
+            Ok(Box::pin(futures_util::stream::iter([Ok(StepEvent::Finish(step))])))
+        }
+    }
+
+    #[ai::tool]
+    async fn fetch_scan() -> Result<ToolOutput> {
+        Ok(ToolOutput::Content(vec![ai::ContentPart::Attachment(
+            ai::Attachment::from_storage("scan.png"),
+        )]))
+    }
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(dir.path().join("terms.txt"), b"terms").expect("write terms");
+    let provider = CaptureMessages::default();
+    let app = Application::configure()
+        .for_testing(dir.path())
+        .with_config(|config, _| {
+            config.set(Ai::default());
+            config.database.default = "primary".into();
+            let mut conn = laravel::config::database::ConnectionConfig::new("sqlite::memory:");
+            conn.max_connections = 1;
+            config.database.connections.insert("primary".into(), conn);
+        })
+        .create();
+
+    app.scope(async || {
+        mod ai_tables_migration {
+            laravel::ai::tables!();
+        }
+
+        laravel::db::transaction(async |tx| ai_tables_migration::migrate(tx).await)
+            .await
+            .expect("migrate ai tables");
+        for path in ["invoice.pdf", "scan.png", "kept.pdf"] {
+            laravel::storage::put(path, b"contents").await.expect("put file");
+        }
+
+        let first = ai::prompt("Inspect these files.")
+            .for_user(("users", 1))
+            .provider(ai::custom_provider(provider.clone()))
+            .tool(fetch_scan::tool())
+            .attach(ai::Attachment::from_storage("invoice.pdf"))
+            .attach(ai::Attachment::from_path("terms.txt"))
+            .attach(ai::Attachment::from_storage("kept.pdf"))
+            .await
+            .expect("first turn");
+        let conversation = first.conversation_id.expect("conversation id");
+
+        laravel::storage::delete("invoice.pdf").await.expect("delete invoice");
+        laravel::storage::delete("scan.png").await.expect("delete scan");
+        std::fs::remove_file(dir.path().join("terms.txt")).expect("delete terms");
+
+        ai::prompt("Follow up")
+            .for_user(("users", 1))
+            .continue_conversation(&conversation)
+            .provider(ai::custom_provider(provider.clone()))
+            .await
+            .expect("missing history files don't fail the turn");
+
+        let messages = provider.calls.lock().unwrap().last().unwrap().clone();
+        assert_eq!(
+            messages[0].text(),
+            "Inspect these files.[The attachment `invoice.pdf` is no longer available.]\
+             [The attachment `terms.txt` is no longer available.]"
+        );
+        let kept: Vec<_> = messages[0].attachments().collect();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].filename.as_deref(), Some("kept.pdf"));
+        let tool_result = messages.iter().flat_map(ai::Message::tool_results_iter).next().unwrap();
+        assert_eq!(
+            tool_result.output.as_text(),
+            "[The attachment `scan.png` is no longer available.]"
+        );
+
+        // The stored reference is untouched, so a restored file is sent again.
+        laravel::storage::put("invoice.pdf", b"contents")
+            .await
+            .expect("restore invoice");
+        ai::prompt("And now?")
+            .for_user(("users", 1))
+            .continue_conversation(&conversation)
+            .provider(ai::custom_provider(provider.clone()))
+            .await
+            .expect("restored file");
+        let messages = provider.calls.lock().unwrap().last().unwrap().clone();
+        assert_eq!(messages[0].attachments().count(), 2);
+
+        // A missing file on the new prompt still fails.
+        for attachment in [
+            ai::Attachment::from_storage("missing.pdf"),
+            ai::Attachment::from_path("missing.pdf"),
+        ] {
+            let error = ai::prompt("Read this.")
+                .for_user(("users", 1))
+                .continue_conversation(&conversation)
+                .provider(ai::custom_provider(provider.clone()))
+                .attach(attachment)
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains("missing.pdf"), "{error}");
+        }
+    })
+    .await;
+}
+
 fn encode_f32_base64(values: &[f32]) -> String {
     use base64::Engine as _;
 

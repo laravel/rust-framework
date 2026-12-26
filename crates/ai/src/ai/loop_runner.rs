@@ -19,7 +19,7 @@ use super::conversation::{
 use super::error::{ApprovalMismatch, InvalidOutput, NoSuchTool, is_failoverable, tool_error_for_model};
 use super::events;
 use super::fake::{Recording, Reply};
-use super::message::{FinishReason, Message, ReasoningEffort, Role, StoppedBy, Usage};
+use super::message::{AttachmentSource, ContentPart, FinishReason, Message, ReasoningEffort, Role, StoppedBy, Usage};
 use super::provider::{
     ErasedTextProvider, ProviderTarget, Registry, ResolvedTarget, collect_step_stream_with_usage,
     unfinished_stream_error,
@@ -167,6 +167,7 @@ async fn execute_loop<A: Agent>(
     let mut conversation_id: Option<ConversationId> = None;
     let mut conversation_is_new = false;
     let mut initial_messages = Vec::new();
+    let mut stored_message_count = 0;
     let mut denied_calls: Option<Message> = None;
     let has_new_prompt = pending.prompt_text.is_some() || !pending.attachments.is_empty();
     let replaces_paused_turn = has_new_prompt && pending.approval_decisions.is_none();
@@ -179,6 +180,7 @@ async fn execute_loop<A: Agent>(
             .unwrap_or(DEFAULT_MAX_CONVERSATION_MESSAGES);
         let stored = load_conversation(target, max_messages).await?;
         conversation_id = Some(stored.id);
+        stored_message_count = stored.messages.len();
         initial_messages.extend(stored.messages);
 
         if replaces_paused_turn && stored.awaiting_approval {
@@ -211,8 +213,33 @@ async fn execute_loop<A: Agent>(
         }
     }
 
+    let mut persisted_user_msg: Option<Message> = None;
+    if pending.conversation.is_some()
+        && let Some(index) = user_prompt_index
+    {
+        initial_messages[index].prepare_attachments_for_storage().await?;
+        if active_fake_rec.is_none()
+            && initial_messages[index].content.iter().any(|part| {
+                matches!(
+                    part,
+                    ContentPart::Attachment(attachment)
+                        if matches!(
+                            attachment.source,
+                            AttachmentSource::Path { .. } | AttachmentSource::Storage { .. }
+                        )
+                )
+            })
+        {
+            persisted_user_msg = Some(initial_messages[index].clone());
+        }
+    }
+
     if active_fake_rec.is_none() {
-        for message in &mut initial_messages {
+        let (stored_messages, new_messages) = initial_messages.split_at_mut(stored_message_count);
+        for message in stored_messages {
+            message.resolve_stored_attachments().await?;
+        }
+        for message in new_messages {
             message.resolve_attachments().await?;
         }
     }
@@ -239,7 +266,7 @@ async fn execute_loop<A: Agent>(
         }
 
         if let Some(index) = user_prompt_index
-            && let Some(user_msg) = initial_messages.get(index)
+            && let Some(user_msg) = persisted_user_msg.as_ref().or_else(|| initial_messages.get(index))
         {
             let record = TurnRecord {
                 status: Some(MessageStatus::Completed),
@@ -436,7 +463,7 @@ async fn run_steps<A: Agent>(
             let mut msg = Message::tool_results(approval_results);
             let persisted_msg = if active_fake.is_none() {
                 if conversation_id.is_some() {
-                    msg.resolve_uploads().await?;
+                    msg.prepare_attachments_for_storage().await?;
                 }
                 let persisted = conversation_id.is_some().then(|| msg.clone());
                 msg.resolve_attachments().await?;
@@ -989,7 +1016,7 @@ async fn run_steps<A: Agent>(
                 && let Some(msg) = &mut tool_msg
             {
                 if conversation_id.is_some() {
-                    msg.resolve_uploads().await?;
+                    msg.prepare_attachments_for_storage().await?;
                 }
                 let persisted = conversation_id.is_some().then(|| msg.clone());
                 msg.resolve_attachments().await?;
