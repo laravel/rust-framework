@@ -8,9 +8,9 @@ use futures_util::future::BoxFuture;
 use serde_json::{Map, Value, json};
 
 use super::{
-    TimeLimit, image_mime_for_format, map_http_error, parse_openai_audio_response, parse_openai_embeddings_response,
-    parse_openai_image_response, parse_openai_transcription_response, push_form_value, redact_api_key,
-    require_text_embedding_inputs,
+    TimeLimit, classify_provider_error, image_mime_for_format, map_http_error, parse_openai_audio_response,
+    parse_openai_embeddings_response, parse_openai_image_response, parse_openai_transcription_response,
+    push_form_value, require_text_embedding_inputs,
 };
 use crate::ai::audio::{AudioProviderResponse, AudioRequest, Voice};
 use crate::ai::config::OpenAiCompatible;
@@ -445,8 +445,30 @@ impl TextProvider for OpenAiCompatibleProvider {
         }
 
         let payload: Value = response.json()?;
+        check_response(&self.name, self.config.api_key.as_deref(), &payload)?;
         Ok(parse_response(&self.name, &request.model, &payload))
     }
+}
+
+fn check_response(provider: &str, api_key: Option<&str>, payload: &Value) -> Result<()> {
+    let body = if !payload["error"].is_null() || payload["type"] == "error" {
+        payload
+    } else if let Some(choice) = payload["choices"]
+        .as_array()
+        .and_then(|choices| choices.iter().find(|choice| !choice["error"].is_null()))
+    {
+        choice
+    } else {
+        return Ok(());
+    };
+
+    let status = body["error"]["code"]
+        .as_u64()
+        .and_then(|code| u16::try_from(code).ok())
+        .filter(|code| (400..600).contains(code));
+    let fallback = body["error"].as_str().unwrap_or("Chat Completions error");
+
+    Err(classify_provider_error(provider, api_key, status, None, body, fallback))
 }
 
 struct PartialToolCall {
@@ -503,16 +525,7 @@ impl ChatStreamState {
             out.push(Ok(StepEvent::Usage(parse_chat_usage(usage))));
         }
 
-        if !payload["error"].is_null() || payload["type"] == "error" {
-            let message = payload
-                .pointer("/error/message")
-                .or_else(|| payload.get("message"))
-                .or_else(|| payload.get("error"))
-                .and_then(Value::as_str)
-                .unwrap_or("Chat Completions stream error");
-            let message = redact_api_key(message, self.api_key.as_deref());
-            return Err(Error::from(ProviderError::new(&self.provider, None, message, true)));
-        }
+        check_response(&self.provider, self.api_key.as_deref(), payload)?;
 
         let Some(choice) = payload.pointer("/choices/0") else {
             return Ok(());

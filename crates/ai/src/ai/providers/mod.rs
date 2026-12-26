@@ -508,24 +508,37 @@ fn response_text<'a>(response: &Response, body: &'a str) -> &'a str {
 
 /// Map an unsuccessful HTTP response from a provider into a typed AI error.
 pub(crate) fn map_http_error(provider: &str, api_key: Option<&str>, response: &Response) -> Error {
-    let status = response.status().as_u16();
-    let retry_after = parse_retry_after(response.header("retry-after"));
     let body = response.text();
-    let parsed: Option<Value> = serde_json::from_str(&body).ok();
-    let message = parsed
-        .as_ref()
-        .and_then(|v| {
-            v.pointer("/error/message")
-                .or_else(|| v.get("message"))
-                .or_else(|| v.pointer("/detail/message"))
-                .or_else(|| v.get("detail"))
-                .and_then(Value::as_str)
-        })
-        .unwrap_or_else(|| response_text(response, &body));
+    let payload = serde_json::from_str(&body).unwrap_or(Value::Null);
+    classify_provider_error(
+        provider,
+        api_key,
+        Some(response.status().as_u16()),
+        parse_retry_after(response.header("retry-after")),
+        &payload,
+        response_text(response, &body),
+    )
+}
+
+fn classify_provider_error(
+    provider: &str,
+    api_key: Option<&str>,
+    status: Option<u16>,
+    retry_after: Option<Duration>,
+    payload: &Value,
+    fallback: &str,
+) -> Error {
+    let message = payload
+        .pointer("/error/message")
+        .or_else(|| payload.get("message"))
+        .or_else(|| payload.pointer("/detail/message"))
+        .or_else(|| payload.get("detail"))
+        .and_then(Value::as_str)
+        .unwrap_or(fallback);
     let message = redact_api_key(message, api_key);
 
     let lower = message.to_ascii_lowercase();
-    if status == 402
+    if status == Some(402)
         || lower.contains("credit balance is too low")
         || lower.contains("insufficient_quota")
         || lower.contains("insufficient credits")
@@ -533,22 +546,22 @@ pub(crate) fn map_http_error(provider: &str, api_key: Option<&str>, response: &R
         return Error::from(InsufficientCredits::new(provider, message));
     }
 
-    if status == 429 {
+    if status == Some(429) {
         return Error::from(RateLimited::new(provider, message, retry_after));
     }
 
-    if status == 503 || status == 529 || lower.contains("overloaded") {
+    if matches!(status, Some(503 | 529)) || lower.contains("overloaded") {
         return Error::from(Overloaded::new(provider, message, retry_after));
     }
 
-    let failoverable = status >= 500 || status == 408;
-    let mut err = ProviderError::new(provider, Some(status), message, failoverable);
-    if let Some(code) = parsed.as_ref().and_then(|v| {
-        v.pointer("/error/type")
-            .or_else(|| v.pointer("/error/code"))
-            .or_else(|| v.pointer("/detail/error_type"))
-            .and_then(Value::as_str)
-    }) {
+    let failoverable = status.is_none_or(|code| code >= 500 || code == 408);
+    let mut err = ProviderError::new(provider, status, message, failoverable);
+    if let Some(code) = payload
+        .pointer("/error/type")
+        .or_else(|| payload.pointer("/error/code"))
+        .or_else(|| payload.pointer("/detail/error_type"))
+        .and_then(Value::as_str)
+    {
         err = err.with_code(redact_api_key(code, api_key));
     }
     Error::from(err)
