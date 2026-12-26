@@ -40,6 +40,28 @@ impl Application {
     /// either way. A second after that, the process exits without waiting for blocking work that's
     /// still running.
     pub fn run(self) -> ExitCode {
+        if let Err(code) = Self::export_dotenv(&self.dotenv) {
+            return code;
+        }
+
+        self.run_command_line()
+    }
+
+    pub(super) fn export_dotenv(vars: &[(String, String)]) -> Result<(), ExitCode> {
+        if tokio::runtime::Handle::try_current().is_ok() {
+            Console::terminal().error(
+                "`Application::run` starts its own async runtime, so call it from a synchronous `fn main`; \
+                 inside a runtime, use `Application::serve`",
+            );
+            return Err(ExitCode::FAILURE);
+        }
+
+        // SAFETY: the check above returned inside a runtime; the runtime and logging threads start later...
+        unsafe { dotenv::export(vars) };
+        Ok(())
+    }
+
+    pub(super) fn run_command_line(self) -> ExitCode {
         let mut arguments = std::env::args_os();
         let program = arguments.next().unwrap_or_else(|| OsString::from("app"));
 
@@ -47,19 +69,6 @@ impl Application {
     }
 
     fn run_with(self, program: OsString, arguments: Vec<OsString>) -> ExitCode {
-        // Fail before exporting `.env`, which is only safe before any runtime thread starts...
-        if tokio::runtime::Handle::try_current().is_ok() {
-            Console::terminal().error(
-                "`Application::run` starts its own async runtime, so call it from a synchronous `fn main`; \
-                 inside a runtime, use `Application::serve`",
-            );
-            return ExitCode::FAILURE;
-        }
-
-        // Export `.env` for external libraries before the runtime and logging threads can read it...
-        // SAFETY: the check above returned inside a runtime; the runtime and logging threads start later...
-        unsafe { dotenv::export(&self.dotenv) };
-
         let _logs = match self.init_logging() {
             Ok(logs) => Some(logs),
             Err(LoggingError::AlreadyInstalled) => None,
