@@ -101,10 +101,8 @@ impl AnthropicProvider {
         );
 
         let mut output_config = Map::new();
-        let mut thinking_enabled = false;
 
         if let Some((thinking, effort)) = encode_reasoning(&request.model, request.reasoning) {
-            thinking_enabled = true;
             if request.max_tokens.is_none()
                 && let Some(budget) = thinking.get("budget_tokens").and_then(Value::as_u64)
             {
@@ -120,7 +118,7 @@ impl AnthropicProvider {
             }
         }
 
-        if supports_sampling_params(&request.model, thinking_enabled) {
+        if supports_sampling_params(&request.model, request.reasoning) {
             if let Some(temp) = request.temperature {
                 body.insert("temperature".into(), json!(temp));
             }
@@ -903,8 +901,8 @@ fn encode_tool_choice(choice: &ToolChoice) -> Value {
     }
 }
 
-fn supports_sampling_params(model: &str, thinking_enabled: bool) -> bool {
-    if thinking_enabled {
+fn supports_sampling_params(model: &str, reasoning: ReasoningEffort) -> bool {
+    if !matches!(reasoning, ReasoningEffort::ProviderDefault | ReasoningEffort::None) {
         return false;
     }
     let lower = model.trim().to_ascii_lowercase();
@@ -914,7 +912,13 @@ fn supports_sampling_params(model: &str, thinking_enabled: bool) -> bool {
         || lower.starts_with("claude-sonnet-5")
         || lower.starts_with("claude-haiku-5")
         || lower.starts_with("claude-fable-5")
-        || lower.starts_with("claude-mythos-5"))
+        || lower.starts_with("claude-mythos")
+        || lower.contains("-4-7")
+        || lower.contains("-4.7")
+        || lower.contains("-4-8")
+        || lower.contains("-4.8")
+        || lower.contains("-4-9")
+        || lower.contains("-4.9"))
 }
 
 fn history_has_tool_blocks(messages: &[Message]) -> bool {
