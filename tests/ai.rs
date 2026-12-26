@@ -3244,6 +3244,48 @@ async fn ai_requests_may_outlast_the_http_clients_timeout() {
 }
 
 #[tokio::test]
+async fn gemini_replays_the_repaired_tool_call_with_its_result_id() {
+    test_app()
+        .scope(async || {
+            let http = client::fake()
+                .with(
+                    "https://gemini.repair.test/*",
+                    client::sequence()
+                        .push(client::response().json(json!({
+                            "status": "requires_action",
+                            "steps": [{ "type": "function_call", "name": "refund", "arguments": { "order": 42 }, "signature": "sig" }]
+                        })))
+                        .push(client::response().json(json!({
+                            "status": "completed",
+                            "steps": [{ "type": "model_output", "content": [{ "type": "text", "text": "Refunded." }] }]
+                        }))),
+                )
+                .prevent_stray_requests();
+
+            ai::prompt("Refund order 42")
+                .tool(refund_order::tool())
+                .provider(Gemini::with_api_key("key").base_url("https://gemini.repair.test/v1beta"))
+                .repair_tool_call(|failed| async move {
+                    let mut call = failed.tool_call;
+                    call.name = "refund_order".into();
+                    call.arguments = json!({ "order_id": 42 });
+                    Ok(Some(call))
+                })
+                .await
+                .unwrap();
+
+            let request: Value = serde_json::from_slice(http.recorded()[1].0.body()).unwrap();
+            let result = &request["input"][2];
+            assert!(result["call_id"].as_str().is_some_and(|id| !id.is_empty()));
+            assert_eq!(request["input"][1], json!({
+                "type": "function_call", "id": result["call_id"], "name": "refund_order",
+                "arguments": { "order_id": 42 }, "signature": "sig"
+            }));
+        })
+        .await;
+}
+
+#[tokio::test]
 async fn gemini_tool_calls_with_unparsable_arguments_do_not_run() {
     let call = concat!(
         "data: {\"event_type\":\"step.start\",\"index\":0,\"step\":{\"type\":\"function_call\",\"id\":\"fc_1\",\"name\":\"refund_order\",\"arguments\":{}}}\n\n",

@@ -1379,7 +1379,7 @@ impl GeminiStreamState {
             }));
         }
 
-        let steps: Vec<Value> = if self.steps.is_empty() {
+        let mut steps: Vec<Value> = if self.steps.is_empty() {
             interaction
                 .get("steps")
                 .and_then(Value::as_array)
@@ -1389,7 +1389,7 @@ impl GeminiStreamState {
             self.steps.values().cloned().map(Value::Object).collect()
         };
 
-        let tool_calls = extract_tool_calls(&steps);
+        let tool_calls = extract_tool_calls(&mut steps);
         for call in &tool_calls {
             out.push(Ok(StepEvent::ToolCall(call.clone())));
         }
@@ -1490,7 +1490,7 @@ fn validate_response(provider: &str, api_key: Option<&str>, payload: &Value) -> 
 }
 
 fn parse_response(provider: &str, fallback_model: &str, payload: &Value, stored: bool) -> StepResponse {
-    let steps = payload
+    let mut steps = payload
         .get("steps")
         .and_then(Value::as_array)
         .cloned()
@@ -1498,7 +1498,7 @@ fn parse_response(provider: &str, fallback_model: &str, payload: &Value, stored:
 
     let text = extract_text(&steps);
     let reasoning = extract_reasoning(&steps);
-    let tool_calls = extract_tool_calls(&steps);
+    let tool_calls = extract_tool_calls(&mut steps);
     let citations = extract_citations(&steps);
     let usage = extract_usage(payload);
     let (finish_reason, raw_finish_reason) = extract_finish_reason(payload, !tool_calls.is_empty());
@@ -1563,16 +1563,19 @@ fn step_text_blocks(step: &Value) -> String {
     out
 }
 
-fn extract_tool_calls(steps: &[Value]) -> Vec<ToolCall> {
+fn extract_tool_calls(steps: &mut [Value]) -> Vec<ToolCall> {
     steps
-        .iter()
+        .iter_mut()
         .filter(|step| step.get("type").and_then(Value::as_str) == Some("function_call"))
         .map(|step| {
-            let id = step
-                .get("id")
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-                .unwrap_or_else(|| ulid::Ulid::generate().to_string().to_ascii_lowercase());
+            let id = match step["id"].as_str() {
+                Some(id) if !id.is_empty() => id.to_owned(),
+                _ => {
+                    let id = ulid::Ulid::generate().to_string().to_ascii_lowercase();
+                    step["id"] = json!(id);
+                    id
+                }
+            };
             let name = step.get("name").and_then(Value::as_str).unwrap_or_default().to_owned();
             let arguments = decode_arguments(step.get("arguments"));
             ToolCall {
@@ -1735,8 +1738,15 @@ fn encode_input(provider: &str, messages: &[Message]) -> Vec<Value> {
             Role::Assistant => {
                 if !message.replay_blocks.is_empty() && message.replay_provider.as_deref().is_none_or(|p| p == provider)
                 {
+                    let mut calls = message.tool_calls();
                     for replay in &message.replay_blocks {
-                        input.push(replay.data.clone());
+                        let mut block = replay.data.clone();
+                        if block["type"] == "function_call"
+                            && let Some(call) = calls.next()
+                        {
+                            encode_tool_call(&mut block, call);
+                        }
+                        input.push(block);
                     }
                     continue;
                 }
@@ -1749,12 +1759,9 @@ fn encode_input(provider: &str, messages: &[Message]) -> Vec<Value> {
                     }));
                 }
                 for call in message.tool_calls() {
-                    input.push(json!({
-                        "type": "function_call",
-                        "id": call.result_id.as_deref().unwrap_or(&call.id),
-                        "name": call.name,
-                        "arguments": if call.arguments.is_object() { call.arguments.clone() } else { json!({}) },
-                    }));
+                    let mut block = json!({ "type": "function_call" });
+                    encode_tool_call(&mut block, call);
+                    input.push(block);
                 }
             }
             Role::Tool => {
@@ -1763,6 +1770,16 @@ fn encode_input(provider: &str, messages: &[Message]) -> Vec<Value> {
         }
     }
     input
+}
+
+fn encode_tool_call(block: &mut Value, call: &ToolCall) {
+    block["id"] = json!(call.result_id.as_deref().unwrap_or(&call.id));
+    block["name"] = json!(call.name);
+    block["arguments"] = if call.arguments.is_object() {
+        call.arguments.clone()
+    } else {
+        json!({})
+    };
 }
 
 fn encode_attachment_block(attachment: &Attachment) -> Value {
