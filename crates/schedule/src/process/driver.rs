@@ -21,6 +21,7 @@ pub(super) enum Control {
 }
 
 const DRAIN: Duration = Duration::from_millis(100);
+const DRAIN_BYTES: u64 = 1 << 20;
 
 pub(super) async fn drive(
     child: Child,
@@ -91,19 +92,25 @@ pub(super) async fn drive(
     // The process has been reaped, so later signals fail rather than go nowhere...
     drop(controls);
 
-    let drained = Instant::now() + DRAIN;
-    while (stdout.is_some() || stderr.is_some()) && Instant::now() < drained {
+    // A background program can keep either pipe open or keep filling it...
+    let mut stdout = stdout.map(|pipe| pipe.take(DRAIN_BYTES));
+    let mut stderr = stderr.map(|pipe| pipe.take(DRAIN_BYTES));
+    let mut remaining = DRAIN;
+    while (stdout.is_some() || stderr.is_some()) && !remaining.is_zero() {
+        let waiting = Instant::now();
         tokio::select! {
             biased;
             read = read(&mut stdout, &mut stdout_buffer), if stdout.is_some() => {
+                remaining = remaining.saturating_sub(waiting.elapsed());
                 let read = read.with_context(|| format!("failed to read the output of `{command}`"))?;
                 received(&mut sink, OutputKind::Stdout, &mut stdout, &stdout_buffer[..read]);
             }
             read = read(&mut stderr, &mut stderr_buffer), if stderr.is_some() => {
+                remaining = remaining.saturating_sub(waiting.elapsed());
                 let read = read.with_context(|| format!("failed to read the error output of `{command}`"))?;
                 received(&mut sink, OutputKind::Stderr, &mut stderr, &stderr_buffer[..read]);
             }
-            () = sleep_until(drained) => {}
+            () = sleep_until(waiting + remaining) => break,
         }
     }
     sink.finish(OutputKind::Stdout);
