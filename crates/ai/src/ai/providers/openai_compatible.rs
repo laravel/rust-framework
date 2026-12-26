@@ -9,7 +9,8 @@ use serde_json::{Map, Value, json};
 
 use super::{
     TimeLimit, image_mime_for_format, map_http_error, parse_openai_audio_response, parse_openai_embeddings_response,
-    parse_openai_image_response, parse_openai_transcription_response, push_form_value, require_text_embedding_inputs,
+    parse_openai_image_response, parse_openai_transcription_response, push_form_value, redact_api_key,
+    require_text_embedding_inputs,
 };
 use crate::ai::audio::{AudioProviderResponse, AudioRequest, Voice};
 use crate::ai::config::OpenAiCompatible;
@@ -385,7 +386,7 @@ impl TextProvider for OpenAiCompatibleProvider {
         }
 
         let sse = streamed.events();
-        let state = ChatStreamState::new(self.name.clone(), request.model.clone());
+        let state = ChatStreamState::new(self.name.clone(), self.config.api_key.clone(), request.model.clone());
 
         let out = futures_util::stream::unfold(
             (sse, state, Vec::<Result<StepEvent>>::new(), false),
@@ -405,15 +406,15 @@ impl TextProvider for OpenAiCompatibleProvider {
                                 continue;
                             }
                             if data == "[DONE]" {
-                                state.emit_finish(&mut pending_events);
-                                if !pending_events.is_empty() {
-                                    let next = pending_events.remove(0);
-                                    return Some((next, (sse, state, pending_events, true)));
-                                }
-                                return None;
+                                break;
                             }
                             match serde_json::from_str::<Value>(data) {
-                                Ok(payload) => state.handle_chunk(&payload, &mut pending_events),
+                                Ok(payload) => {
+                                    if let Err(err) = state.handle_chunk(&payload, &mut pending_events) {
+                                        pending_events.push(Err(err));
+                                        return Some((pending_events.remove(0), (sse, state, pending_events, true)));
+                                    }
+                                }
                                 Err(error) => {
                                     return Some((
                                         Err(Error::from(ProviderError::new(
@@ -430,18 +431,13 @@ impl TextProvider for OpenAiCompatibleProvider {
                         Some(Err(error)) => {
                             return Some((Err(error.into()), (sse, state, pending_events, true)));
                         }
-                        None => {
-                            if !state.finished {
-                                state.emit_finish(&mut pending_events);
-                                if !pending_events.is_empty() {
-                                    let next = pending_events.remove(0);
-                                    return Some((next, (sse, state, pending_events, true)));
-                                }
-                            }
-                            return None;
-                        }
+                        None if state.raw_finish_reason.is_some() => break,
+                        None => return None,
                     }
                 }
+
+                state.emit_finish(&mut pending_events);
+                Some((pending_events.remove(0), (sse, state, pending_events, true)))
             },
         );
 
@@ -469,6 +465,7 @@ struct PartialToolCall {
 
 struct ChatStreamState {
     provider: String,
+    api_key: Option<String>,
     model: String,
     response_id: Option<String>,
     text: String,
@@ -479,13 +476,13 @@ struct ChatStreamState {
     text_started: bool,
     reasoning_started: bool,
     calls: Vec<PartialToolCall>,
-    finished: bool,
 }
 
 impl ChatStreamState {
-    fn new(provider: String, model: String) -> Self {
+    fn new(provider: String, api_key: Option<String>, model: String) -> Self {
         Self {
             provider,
+            api_key,
             model,
             response_id: None,
             text: String::new(),
@@ -496,11 +493,10 @@ impl ChatStreamState {
             text_started: false,
             reasoning_started: false,
             calls: Vec::new(),
-            finished: false,
         }
     }
 
-    fn handle_chunk(&mut self, payload: &Value, out: &mut Vec<Result<StepEvent>>) {
+    fn handle_chunk(&mut self, payload: &Value, out: &mut Vec<Result<StepEvent>>) -> Result<()> {
         if let Some(id) = payload.get("id").and_then(Value::as_str) {
             self.response_id = Some(id.to_owned());
         }
@@ -514,8 +510,19 @@ impl ChatStreamState {
             out.push(Ok(StepEvent::Usage(parse_chat_usage(usage))));
         }
 
+        if !payload["error"].is_null() || payload["type"] == "error" {
+            let message = payload
+                .pointer("/error/message")
+                .or_else(|| payload.get("message"))
+                .or_else(|| payload.get("error"))
+                .and_then(Value::as_str)
+                .unwrap_or("Chat Completions stream error");
+            let message = redact_api_key(message, self.api_key.as_deref());
+            return Err(Error::from(ProviderError::new(&self.provider, None, message, true)));
+        }
+
         let Some(choice) = payload.pointer("/choices/0") else {
-            return;
+            return Ok(());
         };
 
         if let Some(delta) = choice.get("delta") {
@@ -565,10 +572,13 @@ impl ChatStreamState {
             }
         }
 
-        if let Some(reason) = choice.get("finish_reason").and_then(Value::as_str) {
+        if let Some(reason) = choice.get("finish_reason").and_then(Value::as_str)
+            && !reason.is_empty()
+        {
             self.raw_finish_reason = Some(reason.to_owned());
             self.finish_reason = map_chat_finish(reason);
         }
+        Ok(())
     }
 
     fn handle_tool_delta(&mut self, tool_delta: &Value, out: &mut Vec<Result<StepEvent>>) {
@@ -629,11 +639,6 @@ impl ChatStreamState {
     }
 
     fn emit_finish(&mut self, out: &mut Vec<Result<StepEvent>>) {
-        if self.finished {
-            return;
-        }
-        self.finished = true;
-
         if self.reasoning_started {
             self.reasoning_started = false;
             out.push(Ok(StepEvent::ReasoningEnd {

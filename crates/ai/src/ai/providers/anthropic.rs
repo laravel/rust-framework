@@ -223,7 +223,7 @@ impl TextProvider for AnthropicProvider {
                         let next = pending_events.remove(0);
                         return Some((next, (sse, state, pending_events, done)));
                     }
-                    if done {
+                    if done || state.finished {
                         return None;
                     }
                     match sse.next().await {
@@ -255,16 +255,7 @@ impl TextProvider for AnthropicProvider {
                         Some(Err(error)) => {
                             return Some((Err(error.into()), (sse, state, pending_events, true)));
                         }
-                        None => {
-                            if !state.finished {
-                                state.emit_finish(&mut pending_events);
-                                if !pending_events.is_empty() {
-                                    let next = pending_events.remove(0);
-                                    return Some((next, (sse, state, pending_events, true)));
-                                }
-                            }
-                            return None;
-                        }
+                        None => return None,
                     }
                 }
             },
@@ -513,9 +504,6 @@ impl AnthropicStreamState {
     }
 
     fn emit_finish(&mut self, out: &mut Vec<Result<StepEvent>>) {
-        if self.finished {
-            return;
-        }
         self.finished = true;
         // A later `fallback` block discards the calls before it, so they aren't final until now...
         out.extend(
