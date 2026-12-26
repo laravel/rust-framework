@@ -1,14 +1,107 @@
 # Laravel Rust Changelog
 
-## [Unreleased](https://github.com/laravel/rust-framework/compare/v0.5.0...0.x)
+## [Unreleased](https://github.com/laravel/rust-framework/compare/v0.6.0...0.x)
+
+## [v0.6.0](https://github.com/laravel/rust-framework/compare/v0.5.0...v0.6.0) - 2026-12-26
+
+Before you upgrade, read the [upgrade guide](docs/upgrade.md#v0-6-0). Some default table names have changed, and login attempts are now throttled by default.
+
+### API authentication
+
+Your users can now [create personal access tokens](docs/api-authentication.md) for mobile apps, scripts, and integrations. You may limit each token to scopes such as `orders:read`, give it an expiration date, and revoke it at any time. Your own frontend may instead [call API routes with its session cookie](docs/api-authentication.md#single-page-apps) and CSRF protection. Both work with your existing user provider and `Authenticate` middleware, and you enable each one separately. [#1435](https://github.com/laravel/rust-framework/pull/1435), [#1495](https://github.com/laravel/rust-framework/pull/1495)
+
+### Two-factor authentication
+
+Users can now [protect their accounts with an authenticator app](docs/two-factor-authentication.md). Laravel generates the QR code and recovery codes, and your existing login handler sends users who have enabled it to your challenge page. [#1472](https://github.com/laravel/rust-framework/pull/1472)
+
+The same release adds more ways to protect accounts:
+
+* [`RequirePassword`](docs/authentication.md#password-confirmation) asks users to confirm their password before they reach a sensitive page.
+* `attempt` and `validate` allow [five attempts per minute](docs/authentication.md#throttling-login-attempts) by default.
+* [`logout_other_devices`](docs/authentication.md#logging-out-other-devices) signs a user out everywhere else.
+
+### Database queries
+
+* Sort and filter models by a relationship's [sum, average, minimum, or maximum](docs/model-relationships.md#other-aggregate-functions), such as `User::posts.sum(Post::votes).desc()`. [#1416](https://github.com/laravel/rust-framework/pull/1416)
+* Update a table with values from another table or query using [`update_from`](docs/queries.md#updating-from-another-source). [#1468](https://github.com/laravel/rust-framework/pull/1468)
+* Lock only some of the joined tables with [`lock_only`](docs/queries.md#locking-specific-tables), or let other transactions insert related rows with [`lock_for_no_key_update`](docs/queries.md#non-key-updates). [#1468](https://github.com/laravel/rust-framework/pull/1468)
+* Use column types Laravel doesn't know, such as PostgreSQL's `ltree`, by [defining a Rust type](docs/database.md#custom-database-types) and creating the column with `raw_column`. `db::raw!` also accepts [columns and other expressions](docs/queries.md#capturing-expressions). [#1420](https://github.com/laravel/rust-framework/pull/1420)
+* Store IP addresses in PostgreSQL's native `inet` type with [`ip_address`](docs/database.md#ip-addresses). [#1421](https://github.com/laravel/rust-framework/pull/1421)
+* Open SQLite files through another VFS with the `vfs` URL parameter. [#1385](https://github.com/laravel/rust-framework/pull/1385)
+
+### File storage
+
+* Delete many files with one call to [`delete_many`](docs/filesystem.md#deleting-files). [#1415](https://github.com/laravel/rust-framework/pull/1415)
+* Choose the [encryption and storage class](docs/filesystem.md#s3-encryption-and-storage-class) of an S3 disk's files, and use the disk's [AWS SDK client](docs/filesystem.md#s3-client) for requests Laravel has no method for. [#1453](https://github.com/laravel/rust-framework/pull/1453)
+
+### Queues, mail, and commands
+
+* Set how often Laravel retries [queued mail](docs/mail.md#queueing-mail) with `MAIL_TRIES` and `MAIL_BACKOFF`, or with `tries` and `backoff` on one email. [#1467](https://github.com/laravel/rust-framework/pull/1467)
+* Retry a failed job from your own code with [`queue::retry`](docs/queues.md#retrying-from-application-code). [#1451](https://github.com/laravel/rust-framework/pull/1451)
+* Return `laravel::queue::Refused` from a custom mail transport or notification channel to stop retrying a message that can't be delivered. [#1410](https://github.com/laravel/rust-framework/pull/1410)
+* Set how long a command's [isolation lock](docs/console.md#isolatable-commands) lasts with `#[command("feeds:sync", isolated, isolated_for = 10.minutes())]`. [#1413](https://github.com/laravel/rust-framework/pull/1413)
+* Skip `task::sleep` pauses in tests with [`task::fake_sleep`](docs/tasks.md#testing-pauses). [#1454](https://github.com/laravel/rust-framework/pull/1454)
+
+### AI SDK
+
+* Record failed streams with [`on_error`](docs/ai.md#http-streams). [#1409](https://github.com/laravel/rust-framework/pull/1409)
+* Report your AG-UI client's own IDs with `thread_id` and `run_id`. [#1414](https://github.com/laravel/rust-framework/pull/1414)
+* Read the provider's own usage details, such as Anthropic's web search count, from each step's `raw_usage`. [#1509](https://github.com/laravel/rust-framework/pull/1509)
+* Turn on Anthropic beta features with [`header`](docs/ai.md#anthropic-beta-headers). [#1511](https://github.com/laravel/rust-framework/pull/1511)
+* Check whether a provider supports images, audio, or another kind of AI with `Ai::supports`. [#1390](https://github.com/laravel/rust-framework/pull/1390)
 
 ### Laravel Cloud error monitoring
 
 When you turn on error monitoring for an environment on [Laravel Cloud](https://laravel.com/cloud), Laravel now [sends server errors and panics](docs/errors.md#reporting-errors) to the environment's Issues page with their stack traces, even when `APP_DEBUG=false`. Reports from requests also include the URL, route, and headers, with sensitive headers such as `Authorization` and `Cookie` redacted. Reports from commands include the command line, with options such as `--password` and `--token` redacted. [#1369](https://github.com/laravel/rust-framework/pull/1369), [#1372](https://github.com/laravel/rust-framework/pull/1372)
 
+### Added
+
+* `trust_forwarded_headers` chooses [which forwarded headers](docs/middleware.md#trusting-proxies) Laravel accepts from your proxies. [#1424](https://github.com/laravel/rust-framework/pull/1424)
+* `distinct(email)` on a list checks that [no two items share a field's value](docs/validation.md#contains-and-distinct). [#1506](https://github.com/laravel/rust-framework/pull/1506)
+* `one_of` and `not_one_of` accept a path to a constant list. [#1407](https://github.com/laravel/rust-framework/pull/1407)
+
 ### Changed
 
+* Default table names, resource route parameters, and the `plural` and `singular` string helpers follow new English inflection rules. For example, the `Feedback` model now uses the `feedback` table.
 * `Error::frames` now starts at the `?` that converted the error or the line that panicked, instead of the frames that recorded the trace. [#1369](https://github.com/laravel/rust-framework/pull/1369)
+* Visitors who read Traditional Chinese, such as `zh_TW`, no longer see Simplified Chinese translations. [#1399](https://github.com/laravel/rust-framework/pull/1399)
+
+### Fixed
+
+Database:
+
+* MySQL and MariaDB upserts fail with a unique violation, instead of updating a different row, when a row conflicts on another unique index. [#1428](https://github.com/laravel/rust-framework/pull/1428)
+* `update!` writes the new values again after a rolled back transaction. [#1426](https://github.com/laravel/rust-framework/pull/1426)
+* Updating a nested JSON path creates missing and null parents, and setting a path to a null expression on PostgreSQL no longer erases the column. [#1425](https://github.com/laravel/rust-framework/pull/1425), [#1423](https://github.com/laravel/rust-framework/pull/1423)
+* Comparisons with a whole JSON column match arrays and objects on MySQL and MariaDB. [#1452](https://github.com/laravel/rust-framework/pull/1452), [#1473](https://github.com/laravel/rust-framework/pull/1473)
+* Relationships that use `distinct` with a join no longer repeat models in limited eager loads and aggregates. [#1417](https://github.com/laravel/rust-framework/pull/1417)
+* Waiting for a database cache lock continues when MySQL reports a deadlock. [#1455](https://github.com/laravel/rust-framework/pull/1455)
+* Cursor pagination works with binary columns. [#1466](https://github.com/laravel/rust-framework/pull/1466)
+* PostgreSQL `time_tz` columns can be read. [#1419](https://github.com/laravel/rust-framework/pull/1419)
+* Selecting `*` works through a transaction-mode pooler when `statement_cache_capacity` is `0`. [#1394](https://github.com/laravel/rust-framework/pull/1394)
+* SQLite schema dumps leave out shadow tables with newer versions of `sqlite3`. [#1387](https://github.com/laravel/rust-framework/pull/1387)
+* Query listeners and errors report your application's line for model queries. [#1510](https://github.com/laravel/rust-framework/pull/1510)
+* Tests that refresh a SQLite file no longer fail with "database is locked". [#1456](https://github.com/laravel/rust-framework/pull/1456)
+
+AI SDK:
+
+* Failover retries only the failed step, so an agent never runs its tools twice. [#1389](https://github.com/laravel/rust-framework/pull/1389)
+* A stream that ends early fails instead of looking like a complete answer. [#1396](https://github.com/laravel/rust-framework/pull/1396)
+* Tool calls cut off by the token limit no longer run. [#1512](https://github.com/laravel/rust-framework/pull/1512)
+* Tool approval checks see the same arguments the tool runs with. [#1397](https://github.com/laravel/rust-framework/pull/1397)
+* Conversations keep working after a stopped stream, a failed step, or a new message sent while a tool call waits for approval. [#1392](https://github.com/laravel/rust-framework/pull/1392), [#1393](https://github.com/laravel/rust-framework/pull/1393)
+* Anthropic web searches stay in the conversation between steps. [#1513](https://github.com/laravel/rust-framework/pull/1513)
+* Requests may run as long as their own timeout, instead of stopping after 30 seconds. [#1507](https://github.com/laravel/rust-framework/pull/1507)
+* Errors no longer include API keys that a provider quotes. [#1411](https://github.com/laravel/rust-framework/pull/1411)
+* OpenAI-compatible endpoints may send numeric content and tool calls without an index. [#1386](https://github.com/laravel/rust-framework/pull/1386), [#1408](https://github.com/laravel/rust-framework/pull/1408)
+* The conversation tables migrate on MySQL. [#1406](https://github.com/laravel/rust-framework/pull/1406)
+* Tracing spans for agents no longer include other tasks' work. [#1450](https://github.com/laravel/rust-framework/pull/1450)
+
+Other fixes:
+
+* Date comparison rules read each field in its own `date_format`. [#1514](https://github.com/laravel/rust-framework/pull/1514)
+* The development reload script no longer holds connections open for pages in the back/forward cache. [#1391](https://github.com/laravel/rust-framework/pull/1391)
+* Building without a database driver reports one error that names the driver features. [#1384](https://github.com/laravel/rust-framework/pull/1384)
 
 ## [v0.5.0](https://github.com/laravel/rust-framework/compare/v0.4.0...v0.5.0) - 2026-12-22
 
