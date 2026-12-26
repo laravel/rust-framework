@@ -194,6 +194,53 @@ async fn ad_hoc_agent_with_structured_output() {
     .await;
 }
 
+#[tokio::test]
+async fn ad_hoc_agent_preserves_tools_across_output() {
+    let app = test_app();
+    app.scope(async || {
+        let fake = ai::fake().script::<AnonymousAgent<TicketTriage>>([
+            Reply::call("lookup_ticket", json!({ "id": 7 })),
+            Reply::output(TicketTriage {
+                priority: Priority::Urgent,
+                confidence: 95,
+                summary: "Ticket #7 escalated".into(),
+                assignee: None,
+            }),
+        ]);
+        let seen_tools = Arc::new(Mutex::new(Vec::<String>::new()));
+        let seen_tools_hook = Arc::clone(&seen_tools);
+
+        let response = ai::agent("Classify tickets.")
+            .tools(ai::tools![ai::tools::web_search()])
+            .tool(Tool::dynamic(
+                "lookup_ticket",
+                "Look up a ticket by ID.",
+                json!({ "type": "object", "properties": { "id": { "type": "integer" } } }),
+                |_ctx, input| async move { Ok(ToolOutput::text(format!("ticket #{}", input["id"]))) },
+            ))
+            .output::<TicketTriage>()
+            .on_step_start(move |step| {
+                let seen = Arc::clone(&seen_tools_hook);
+                let names: Vec<String> = step.tools.iter().map(|t| t.name().to_owned()).collect();
+                async move {
+                    let mut guard = seen.lock().unwrap();
+                    if guard.is_empty() {
+                        *guard = names;
+                    }
+                }
+            })
+            .prompt("Check ticket #7")
+            .await
+            .unwrap();
+
+        fake.assert_tool_called::<AnonymousAgent<TicketTriage>>("lookup_ticket");
+        assert_eq!(*seen_tools.lock().unwrap(), vec!["web_search", "lookup_ticket"]);
+        assert_eq!(response.steps[0].tool_results[0].output, ToolOutput::text("ticket #7"));
+        assert_eq!(response.output.priority, Priority::Urgent);
+    })
+    .await;
+}
+
 #[derive(Clone)]
 struct BillingService {
     prefix: String,
