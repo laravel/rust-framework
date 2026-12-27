@@ -18,6 +18,7 @@ use self::plural::Line;
 pub use self::plural::{CATEGORIES as PLURAL_CATEGORIES, plural_forms};
 use crate::context::{Context, Internals};
 use crate::embed::{Embedded, EmbeddedInternals};
+use crate::foundation::telemetry;
 use crate::str::Str;
 
 /// Translates `text` into the current language, filling in its placeholders.
@@ -417,7 +418,10 @@ impl Translations {
         drop(current);
 
         if let Err(error) = changed {
-            tracing::warn!(%error, "Translations couldn't be reloaded");
+            let summary = telemetry::Summary::new("_OTHER", "translation reload failed");
+            telemetry::logging_text(error.clone(), summary, || {
+                tracing::warn!(%error, "Translations couldn't be reloaded");
+            });
         }
 
         catalog
