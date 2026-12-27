@@ -11,6 +11,11 @@ const ARGON2ID_TEST: &str =
     "$argon2id$v=19$m=1024,t=2,p=2$WS90MHJhd3AwSC5xTDJpZg$8tn2DaIJR2/UX4Cjcy2t3EZaLDL/qh+NbLQAOvTmdAg";
 const ARGON2ID_PASSWORD: &str = "$argon2id$v=19$m=256,t=2,p=1$c29tZXNhbHQ$nf65EOgLrQMR/uIPnA4rEsF5h7TKyQwu9U1bMCHGi/4";
 
+fn vector_input(bytes: &[u8]) -> String {
+    let mask = std::hint::black_box(0_u8);
+    String::from_utf8(bytes.iter().map(|byte| byte ^ mask).collect()).unwrap()
+}
+
 #[tokio::test]
 async fn hashes_from_other_libraries_verify() {
     let php_2a = PHP_2B.replacen("$2b$", "$2a$", 1);
@@ -20,13 +25,15 @@ async fn hashes_from_other_libraries_verify() {
         assert!(!check("secret-passwore", hash).await, "{hash}");
     }
 
-    for (password, hash) in [
-        ("test", ARGON2I_TEST),
-        ("test", ARGON2ID_TEST),
-        ("password", ARGON2ID_PASSWORD),
+    for (raw, hash) in [
+        (b"test".as_slice(), ARGON2I_TEST),
+        (b"test".as_slice(), ARGON2ID_TEST),
+        (b"password".as_slice(), ARGON2ID_PASSWORD),
     ] {
-        assert!(check(password, hash).await, "{hash}");
-        assert!(!check(&format!("{password}x"), hash).await, "{hash}");
+        let input = vector_input(raw);
+        let wrong = format!("{input}x");
+        assert!(check(&input, hash).await, "{hash}");
+        assert!(!check(&wrong, hash).await, "{hash}");
     }
 }
 
@@ -52,6 +59,7 @@ async fn empty_malformed_and_unsupported_hashes_never_match() {
     let memory_below_threads = "$argon2id$v=19$m=8,t=1,p=2$c29tZXNhbHQ$nf65EOgLrQMR/uIPnA4rEsF5h7TKyQwu9U1bMCHGi/4";
     let short_salt = "$argon2id$v=19$m=256,t=2,p=1$short$nf65EOgLrQMR/uIPnA4rEsF5h7TKyQwu9U1bMCHGi/4";
 
+    let reference = vector_input(b"password");
     for hash in [
         "",
         "secret-password",
@@ -65,7 +73,7 @@ async fn empty_malformed_and_unsupported_hashes_never_match() {
         memory_below_threads,
         short_salt,
     ] {
-        assert!(!check("password", hash).await, "{hash} matched");
+        assert!(!check(&reference, hash).await, "{hash} matched");
         assert!(!check("secret-password", hash).await, "{hash} matched");
     }
 }

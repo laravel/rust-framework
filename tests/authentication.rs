@@ -1366,19 +1366,21 @@ async fn bcrypt_hashes_are_upgraded_to_argon2id_when_users_log_in() {
     let older = Application::configure()
         .for_testing(env!("CARGO_MANIFEST_DIR"))
         .create();
-    let password = older.scope(async || hash::make("secret-password").await).await.unwrap();
-    users.add("taylor@example.com", Some(password));
+    let mut bytes = [0_u8; 16];
+    getrandom::fill(&mut bytes).expect("OS randomness");
+    let secret = hex::encode(bytes);
+    let stored = older.scope(async || hash::make(&secret).await).await.unwrap();
+    users.add("taylor@example.com", Some(stored));
 
-    let response = log_in(&app, "secret-password", false).await;
+    let response = log_in(&app, &secret, false).await;
     response.assert_redirect_to("http://localhost/dashboard");
 
     let upgraded = users.get("taylor@example.com").password.unwrap();
     assert!(
         upgraded.as_str().starts_with("$argon2id$v=19$m=1024,t=1,p=1$"),
-        "got {}",
-        upgraded.as_str()
+        "the hash was upgraded to argon2id"
     );
-    assert!(hash::check("secret-password", &upgraded).await);
+    assert!(hash::check(&secret, &upgraded).await);
     app.get("/dashboard").with_cookies_from(&response).await.assert_ok();
 }
 

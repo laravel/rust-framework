@@ -42,6 +42,12 @@ async fn passwords_hash_as_2y_with_the_configured_rounds_and_check() {
         .unwrap();
 }
 
+fn random_secret() -> String {
+    let mut bytes = [0_u8; 16];
+    getrandom::fill(&mut bytes).expect("OS randomness");
+    hex::encode(bytes)
+}
+
 #[tokio::test]
 async fn argon_drivers_hash_verify_and_detect_rehash() {
     for (driver, prefix, other_driver) in [
@@ -49,15 +55,17 @@ async fn argon_drivers_hash_verify_and_detect_rehash() {
         ("argon2id", "$argon2id$v=19$m=1024,t=2,p=2$", "argon"),
     ] {
         let configured = argon_app(driver, "1024", "2", "2");
+        let secret = random_secret();
+        let wrong = random_secret();
         let hash = configured
             .scope(async || {
-                let first = hash::make("secret-password").await?;
-                let second = hash::make("secret-password").await?;
+                let first = hash::make(&secret).await?;
+                let second = hash::make(&secret).await?;
 
-                assert!(first.as_str().starts_with(prefix), "{}", first.as_str());
+                assert!(first.as_str().starts_with(prefix), "expected {driver} hash prefix");
                 assert_ne!(first, second, "each hash has its own salt");
-                assert!(hash::check("secret-password", &first).await);
-                assert!(!hash::check("secret-passwore", &first).await);
+                assert!(hash::check(&secret, &first).await);
+                assert!(!hash::check(&wrong, &first).await);
                 assert!(!hash::needs_rehash(&first));
                 Ok::<_, laravel::Error>(first)
             })
