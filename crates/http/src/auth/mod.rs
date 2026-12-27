@@ -22,7 +22,8 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 pub use self::guard::{
-    Auth, Authenticated, PendingAttempt, PendingLogin, PendingTwoFactor, TwoFactor, TwoFactorRequired,
+    Auth, Authenticated, InvalidCredentials, PendingAttempt, PendingLogin, PendingTwoFactor, TwoFactor,
+    TwoFactorRequired,
 };
 #[doc(hidden)]
 pub use self::guard::{AuthCache, RequestUser, pending_two_factor_code};

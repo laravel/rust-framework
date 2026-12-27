@@ -25,7 +25,7 @@ use crate::container::Services;
 use crate::context::Internals;
 use crate::cookie::{Cookie, EncryptCookies, QueuedCookies, Removal};
 use crate::crypt::{Encrypter, hmac};
-use crate::error::{Error, Result};
+use crate::error::{Error, ErrorInternals as _, Result};
 use crate::event::emit;
 use crate::hash::{self, MAX_PASSWORD_BYTES, Password, PasswordHash};
 use crate::http::Request;
@@ -41,8 +41,14 @@ use crate::validation::InvalidInput;
 const TOKEN_LENGTH: usize = 60;
 const LOGIN_LIMIT: Limit = Limit::per_minute(5);
 
-/// The message a failed [`Auth::attempt`] gives the user type's login field.
+/// The message for the user type's login field when credentials don't match.
 const FAILED: &str = "These credentials do not match our records.";
+
+/// The validation error returned by [`Auth::validate`] and [`Auth::attempt`] when the login
+/// or password is wrong.
+#[derive(Debug, thiserror::Error)]
+#[error("invalid credentials")]
+pub struct InvalidCredentials;
 
 /// The session guard's remember cookie.
 pub(super) const COOKIE: &str = "remember_web";
@@ -677,7 +683,7 @@ impl<U: Authenticatable> Auth<U> {
         ability.check(self.user().await?.as_ref(), args).await?.authorize()
     }
 
-    /// Returns the user whose login and password match, or `None` if the credentials are invalid.
+    /// Returns the user whose login and password match.
     ///
     /// `validate` doesn't log the user in or start a two-factor challenge. To require a code
     /// for enrolled users, use [`attempt`](Self::attempt) or call [`with_two_factor`](PendingLogin::with_two_factor)
@@ -689,19 +695,20 @@ impl<U: Authenticatable> Auth<U> {
     ///
     /// # Errors
     ///
-    /// Fails when the login limit is reached, the cache or provider fails, or the new hash
+    /// Returns [`InvalidCredentials`] with a validation error on the user type's
+    /// [`LOGIN_FIELD`](Authenticatable::LOGIN_FIELD) when the credentials don't match.
+    /// Also fails when the login limit is reached, the cache or provider fails, or the new hash
     /// can't be created or stored. Fails with a `500` when no session guard is registered for `U`.
-    pub async fn validate(&self, login: &str, password: &Password) -> Result<Option<U>> {
+    pub async fn validate(&self, login: &str, password: &Password) -> Result<U> {
         let provider = self.provider().await?;
         let key = self.limit_login(login, LOGIN_LIMIT).await?;
+        let Checked::Valid(user) = Self::check_credentials(&*provider, login, password).await? else {
+            return Err(Self::invalid_credentials());
+        };
 
-        Ok(match Self::check_credentials(&*provider, login, password).await? {
-            Checked::Valid(user) => {
-                rate_limit::clear(&key).await?;
-                Some(user)
-            }
-            Checked::Invalid(_) => None,
-        })
+        rate_limit::clear(&key).await?;
+
+        Ok(user)
     }
 
     /// Logs the given user in without checking a password or asking for a second factor.
@@ -1022,6 +1029,13 @@ impl<U: Authenticatable> Auth<U> {
         emit(CredentialsValidated { user: user.clone() }).await;
 
         Ok(Checked::Valid(user))
+    }
+
+    fn invalid_credentials() -> Error {
+        Error::wrap(
+            InvalidCredentials,
+            InvalidInput::new().with(U::LOGIN_FIELD, lang::get!(FAILED)),
+        )
     }
 
     fn clear_session(&self, state: &Stateful<U>) -> Result<()> {
@@ -1390,7 +1404,7 @@ impl<U: Authenticatable> PendingAttempt<'_, U> {
                 })
                 .await;
 
-                return Err(InvalidInput::new().with(U::LOGIN_FIELD, lang::get!(FAILED)).into());
+                return Err(Auth::<U>::invalid_credentials());
             }
         };
 

@@ -171,20 +171,20 @@ async fn send_reset_link_while_mail_is_down(
 
 /// Shows the token and the email from a reset link, as a reset form would fill them in.
 #[auth::page(reset_password)]
-async fn show_reset_password(Params(token): Params<String>, request: Request) -> String {
+async fn show_reset_password(
+    passwords: Passwords<User>,
+    Params(token): Params<String>,
+    request: Request,
+) -> laravel::Result<String> {
     #[laravel::query]
     struct Email {
         #[default]
         email: String,
     }
-    format!(
-        "{token} {}",
-        request
-            .query::<Email>()
-            .await
-            .map(|query| query.email)
-            .unwrap_or_default()
-    )
+    let email = request.query::<Email>().await?.email;
+    passwords.validate(&email, &token).await?;
+
+    Ok(format!("{token} {email}"))
 }
 
 async fn reset_password(passwords: Passwords<User>, Valid(form): Valid<ResetPassword>) -> laravel::Result<Redirect> {
@@ -1714,8 +1714,10 @@ impl Dispatched {
 }
 
 /// Checks the credentials without logging the user in.
-async fn validate_credentials(auth: Auth<User>, Valid(form): Valid<Login>) -> laravel::Result<String> {
-    Ok(auth.validate(&form.email, &form.password).await?.is_some().to_string())
+async fn validate_credentials(auth: Auth<User>, Valid(form): Valid<Login>) -> laravel::Result<NoContent> {
+    auth.validate(&form.email, &form.password).await?;
+
+    Ok(NoContent)
 }
 
 /// Logs Taylor in inside a database transaction, noting when the transaction is about to commit.
@@ -1828,8 +1830,8 @@ async fn password_checks_share_the_default_limit_with_login_attempts() {
         app.post("/validate")
             .json(json!({ "email": "taylor@example.com", "password": "wrong-password" }))
             .await
-            .assert_ok()
-            .assert_see("false");
+            .assert_status(422)
+            .assert_invalid(&["email"]);
     }
     log_in(&app, &password, false)
         .await
@@ -1956,15 +1958,14 @@ async fn validation_dispatches_only_credentials_validated() {
     app.post("/validate")
         .form(json!({ "email": "taylor@example.com", "password": "secret-password" }))
         .await
-        .assert_ok()
-        .assert_see("true");
+        .assert_no_content();
     assert_eq!(dispatched.take(), ["validated 1"]);
 
     app.post("/validate")
         .form(json!({ "email": "taylor@example.com", "password": "wrong-password" }))
         .await
-        .assert_ok()
-        .assert_see("false");
+        .assert_redirect()
+        .assert_invalid_messages(&[("email", "These credentials do not match our records.")]);
     assert!(dispatched.take().is_empty());
 }
 
@@ -2224,6 +2225,13 @@ async fn reset_links_reset_the_password_once() {
     let (token, email) = reset_link(&app, "taylor@example.com").await.expect("a link is sent");
     assert_eq!(email, "taylor@example.com");
     fake.assert_nothing_dispatched();
+
+    app.get("/reset-password/wrong?email=taylor@example.com")
+        .header("accept", "application/json")
+        .await
+        .assert_status(422)
+        .assert_error::<auth::InvalidResetToken>()
+        .assert_invalid_messages(&[("email", INVALID_TOKEN)]);
 
     let response = reset(&app, &token, &email, "new-password").await;
     response.assert_redirect_to("http://localhost/login");
@@ -3443,20 +3451,19 @@ async fn validate_works_on_stateless_routes() {
     app.post("/api/validate")
         .json(json!({ "email": "taylor@example.com", "password": &secret }))
         .await
-        .assert_ok()
-        .assert_see("true");
+        .assert_no_content();
     app.post("/api/validate")
         .json(json!({ "email": "taylor@example.com", "password": "wrong-password" }))
         .await
-        .assert_ok()
-        .assert_see("false");
+        .assert_status(422)
+        .assert_error::<auth::InvalidCredentials>()
+        .assert_invalid_messages(&[("email", "These credentials do not match our records.")]);
 
     app.post("/api/guarded-validate")
         .header("authorization", "Bearer taylor@example.com")
         .json(json!({ "email": "taylor@example.com", "password": &secret }))
         .await
-        .assert_ok()
-        .assert_see("true");
+        .assert_no_content();
 
     app.get("/api/user")
         .await
