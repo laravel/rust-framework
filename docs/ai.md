@@ -884,7 +884,7 @@ event: text_delta
 data: {"type":"text_delta","id":"text-0","delta":", world!"}
 
 event: stream_end
-data: {"type":"finished","output":"Hello, world!","usage":{"input_tokens":18,"output_tokens":4}}
+data: {"type":"stream_end","output":"Hello, world!","usage":{"input_tokens":18,"output_tokens":4}}
 ```
 
 To integrate with an existing frontend chat library without writing a custom SSE parser, switch the wire format to the [Vercel AI SDK stream protocol](https://ai-sdk.dev/docs/ai-sdk-ui/stream-protocol) with `.vercel()` (compatible with `useChat`) or the [Agent User Interaction (AG-UI) protocol](https://docs.ag-ui.com) with `.ag_ui()` (compatible with AG-UI clients like CopilotKit):
