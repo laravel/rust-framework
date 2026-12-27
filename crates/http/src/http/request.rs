@@ -281,13 +281,13 @@ impl Request {
                 }
             }
         }
-        self.publish_input();
+        self.publish_form_input();
     }
 
     /// Publish lazy accessors for `_form`, flashable old input, and the payload of error reports, so
     /// the body is only converted to JSON when validation fails and flashes input, or an error is
     /// reported.
-    fn publish_input(&self) {
+    fn publish_form_input(&self) {
         if self.input.is_none() && !self.has_json_body() {
             return;
         }
@@ -501,7 +501,7 @@ impl Request {
             }
             self.input = Some(Arc::new(OnceLock::from(input)));
             self.loaded = Some(Loaded::Multipart { length });
-            self.publish_input();
+            self.publish_form_input();
             return Ok(());
         }
 
@@ -540,7 +540,7 @@ impl Request {
             kind,
             json_key_bytes,
         });
-        self.publish_input();
+        self.publish_form_input();
         Ok(())
     }
 
@@ -583,7 +583,7 @@ impl Request {
             .get_or_insert_default::<Transforms>()
             .push(transform);
 
-        self.publish_input();
+        self.publish_form_input();
     }
 
     /// The request method.
