@@ -829,7 +829,7 @@ async fn a_failed_step_reports_the_step_and_the_page_after_five_seconds() {
 }
 
 #[tokio::test]
-async fn each_project_keeps_its_own_screenshots_for_a_week() {
+async fn each_project_keeps_its_own_screenshots_until_the_test_runs_again_or_for_a_week() {
     let screenshot_of = async |project: &TempDir| {
         let app = Application::configure().for_testing(project).create();
 
@@ -855,6 +855,21 @@ async fn each_project_keeps_its_own_screenshots_for_a_week() {
     assert!(first.exists() && second.exists());
     assert!(directory.join("recent.png").exists());
     assert!(!directory.join("old.png").exists());
+
+    let name = first.file_name().unwrap().to_string_lossy();
+    assert!(name.starts_with("browser--browser_application--each_project"), "{name}");
+    let app = Application::configure().for_testing(&blog).create();
+    let next_run = std::thread::Builder::new()
+        .name(std::thread::current().name().unwrap().to_owned())
+        .spawn(|| {
+            tokio::runtime::Runtime::new()
+                .unwrap()
+                .block_on(async move { app.visit("/").await });
+        })
+        .unwrap();
+    next_run.join().unwrap();
+    assert!(!first.exists());
+    assert!(second.exists() && directory.join("recent.png").exists());
 
     std::fs::remove_dir_all(directory).unwrap();
     std::fs::remove_dir_all(second.parent().unwrap()).unwrap();

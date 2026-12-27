@@ -1700,14 +1700,14 @@ When a step fails, the test's output shows which step it was, why it failed, and
 the browser step `assert_path_is("/dashboard")` failed: expected the path to be `/dashboard`, but it's `/login`
 
 Page: http://localhost:8000/login (Log in)
-Screenshot: /home/taylor/.laravel/browser-tests/screenshots/b3923eb4faf2fecebcc060e63c7e307b/users_can_log_in.png
+Screenshot: /home/taylor/.laravel/browser-tests/screenshots/b3923eb4faf2fecebcc060e63c7e307b/auth--users_can_log_in.png
 
 at tests/auth.rs:12:10
 ```
 
 The output also includes any messages in the browser's console, any JavaScript errors, and any errors your application reported while it served the page. If a page uses `vite` before you've built your assets, and Vite isn't running, the output names the missing manifest and tells you to run `npm run build`.
 
-Each project keeps its screenshots in its own directory. When a test fails, Laravel also removes the project's screenshots that are more than a week old.
+Each project keeps its screenshots in its own directory. When you run a test again, Laravel removes the screenshot of its last run as the test opens its first page. When a test fails, Laravel also removes the project's screenshots that are more than a week old, such as those of tests you've since renamed.
 
 When your application fails with a server error, the browser shows the error page your users would see, even if `APP_DEBUG` is on.
 

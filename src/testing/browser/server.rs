@@ -16,6 +16,7 @@ use super::assets::Assets;
 use super::chrome::Failure;
 use super::driver::Driver;
 use super::proxy::Proxy;
+use super::report::remove_last_screenshot;
 use super::site::Site;
 use super::slot::{Slot, TestSlot};
 use crate::Error;
@@ -36,7 +37,11 @@ impl Browser {
         let browser = Self::of(application);
         let slot = browser
             .slot
-            .get_or_init(|| async { Arc::new(Slot::lease().await) })
+            .get_or_init(|| async {
+                remove_last_screenshot(&application.config().app.base_path);
+
+                Arc::new(Slot::lease().await)
+            })
             .await;
         drop(browser.take_unused());
 

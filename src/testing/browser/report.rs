@@ -72,6 +72,7 @@ impl Page {
 
         let directory = screenshot_directory(&self.application.config().app.base_path);
         remove_old_screenshots(&directory);
+        let _ = std::fs::create_dir_all(&directory);
         let screenshot = screenshot_path(&directory);
         if driver.screenshot(&screenshot).await.is_ok() {
             let _ = write!(report, "\nScreenshot: {}", screenshot.display());
@@ -97,13 +98,25 @@ fn screenshot_directory(project: &Path) -> PathBuf {
 }
 
 fn screenshot_path(directory: &Path) -> PathBuf {
-    let _ = std::fs::create_dir_all(directory);
-    let name = std::thread::current()
-        .name()
-        .unwrap_or("browser-test")
+    let thread = std::thread::current();
+    let test = thread.name().unwrap_or("browser-test");
+    let name = format!("{}::{test}", test_binary())
         .replace(|character: char| !character.is_alphanumeric() && character != '_', "-");
 
     directory.join(format!("{name}.png"))
+}
+
+fn test_binary() -> String {
+    let path = std::env::current_exe().unwrap_or_default();
+    let name = path.file_stem().unwrap_or_default().to_string_lossy();
+
+    name.rsplit_once('-')
+        .map_or(&*name, |(name, _cargo_hash)| name)
+        .to_owned()
+}
+
+pub(super) fn remove_last_screenshot(project: &Path) {
+    let _ = std::fs::remove_file(screenshot_path(&screenshot_directory(project)));
 }
 
 fn remove_old_screenshots(directory: &Path) {
