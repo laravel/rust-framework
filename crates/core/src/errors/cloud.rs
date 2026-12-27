@@ -184,7 +184,7 @@ impl CloudReporter {
                 "action": route.handler,
             });
         }
-        if let Some(RequestPayload { input, files }) = request.payload() {
+        if let Some(RequestPayload { input, files }) = request.reported_payload() {
             context["payload"] = input;
             context["files"] = files;
         }

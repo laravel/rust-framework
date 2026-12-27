@@ -300,7 +300,7 @@ impl Request {
         if let Some(monitoring) = &context.config().cloud.error_monitoring
             && monitoring.capture_request_payload
         {
-            request.set_payload(self.payload(monitoring.redact_request_payload_fields.clone()));
+            request.set_reported_payload(self.payload(monitoring.redact_request_payload_fields.clone()));
         }
 
         let Some(input) = &self.input else { return };

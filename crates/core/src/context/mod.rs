@@ -243,7 +243,7 @@ pub struct RequestState {
 #[derive(Default)]
 struct ColdRequestState {
     input: Mutex<Option<Arc<FormInput>>>,
-    payload: Mutex<Option<Arc<MakePayload>>>,
+    reported_payload: Mutex<Option<Arc<MakePayload>>>,
     locals: Locals,
 }
 
@@ -490,11 +490,11 @@ impl RequestState {
 
     /// The request's payload for error reports, or `None` when nothing has read the body as input,
     /// or Laravel Cloud doesn't capture payloads.
-    pub fn payload(&self) -> Option<RequestPayload> {
+    pub fn reported_payload(&self) -> Option<RequestPayload> {
         let make = self
             .cold
             .get()?
-            .payload
+            .reported_payload
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()?;
@@ -502,11 +502,11 @@ impl RequestState {
     }
 
     /// Register a lazy provider for the request's payload.
-    pub fn set_payload(&self, payload: impl Fn() -> Option<RequestPayload> + Send + Sync + 'static) {
+    pub fn set_reported_payload(&self, payload: impl Fn() -> Option<RequestPayload> + Send + Sync + 'static) {
         let previous = self
             .cold
             .get_or_init(Box::default)
-            .payload
+            .reported_payload
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .replace(Arc::new(payload));
