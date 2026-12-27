@@ -554,20 +554,11 @@ impl MySqlRow {
             .collect()
     }
 
-    pub(crate) fn column_index(&self, name: &str) -> Result<usize, DatabaseError> {
-        let cols = self.0.columns_ref();
-        if let Some(pos) = cols.iter().position(|c| c.name_ref() == name.as_bytes()) {
-            return Ok(pos);
-        }
-        Err(DatabaseError::ColumnNotFound(name.to_owned()))
-    }
-
-    pub(crate) fn check_position(&self, index: usize) -> Result<usize, DatabaseError> {
-        if index < self.0.len() {
-            Ok(index)
-        } else {
-            Err(DatabaseError::ColumnNotFound(index.to_string()))
-        }
+    pub(crate) fn column_index(&self, name: &str) -> Option<usize> {
+        self.0
+            .columns_ref()
+            .iter()
+            .position(|column| column.name_ref() == name.as_bytes())
     }
 
     pub(crate) fn is_null(&self, index: usize) -> Result<bool, DatabaseError> {
@@ -813,6 +804,9 @@ impl MySqlRow {
             ColumnType::MYSQL_TYPE_DATETIME | ColumnType::MYSQL_TYPE_DATETIME2 => self.decode_datetime(index)?.into(),
             ColumnType::MYSQL_TYPE_DATE | ColumnType::MYSQL_TYPE_NEWDATE => self.decode_date(index)?.into(),
             ColumnType::MYSQL_TYPE_TIME | ColumnType::MYSQL_TYPE_TIME2 => self.decode_time(index)?.into(),
+            _ if matches!(type_name(&self.0.columns_ref()[index]), "binary" | "varbinary" | "blob") => {
+                self.decode_bytes(index)?.into()
+            }
             _ => self.decode_string(index)?.into(),
         })
     }

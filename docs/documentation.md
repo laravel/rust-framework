@@ -61,6 +61,8 @@
     - [Search](search.md)
 - ## Security
     - [Authentication](authentication.md)
+    - [Two-Factor Authentication](two-factor-authentication.md)
+    - [API Authentication](api-authentication.md)
     - [Authorization](authorization.md)
     - [Email Verification](verification.md)
     - [Encryption](encryption.md)
@@ -72,8 +74,6 @@
 - ## Communication
     - [Mail](mail.md)
     - [Notifications](notifications.md)
-    - [Slack](slack.md)
-    - [SMS](sms.md)
 - ## Utilities
     - [Dates and Time](time.md)
     - [Lottery](lottery.md)

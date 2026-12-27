@@ -18,6 +18,8 @@ mod http_client_uploads;
 mod inertia;
 mod localization;
 mod middleware_functions;
+#[cfg(feature = "database-sqlite")]
+mod personal_access_tokens;
 mod rate_limiting;
 mod requests;
 mod resources;
@@ -33,6 +35,7 @@ mod signed;
 mod social;
 mod sse;
 mod storage;
+mod storage_custom;
 mod storage_http;
 mod storage_laravel_cloud;
 #[cfg(feature = "s3")]

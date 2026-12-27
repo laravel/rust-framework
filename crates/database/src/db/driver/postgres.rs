@@ -872,23 +872,13 @@ impl PgRow {
         self.0.columns().iter().map(|c| c.name()).collect()
     }
 
-    pub(crate) fn column_index(&self, name: &str) -> Result<usize, DatabaseError> {
+    pub(crate) fn column_index(&self, name: &str) -> Option<usize> {
         let columns = self.0.columns();
-        if let Some(pos) = columns.iter().position(|c| c.name() == name) {
-            return Ok(pos);
-        }
-        if let Some(pos) = columns.iter().position(|c| c.name().eq_ignore_ascii_case(name)) {
-            return Ok(pos);
-        }
-        Err(DatabaseError::ColumnNotFound(name.to_owned()))
-    }
-
-    pub(crate) fn check_position(&self, index: usize) -> Result<usize, DatabaseError> {
-        if index < self.0.len() {
-            Ok(index)
-        } else {
-            Err(DatabaseError::ColumnNotFound(index.to_string()))
-        }
+        columns.iter().position(|column| column.name() == name).or_else(|| {
+            columns
+                .iter()
+                .position(|column| column.name().eq_ignore_ascii_case(name))
+        })
     }
 
     pub(crate) fn column_type(&self, index: usize) -> &Type {
@@ -1146,6 +1136,7 @@ impl PgRow {
                 format!("{time}{offset}").into()
             }
             Type::UUID => self.decode_uuid(index)?.into(),
+            Type::BYTEA => self.decode_bytes(index)?.into(),
             Type::INET => {
                 let (address, prefix) = decode_pg_inet(self.bytes(index)?)?;
                 format!("{address}/{prefix}").into()

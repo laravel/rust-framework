@@ -658,6 +658,19 @@ async fn query_updates_and_doesnt_have_where(app: Application) -> laravel::Resul
             .await?;
         assert_eq!(scored, 1);
         assert_eq!(Member::find_or_fail(bob.id).await?.points, 20);
+        app.travel(laravel::time::ToSpan::minutes(5));
+        let sized = Preference::query()
+            .update_from(
+                "members",
+                col("members.id").eq(Preference::member_id) & col("members.points").eq(20),
+                db::values! { "options->size": col("members.points") },
+            )
+            .await?;
+        assert_eq!(sized, 1);
+        let resized = Preference::query().order_by(Preference::id).get().await?;
+        assert_eq!(resized[0].options.0, json!({ "theme": "dark", "size": 20 }));
+        assert!(resized[0].updated_at > preferences[0].updated_at);
+        assert_eq!(resized[1].updated_at, preferences[1].updated_at);
         let relabelled = blue.labels().update_values(db::values! { name: col("code") }).await?;
         assert_eq!(relabelled, 1, "through the join table");
         let names = Label::query().order_by(Label::code).pluck(Label::name).await?;
@@ -1147,7 +1160,6 @@ async fn chunks_by_non_integer_keys(app: Application) -> laravel::Result<()> {
         }
         let names = |models: &[Team]| models.iter().map(|team| team.name.clone()).collect::<Vec<_>>();
 
-        // UUID keys, in pages and one at a time, in both directions.
         let pages: Vec<Vec<Team>> = Team::query().chunk_by_id(3).try_collect().await?;
         assert_eq!(pages.iter().map(Vec::len).collect::<Vec<_>>(), [3, 3, 1]);
         assert_eq!(names(&pages.concat()), team_names_by_key(false).await?);
@@ -1158,13 +1170,13 @@ async fn chunks_by_non_integer_keys(app: Application) -> laravel::Result<()> {
         let teams: Vec<Team> = Team::query().lazy_by_id_desc(2).try_collect().await?;
         assert_eq!(names(&teams), team_names_by_key(true).await?);
 
-        // A filter and a query builder key column both page by the UUID.
         let pages: Vec<Vec<Team>> = Team::query()
             .filter(Team::name.ne("D"))
             .chunk_by_id(4)
             .try_collect()
             .await?;
         assert_eq!(pages.concat().len(), 6);
+
         #[derive(db::FromRow)]
         struct TeamRow {
             uuid: Uuid,
@@ -1174,26 +1186,25 @@ async fn chunks_by_non_integer_keys(app: Application) -> laravel::Result<()> {
         uuids.dedup();
         assert_eq!(uuids.len(), 7);
 
-        // String and ULID keys.
         let labels: Vec<Label> = Label::query().lazy_by_id(2).try_collect().await?;
         assert_eq!(
             labels.iter().map(|label| label.code.as_str()).collect::<Vec<_>>(),
             Label::query().order_by(Label::code).pluck(Label::code).await?
         );
+
         let tokens: Vec<Vec<Token>> = Token::query().chunk_by_id(3).try_collect().await?;
         assert_eq!(
             tokens.concat().iter().map(|token| token.id).collect::<Vec<_>>(),
             Token::query().order_by(Token::id).pluck(Token::id).await?
         );
 
-        // A 32-bit integer key still pages as before.
         let counters: Vec<Vec<Counter>> = Counter::query().chunk_by_id_desc(3).try_collect().await?;
         assert_eq!(
             counters.concat().iter().map(|counter| counter.id).collect::<Vec<_>>(),
             [7, 6, 5, 4, 3, 2, 1]
         );
 
-        // Deleting each page as it's read still reaches every row, which is what paging by key is for.
+        // Offset pagination would skip rows after each delete...
         let mut pages = Team::query().chunk_by_id(2);
         let mut seen = 0;
         while let Some(teams) = pages.try_next().await? {

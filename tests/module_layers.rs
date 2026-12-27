@@ -19,6 +19,7 @@ use regex::Regex;
 /// clock, and encrypter, and the helpers of those modules read the context they run in, so they
 /// are one design.
 const LAYERS: &[(&str, &[&[&str]])] = &[
+    ("inflector", &[]),
     (
         "core",
         &[
@@ -34,7 +35,6 @@ const LAYERS: &[(&str, &[&[&str]])] = &[
             &["notification"],
             &["tls"],
             &["foundation"],
-            &["auth"],
             &["validation"],
             &["testing"],
             &[
@@ -51,6 +51,7 @@ const LAYERS: &[(&str, &[&[&str]])] = &[
                 "lottery",
                 "time",
             ],
+            &["auth"],
             &["lang"],
             &["task"],
             &["event"],

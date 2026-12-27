@@ -79,6 +79,24 @@ fn borrowed_index_columns_keep_the_conventional_name() {
 }
 
 #[test]
+fn constrained_uses_the_same_english_table_names_as_models() {
+    for (column, target) in [
+        ("medium_id", "media"),
+        ("feedback_id", "feedback"),
+        ("camera_lens_id", "camera_lenses"),
+    ] {
+        assert_eq!(
+            sql(&sqlite().schema().create("notes", |table| {
+                table.foreign_id(column).constrained();
+            })),
+            [format!(
+                "create table `notes` (`{column}` integer not null, constraint `notes_{column}_foreign` foreign key (`{column}`) references `{target}` (`id`))"
+            )]
+        );
+    }
+}
+
+#[test]
 fn creating_a_table_compiles_for_sqlite() {
     assert_eq!(
         sql(&sqlite().schema().create("posts", posts)),
@@ -1154,6 +1172,20 @@ async fn execution_contract(db: Connection) -> laravel::Result<()> {
                 .iter()
                 .any(|index| index.primary)
         );
+    }
+
+    if driver != Driver::MariaDb {
+        db.query("create unique index sb_author_title on sb_articles (user_id, (lower(title)))")
+            .statement()
+            .await?;
+        assert!(!db.schema().has_unique("sb_articles", ["user_id"]).await?);
+        assert!(db.schema().has_unique("sb_articles", "sb_author_title").await?);
+    }
+    if driver == Driver::Postgres {
+        db.query("create unique index sb_title on sb_articles (title) include (user_id)")
+            .statement()
+            .await?;
+        assert!(db.schema().has_unique("sb_articles", ["title"]).await?);
     }
 
     // Adding an enumeration value and widening an auto-incrementing key are common changes...

@@ -5,8 +5,10 @@ use super::QueueManagerInternals as _;
 use std::fmt;
 use std::time::Duration;
 
+use serde::{Deserialize, Serialize};
+
 use super::{Attempt, Job, JobOptions};
-use crate::time::Moment;
+use crate::time::{ExactDuration, Moment};
 use crate::{Error, Result};
 
 /// Where a delivery job goes and how long it waits, as `on_connection`, `on_queue`, and `delay`
@@ -31,6 +33,14 @@ impl Placement {
             self.queue.as_deref().or(queue),
         )
     }
+}
+
+/// How often one delivery job is tried, and how long it waits before each retry, in place of the
+/// `tries` and `backoff` of its type's [`JobOptions`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Retries {
+    pub tries: u32,
+    pub backoff: Vec<ExactDuration>,
 }
 
 /// A delivery job's options: three tries, 10 seconds and then a minute apart.
@@ -183,15 +193,20 @@ inventory::submit! {
     })
 }
 
-/// Push a delivery job to `connection` and `queue`, after `delay`, shown as what it delivers.
+/// Push a delivery job to `connection` and `queue`, after `delay`, shown as what it delivers. The
+/// job follows `retries`, or else its type's options.
 pub async fn dispatch<J: Job>(
     job: J,
     display_name: Option<&str>,
     connection: String,
     queue: String,
     delay: Option<Moment>,
+    retries: Option<Retries>,
 ) -> Result<()> {
-    let mut dispatch = super::dispatch(job).on_connection(connection).on_queue(queue);
+    let mut dispatch = super::dispatch(job)
+        .on_connection(connection)
+        .on_queue(queue)
+        .retries(retries);
     if let Some(name) = display_name {
         dispatch = dispatch.display_name(name);
     }

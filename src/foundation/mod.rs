@@ -55,6 +55,7 @@ use crate::queue::QueueManagerInternals as _;
 use crate::routing::assets::Assets;
 use crate::routing::{RouteTable, Routing, table};
 use crate::schedule::{Schedule, ScheduleInternals as _};
+use crate::storage::{StorageManager, StorageManagerInternals as _};
 use crate::task::Ticks;
 use crate::view::{ViewConfig, ViewConfigInternals as _};
 use laravel_cache::cache::DriversInternals as _;
@@ -63,6 +64,7 @@ pub use laravel_core::foundation::Host;
 use laravel_feature::feature::DriversInternals as _;
 use laravel_http::auth::AuthConfigInternals as _;
 use laravel_http::session::DriversInternals as _;
+use laravel_http::storage::DriversInternals as _;
 use laravel_notifications::mail::DriversInternals as _;
 use laravel_queue::queue::DriversInternals as _;
 use laravel_workflow::workflow::DriversInternals as _;
@@ -412,6 +414,9 @@ impl ApplicationBuilder {
     /// | --- | --- |
     /// | `APP_DEBUG` | `true` |
     /// | `APP_KEY` | A new key for each application |
+    /// | `ARGON_MEMORY` | `1024` |
+    /// | `ARGON_THREADS` | `1` |
+    /// | `ARGON_TIME` | `1` |
     /// | `BCRYPT_ROUNDS` | `4` |
     /// | `BROADCAST_CONNECTION` | `discard` |
     /// | `CACHE_STORE` | `memory` |
@@ -442,6 +447,9 @@ impl ApplicationBuilder {
         }
         env.set_fallbacks([
             ("APP_DEBUG", "true"),
+            ("ARGON_MEMORY", "1024"),
+            ("ARGON_THREADS", "1"),
+            ("ARGON_TIME", "1"),
             ("BCRYPT_ROUNDS", "4"),
             ("BROADCAST_CONNECTION", "discard"),
             ("CACHE_STORE", "memory"),
@@ -965,10 +973,11 @@ impl ApplicationBuilder {
         self
     }
 
-    /// Build the application, then run the console command given on the command line.
+    /// Load `.env` into the process environment, build the application, then run the console
+    /// command given on the command line.
     ///
     /// With no command, the application serves requests, as [`Application::run`] does. Call this
-    /// from a binary's `main`:
+    /// from a synchronous `main` before starting any threads:
     ///
     /// ```no_run
     /// use std::process::ExitCode;
@@ -981,9 +990,14 @@ impl ApplicationBuilder {
     /// When the application can't be built, `run` prints the [`StartupError`], and the process
     /// exits with status `1`.
     #[must_use = "return the exit code from `main`, or the process exits with status 0 when startup fails"]
-    pub fn run(self) -> ExitCode {
+    pub fn run(mut self) -> ExitCode {
+        let env = self.env.get_or_insert_with(Env::from_process);
+        if let Err(code) = Application::export_dotenv(&env.take_dotenv()) {
+            return code;
+        }
+
         match self.try_create() {
-            Ok(application) => application.run(),
+            Ok(application) => application.run_command_line(),
             Err(error) => {
                 crate::console::Console::terminal().error(error.to_string());
                 ExitCode::FAILURE
@@ -1116,6 +1130,8 @@ fn register(
     let auth = Arc::new(auth);
     registrar.instance_as::<dyn crate::http::identity::Identify>(Arc::clone(&auth) as _);
     registrar.instance_as(auth);
+    #[cfg(feature = "database")]
+    registrar.instance_as::<dyn crate::auth::TokenStore>(Arc::new(crate::auth::tokens::DatabaseTokens));
 
     #[cfg(feature = "database")]
     crate::session::database::validate(&config.session).map_err(|error| StartupError::Session(error.to_string()))?;
@@ -1128,6 +1144,9 @@ fn register(
     let cache_drivers = std::mem::take(&mut registrar.cache)
         .register(&registrar.services)
         .map_err(|error| StartupError::Cache(error.to_string()))?;
+    let storage_drivers = std::mem::take(&mut registrar.storage)
+        .register(&registrar.services)
+        .map_err(StartupError::Storage)?;
     #[cfg(feature = "search")]
     {
         let settings = config
@@ -1161,7 +1180,7 @@ fn register(
     crate::sms::validate(config).map_err(StartupError::Sms)?;
     let social = std::mem::take(&mut registrar.social).build(config);
     registrar.part(social);
-    crate::hash::valid_rounds(config.hashing.rounds).map_err(StartupError::Hashing)?;
+    crate::hash::validate_config(&config.hashing).map_err(StartupError::Hashing)?;
 
     registrar.commands.validate().map_err(StartupError::Commands)?;
     let schedule = std::mem::take(&mut registrar.schedule);
@@ -1179,6 +1198,7 @@ fn register(
         auth_pages,
         auth_problems,
         cache: cache_drivers,
+        storage: storage_drivers,
         mail: mail_drivers,
         queue: queue_drivers,
         workflow: workflow_drivers,
@@ -1189,6 +1209,13 @@ fn register(
 /// the environment.
 #[cfg(feature = "database")]
 fn register_database(registrar: &mut Registrar, config: &Config) -> Result<(), StartupError> {
+    use crate::http::MiddlewareConfigInternals as _;
+    use crate::http::middleware::PreventStaleDatabaseReads;
+
+    registrar
+        .middleware
+        .share_with_stateful_api::<PreventStaleDatabaseReads>();
+
     let migrations = std::mem::take(&mut registrar.migrations);
     migrations.validate().map_err(StartupError::Migrations)?;
     registrar.instance(migrations);
@@ -1224,6 +1251,7 @@ fn assemble(
         auth_pages,
         mut auth_problems,
         cache,
+        storage,
         mail,
         queue,
         workflow,
@@ -1289,6 +1317,7 @@ fn assemble(
         parts.insert_shared(assets);
         parts.insert(head);
         parts.insert(crate::task::ticks::Ticking::default());
+        parts.insert(crate::task::SleepFakes::default());
         parts.insert(AuthProblems(auth_problems));
         #[cfg(feature = "reverb")]
         parts.insert(crate::reverb::front(reverb, Arc::clone(handler.reporter())));
@@ -1314,6 +1343,15 @@ fn assemble(
             factories,
             shared.services.container(),
             crate::cache::DATABASE_STORE,
+        );
+        shared.services.insert(Arc::new(manager));
+    }
+    if let Some(factories) = storage {
+        let manager = StorageManager::with_drivers(
+            &shared.config.filesystems,
+            &shared.config.app.base_path,
+            factories,
+            shared.services.container(),
         );
         shared.services.insert(Arc::new(manager));
     }
@@ -1378,6 +1416,7 @@ struct Registered {
     auth_pages: crate::auth::Pages,
     auth_problems: Vec<String>,
     cache: Option<crate::cache::Factories>,
+    storage: Option<crate::storage::Factories>,
     mail: crate::mail::Factories,
     queue: crate::queue::Factories,
     workflow: crate::workflow::Factories,
@@ -1407,6 +1446,9 @@ pub enum StartupError {
     /// A cache store uses a driver that isn't registered.
     #[error("the application's cache stores are invalid: {0}")]
     Cache(String),
+    /// A storage disk uses a driver that isn't registered.
+    #[error("the application's storage disks are invalid: {0}")]
+    Storage(String),
     /// The configured search engine names a driver that isn't registered.
     #[error("the application's search engine is invalid: {0}")]
     Search(String),

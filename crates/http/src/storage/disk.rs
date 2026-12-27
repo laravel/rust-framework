@@ -4,7 +4,13 @@ use bytes::{Bytes, BytesMut};
 use futures_util::future::BoxFuture;
 use tokio::io::{AsyncSeekExt, AsyncWriteExt};
 
-use super::{NotFound, bucket::Bucket as _, error, local::Local};
+use super::{
+    NotFound,
+    bucket::Bucket as _,
+    driver::{ByteRange, Custom, ParsedRange},
+    error,
+    local::Local,
+};
 use crate::config::filesystems::Promotion;
 use crate::stream::{Stream, StreamExt, TryStreamExt};
 use crate::{Error, Result};
@@ -28,6 +34,32 @@ pub struct Metadata {
     pub last_modified: Option<SystemTime>,
 }
 
+impl Metadata {
+    /// Creates metadata for a file of `size` bytes, with no MIME type or modification time.
+    #[must_use]
+    pub const fn new(size: u64) -> Self {
+        Self {
+            size,
+            content_type: None,
+            last_modified: None,
+        }
+    }
+
+    /// Sets the file's MIME type.
+    #[must_use]
+    pub fn content_type(mut self, content_type: impl Into<String>) -> Self {
+        self.content_type = Some(content_type.into());
+        self
+    }
+
+    /// Sets when the file was last modified.
+    #[must_use]
+    pub const fn last_modified(mut self, last_modified: SystemTime) -> Self {
+        self.last_modified = Some(last_modified);
+        self
+    }
+}
+
 /// An open file, which [`Disk::read_stream`] returns. Its metadata describes the same file that
 /// the stream reads, even when another writer replaces the file while it is being read.
 #[non_exhaustive]
@@ -36,6 +68,14 @@ pub struct ReadFile {
     pub metadata: Metadata,
     /// The file's contents. A read that fails partway yields an error.
     pub stream: ByteStream,
+}
+
+impl ReadFile {
+    /// Creates an open file from its metadata and byte stream.
+    #[must_use]
+    pub fn new(metadata: Metadata, stream: ByteStream) -> Self {
+        Self { metadata, stream }
+    }
 }
 
 impl fmt::Debug for ReadFile {
@@ -84,6 +124,7 @@ pub(crate) enum Store {
     #[cfg(feature = "s3")]
     S3(super::s3::S3),
     LaravelCloud(super::laravel_cloud::LaravelCloud),
+    Custom(Arc<Custom>),
 }
 
 impl fmt::Debug for Backend {
@@ -118,6 +159,11 @@ impl fmt::Debug for Store {
                 .debug_struct("LaravelCloud")
                 .field("config", &cloud.config)
                 .finish_non_exhaustive(),
+            Self::Custom(custom) => f
+                .debug_struct("Custom")
+                .field("name", &custom.name)
+                .field("driver", &custom.driver_name)
+                .finish_non_exhaustive(),
         }
     }
 }
@@ -148,7 +194,7 @@ impl Disk {
     fn read<'a>(&'a self, path: &'a str) -> BoxFuture<'a, Result<ReadFile>> {
         Box::pin(async move {
             match &*self.0 {
-                Backend::Store(store) => store.read_range(path, None).await,
+                Backend::Store(store) => store.read(path).await,
                 Backend::ReadThrough {
                     primary,
                     fallback,
@@ -325,7 +371,7 @@ impl Disk {
     /// On a local disk, panics outside an application context.
     #[track_caller]
     pub fn get(&self, path: &str) -> impl Future<Output = Result<Bytes>> + Send {
-        crate::error::returned_here(async move { self.get_with_limit(path, 8 * 1024 * 1024).await })
+        self.get_with_limit(path, 8 * 1024 * 1024)
     }
 
     /// Reads a file of up to `limit` bytes into memory. The limit also applies to the bytes
@@ -472,7 +518,48 @@ impl Disk {
             }),
             #[cfg(feature = "s3")]
             Store::S3(_) => None,
-            Store::LaravelCloud(_) => None,
+            Store::LaravelCloud(_) | Store::Custom(_) => None,
+        })
+    }
+
+    /// The S3 client, bucket, and object keys of an S3 disk, for requests that `Disk` has no method
+    /// for. The client uses the disk's credentials, endpoint, and timeouts. A read-through disk
+    /// gives its primary's bucket. Needs the `s3` feature.
+    ///
+    /// The client sends each request as you build it, without the disk's encryption and storage
+    /// class. This example tags a file:
+    ///
+    /// ```no_run
+    /// # async fn example() -> laravel::Result<()> {
+    /// use laravel::storage::{self, aws_sdk_s3::types::{Tag, Tagging}};
+    ///
+    /// let uploads = storage::disk("uploads")?.s3_bucket().await?;
+    /// let status = Tag::builder().key("status").value("reviewed").build()?;
+    ///
+    /// uploads
+    ///     .client
+    ///     .put_object_tagging()
+    ///     .bucket(&uploads.bucket)
+    ///     .key(uploads.key("photos/hero.jpg")?)
+    ///     .tagging(Tagging::builder().tag_set(status).build()?)
+    ///     .send()
+    ///     .await?;
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Fails when the disk isn't an S3 disk, which includes a [fake](super::fake) S3 disk.
+    #[cfg(feature = "s3")]
+    #[track_caller]
+    pub fn s3_bucket(&self) -> impl Future<Output = Result<super::S3Bucket>> + Send {
+        crate::error::returned_here(async move {
+            match self.write_store() {
+                Store::S3(s3) => Ok(s3.bucket().await),
+                Store::Local(_) | Store::LaravelCloud(_) | Store::Custom(_) => {
+                    Err(error::unsupported("only an S3 disk that isn't faked has an S3 bucket"))
+                }
+            }
         })
     }
 
@@ -641,14 +728,14 @@ impl Disk {
     #[track_caller]
     pub fn copy(&self, path: &str, destination: &str) -> impl Future<Output = Result<()>> + Send {
         crate::error::returned_here(async move {
-            if let Backend::ReadThrough { primary, fallback, .. } = &*self.0 {
-                if primary.exists(path).await? {
-                    Box::pin(primary.copy(path, destination)).await
-                } else {
-                    fallback.copy_to_disk_as(primary, path, destination).await
-                }
+            let Backend::ReadThrough { primary, fallback, .. } = &*self.0 else {
+                return self.copy_to_disk_as(self, path, destination).await;
+            };
+
+            if primary.exists(path).await? {
+                Box::pin(primary.copy(path, destination)).await
             } else {
-                self.copy_to_disk_as(self, path, destination).await
+                fallback.copy_to_disk_as(primary, path, destination).await
             }
         })
     }
@@ -667,27 +754,29 @@ impl Disk {
     #[track_caller]
     pub fn move_to(&self, path: &str, destination: &str) -> impl Future<Output = Result<()>> + Send {
         crate::error::returned_here(async move {
-            if let Backend::ReadThrough { primary, fallback, .. } = &*self.0 {
-                let path = normalize(path, false)?;
-                let destination = normalize(destination, false)?;
-                if self
-                    .deletes_destination(&path, primary.write_store(), &destination)
-                    .await?
-                {
-                    return Err(error::invalid_path(&destination, "can't move a file onto itself"));
-                }
-                if primary.exists(&path).await? {
-                    Box::pin(primary.move_to(&path, &destination)).await?;
-                } else {
-                    fallback.copy_to_disk_as(primary, &path, &destination).await?;
-                }
-                if fallback.exists(&path).await? {
-                    fallback.delete(&path).await?;
-                }
-                Ok(())
-            } else {
-                self.move_to_disk_as(self, path, destination).await
+            let Backend::ReadThrough { primary, fallback, .. } = &*self.0 else {
+                return self.move_to_disk_as(self, path, destination).await;
+            };
+
+            let path = normalize(path, false)?;
+            let destination = normalize(destination, false)?;
+            if self
+                .deletes_destination(&path, primary.write_store(), &destination)
+                .await?
+            {
+                return Err(error::invalid_path(&destination, "can't move a file onto itself"));
             }
+
+            if primary.exists(&path).await? {
+                Box::pin(primary.move_to(&path, &destination)).await?;
+            } else {
+                fallback.copy_to_disk_as(primary, &path, &destination).await?;
+            }
+            if fallback.exists(&path).await? {
+                fallback.delete(&path).await?;
+            }
+
+            Ok(())
         })
     }
 
@@ -712,7 +801,7 @@ impl Disk {
     /// On a local disk, panics outside an application context.
     #[track_caller]
     pub fn copy_to_disk(&self, destination: &Disk, path: &str) -> impl Future<Output = Result<()>> + Send {
-        crate::error::returned_here(async move { self.copy_to_disk_as(destination, path, path).await })
+        self.copy_to_disk_as(destination, path, path)
     }
 
     /// Copies a file to `destination_path` on another disk. Between S3 disks, S3 copies the object
@@ -734,7 +823,7 @@ impl Disk {
         path: &str,
         destination_path: &str,
     ) -> impl Future<Output = Result<()>> + Send {
-        crate::error::returned_here(async move { self.transfer(destination, path, destination_path, false).await })
+        crate::error::returned_here(self.transfer(destination, path, destination_path, false))
     }
 
     /// Moves a file to the same path on another disk, then deletes the original. Use
@@ -750,7 +839,7 @@ impl Disk {
     /// On a local disk, panics outside an application context.
     #[track_caller]
     pub fn move_to_disk(&self, destination: &Disk, path: &str) -> impl Future<Output = Result<()>> + Send {
-        crate::error::returned_here(async move { self.move_to_disk_as(destination, path, path).await })
+        self.move_to_disk_as(destination, path, path)
     }
 
     /// Moves a file to `destination_path` on another disk, then deletes the original. A move
@@ -773,7 +862,7 @@ impl Disk {
         path: &str,
         destination_path: &str,
     ) -> impl Future<Output = Result<()>> + Send {
-        crate::error::returned_here(async move { self.transfer(destination, path, destination_path, true).await })
+        crate::error::returned_here(self.transfer(destination, path, destination_path, true))
     }
 
     async fn transfer(&self, destination: &Disk, path: &str, destination_path: &str, delete: bool) -> Result<()> {
@@ -794,26 +883,26 @@ impl Disk {
                 "can't transfer a file onto itself",
             ));
         }
-        if let Backend::Store(source) = &*self.0
-            && destination_store.copy_from(source, &path, &destination_path).await?
-        {
-            if delete {
-                self.delete(&path).await?;
-            }
-            return Ok(());
-        }
         if delete
-            && let (Backend::Store(Store::Local(source)), Store::Local(target)) = (&*self.0, destination_store)
-            && source.same_root(target).await?
-            && source.rename(&path, &destination_path).await?
+            && let Backend::Store(source) = &*self.0
+            && destination_store.rename_from(source, &path, &destination_path).await?
         {
             return Ok(());
         }
-        let read = self.read_stream(&path).await?;
-        destination.write_boxed(&destination_path, read.stream).await?;
+
+        let copied = match &*self.0 {
+            Backend::Store(source) => destination_store.copy_from(source, &path, &destination_path).await?,
+            Backend::ReadThrough { .. } => false,
+        };
+        if !copied {
+            let read = self.read_stream(&path).await?;
+            destination.write_boxed(&destination_path, read.stream).await?;
+        }
+
         if delete {
             self.delete(&path).await?;
         }
+
         Ok(())
     }
 
@@ -939,19 +1028,15 @@ impl Disk {
 
     /// The store that holds a file now: a read-through disk's primary when the primary has the
     /// file, or else its fallback.
-    pub(crate) fn read_store<'a>(&'a self, path: &'a str) -> BoxFuture<'a, Result<&'a Store>> {
-        Box::pin(async move {
-            match &*self.0 {
-                Backend::Store(store) => Ok(store),
-                Backend::ReadThrough { primary, fallback, .. } => {
-                    if primary.exists(path).await? {
-                        primary.read_store(path).await
-                    } else {
-                        fallback.read_store(path).await
-                    }
-                }
-            }
-        })
+    pub(crate) async fn read_store(&self, path: &str) -> Result<&Store> {
+        let mut disk = self;
+        loop {
+            disk = match &*disk.0 {
+                Backend::Store(store) => return Ok(store),
+                Backend::ReadThrough { primary, .. } if primary.exists(path).await? => primary,
+                Backend::ReadThrough { fallback, .. } => fallback,
+            };
+        }
     }
 
     fn deletes_destination<'a>(
@@ -988,14 +1073,47 @@ macro_rules! on_driver {
             #[cfg(feature = "s3")]
             Store::S3($driver) => $call,
             Store::LaravelCloud($driver) => $call,
+            Store::Custom($driver) => $call,
         }
     };
 }
 
 impl Store {
-    pub(crate) async fn read_range(&self, path: &str, range: Option<&str>) -> Result<ReadFile> {
-        on_driver!(self, driver => driver.read_range(path, range).await)
-            .map_err(|error| self.failed("read", path, error))
+    async fn read(&self, path: &str) -> Result<ReadFile> {
+        let result = match self {
+            Self::Local(driver) => driver.read_range(path, None).await,
+            #[cfg(feature = "s3")]
+            Self::S3(driver) => driver.read_range(path, None).await,
+            Self::LaravelCloud(driver) => driver.read_range(path, None).await,
+            Self::Custom(driver) => driver.read(path).await,
+        };
+
+        result.map_err(|error| self.failed("read", path, error))
+    }
+
+    pub(crate) async fn read_range(&self, path: &str, range: Option<&str>) -> Result<(ReadFile, bool)> {
+        let result = async {
+            match self {
+                Self::Local(driver) => Ok((driver.read_range(path, range).await?, true)),
+                #[cfg(feature = "s3")]
+                Self::S3(driver) => Ok((driver.read_range(path, range).await?, true)),
+                Self::LaravelCloud(driver) => Ok((driver.read_range(path, range).await?, true)),
+                Self::Custom(driver) => match ByteRange::parse(range) {
+                    ParsedRange::None => Ok((driver.read(path).await?, false)),
+                    ParsedRange::Invalid => {
+                        let metadata = driver.metadata(path).await?;
+                        Ok((ReadFile::new(metadata, Box::pin(futures_util::stream::empty())), true))
+                    }
+                    ParsedRange::Range(range) => match driver.read_range(path, range).await? {
+                        Some(file) => Ok((file, true)),
+                        None => Ok((driver.read(path).await?, false)),
+                    },
+                },
+            }
+        }
+        .await;
+
+        result.map_err(|error| self.failed("read", path, error))
     }
 
     async fn write(&self, path: &str, stream: ByteStream) -> Result<()> {
@@ -1049,13 +1167,35 @@ impl Store {
             #[cfg(feature = "s3")]
             Self::S3(s3) => format!("s3://{}/{}", s3.config.bucket, s3.key(path)),
             Self::LaravelCloud(cloud) => format!("laravel-cloud://{}/{path}", cloud.config.bucket),
+            Self::Custom(custom) => custom
+                .built()
+                .and_then(|driver| driver.location(path))
+                .unwrap_or_else(|| match &custom.name {
+                    Some(name) => format!("{name}:{path}"),
+                    None => format!("{}:{path}", custom.driver_name),
+                }),
         };
 
         error.context(format!("can't {operation} `{location}`"))
     }
 
-    /// Copies an object between buckets on the bucket's side. Returns `false` when the stores
-    /// can't, so the caller streams the bytes instead.
+    /// Renames a file within the same backend when supported. Returns `false` when the caller
+    /// should copy and delete instead.
+    async fn rename_from(&self, source: &Store, path: &str, destination: &str) -> Result<bool> {
+        match (source, self) {
+            (Self::Local(source), Self::Local(target)) if source.same_root(target).await? => {
+                source.rename(path, destination).await
+            }
+            (Self::Custom(source), Self::Custom(target)) if Arc::ptr_eq(source, target) => target
+                .rename(path, destination)
+                .await
+                .map_err(|error| self.failed("move", path, error)),
+            _ => Ok(false),
+        }
+    }
+
+    /// Copies an object natively when supported. Returns `false` when the stores can't, so the
+    /// caller streams the bytes instead.
     async fn copy_from(&self, source: &Store, path: &str, destination: &str) -> Result<bool> {
         match (source, self) {
             #[cfg(feature = "s3")]
@@ -1063,6 +1203,10 @@ impl Store {
             (Self::LaravelCloud(source), Self::LaravelCloud(target)) => {
                 target.copy_from(source, path, destination).await
             }
+            (Self::Custom(source), Self::Custom(target)) if Arc::ptr_eq(source, target) => target
+                .copy(path, destination)
+                .await
+                .map_err(|error| self.failed("copy", path, error)),
             _ => Ok(false),
         }
     }
@@ -1087,6 +1231,7 @@ impl Store {
             #[cfg(feature = "s3")]
             Self::S3(s3) => s3.public_url().map(Some),
             Self::LaravelCloud(cloud) => Ok(cloud.public_url()),
+            Self::Custom(_) => Ok(None),
         }
     }
 
@@ -1095,6 +1240,14 @@ impl Store {
             #[cfg(feature = "s3")]
             // Different endpoints and signing regions may still address the same bucket...
             (Self::S3(a), Self::S3(b)) => Ok(a.config.bucket == b.config.bucket && a.key(path) == b.key(destination)),
+            (Self::Custom(a), Self::Custom(b)) => {
+                if Arc::ptr_eq(a, b) && path == destination {
+                    return Ok(true);
+                }
+                let first = a.location(path).await?;
+                let second = b.location(destination).await?;
+                Ok(matches!((first, second), (Some(a), Some(b)) if a == b))
+            }
             _ if path != destination => Ok(false),
             (Self::Local(a), Self::Local(b)) => a.same_root(b).await,
             (Self::LaravelCloud(a), Self::LaravelCloud(b)) => {

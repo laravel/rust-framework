@@ -42,7 +42,7 @@ fn a_crate_re_exports_each_module_of_the_crates_it_depends_on() {
     let mut problems = Vec::new();
     for package in workspace.internal() {
         let dependencies: BTreeSet<&str> = package.internal.values().map(String::as_str).collect();
-        if package.name == CORE {
+        if matches!(package.name.as_str(), CORE | "laravel-rust-inflector") {
             continue;
         }
         if !package.globs.contains(CORE) {
@@ -109,11 +109,15 @@ const GRAPH: &[(&str, &[&str])] = &[
     ("laravel-rust-macros", &["laravel-rust-macro-support"]),
     ("laravel-rust-database-macros", &["laravel-rust-macro-support"]),
     ("laravel-rust-http-macros", &["laravel-rust-macro-support"]),
-    ("laravel-rust-model-macros", &["laravel-rust-macro-support"]),
+    (
+        "laravel-rust-model-macros",
+        &["laravel-rust-inflector", "laravel-rust-macro-support"],
+    ),
     ("laravel-rust-queue-macros", &["laravel-rust-macro-support"]),
     ("laravel-rust-validation-macros", &["laravel-rust-macro-support"]),
     ("laravel-rust-ai-macros", &["laravel-rust-macro-support"]),
-    ("laravel-rust-core", &["laravel-rust-macros"]),
+    ("laravel-rust-inflector", &[]),
+    ("laravel-rust-core", &["laravel-rust-inflector", "laravel-rust-macros"]),
     ("laravel-rust-redis", &["laravel-rust-core"]),
     ("laravel-rust-cache", &["laravel-rust-core", "laravel-rust-redis"]),
     ("laravel-rust-client", &["laravel-rust-core"]),
@@ -309,6 +313,7 @@ const FRAMEWORK_ONLY_MEMBERS: &[(&str, usize)] = &[
     ("events", 0),
     ("feature", 0),
     ("http", 17),
+    ("inflector", 0),
     ("notifications", 0),
     ("queue", 3),
     ("redis", 0),
@@ -436,16 +441,7 @@ fn dependencies() -> BTreeMap<String, BTreeSet<String>> {
         .expect("`cargo metadata` lists the packages")
         .iter()
         .map(|package| {
-            let dependencies = package["dependencies"]
-                .as_array()
-                .expect("a package's dependencies")
-                .iter()
-                .filter(|dependency| dependency["kind"].is_null())
-                .filter(|dependency| {
-                    dependency["path"]
-                        .as_str()
-                        .is_some_and(|path| Path::new(path).starts_with(repository))
-                })
+            let dependencies = dependencies_under(package, repository)
                 .map(|dependency| dependency["name"].as_str().expect("a dependency's name").to_owned())
                 .collect();
 
@@ -455,6 +451,19 @@ fn dependencies() -> BTreeMap<String, BTreeSet<String>> {
             )
         })
         .collect()
+}
+
+fn dependencies_under<'a>(package: &'a Value, directory: &Path) -> impl Iterator<Item = &'a Value> {
+    package["dependencies"]
+        .as_array()
+        .expect("a package's dependencies")
+        .iter()
+        .filter(|dependency| dependency["kind"].is_null())
+        .filter(move |dependency| {
+            dependency["path"]
+                .as_str()
+                .is_some_and(|path| Path::new(path).starts_with(directory))
+        })
 }
 
 fn metadata(repository: &Path) -> Value {
@@ -554,7 +563,6 @@ impl Package {
             .expect("a manifest in the repository")
             .to_owned();
         let root = manifest.with_file_name("src/lib.rs");
-        let crates = repository.join("crates");
 
         let features = package["features"]
             .as_object()
@@ -565,16 +573,7 @@ impl Package {
                 (feature.clone(), enables.iter().map(text).collect())
             })
             .collect();
-        let internal = package["dependencies"]
-            .as_array()
-            .expect("a package's dependencies")
-            .iter()
-            .filter(|dependency| dependency["kind"].is_null())
-            .filter(|dependency| {
-                dependency["path"]
-                    .as_str()
-                    .is_some_and(|path| Path::new(path).starts_with(&crates))
-            })
+        let internal = dependencies_under(package, &repository.join("crates"))
             .map(|dependency| (text(&dependency["rename"]), text(&dependency["name"])))
             .collect();
 
@@ -588,10 +587,11 @@ impl Package {
                 .and_then(|rest| rest.strip_suffix(';'));
             if let Some((from, item)) = re_export.and_then(|path| path.split_once("::")) {
                 let from = format!("laravel-rust-{from}");
-                match item {
-                    "*" => globs.insert(from),
-                    module => re_exports.insert(module.to_owned(), from).is_some(),
-                };
+                if item == "*" {
+                    globs.insert(from);
+                } else {
+                    re_exports.insert(item.to_owned(), from);
+                }
             }
         }
 

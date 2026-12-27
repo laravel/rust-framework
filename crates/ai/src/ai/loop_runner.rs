@@ -2,12 +2,14 @@
 
 use std::any::{Any, TypeId};
 use std::collections::{BTreeMap, HashSet, VecDeque};
-use std::sync::Arc;
+use std::ops::ControlFlow;
+use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 use futures_util::StreamExt;
 use serde::de::DeserializeOwned;
 use tokio::sync::mpsc;
+use tracing::Instrument as _;
 
 use super::agent::{Agent, PendingPrompt, Response};
 use super::conversation::{
@@ -17,7 +19,7 @@ use super::conversation::{
 use super::error::{ApprovalMismatch, InvalidOutput, NoSuchTool, is_failoverable, tool_error_for_model};
 use super::events;
 use super::fake::{Recording, Reply};
-use super::message::{FinishReason, Message, ReasoningEffort, Role, StoppedBy, Usage};
+use super::message::{AttachmentSource, ContentPart, FinishReason, Message, ReasoningEffort, Role, StoppedBy, Usage};
 use super::provider::{
     ErasedTextProvider, ProviderTarget, Registry, ResolvedTarget, collect_step_stream_with_usage,
     unfinished_stream_error,
@@ -45,29 +47,32 @@ pub(crate) fn start_stream<A: Agent>(pending: PendingPrompt<A>) -> Stream<A::Out
     let (tx, rx) = mpsc::channel::<Result<Event<A::Output>>>(32);
     let context = Context::current();
 
-    tokio::spawn(async move {
-        let run = async move {
-            let outcome = tokio::select! {
-                biased;
-                () = tx.closed() => return,
-                result = execute_loop(pending, Some(tx.clone())) => result,
+    tokio::spawn(
+        async move {
+            let run = async move {
+                let outcome = tokio::select! {
+                    biased;
+                    () = tx.closed() => return,
+                    result = execute_loop(pending, Some(tx.clone())) => result,
+                };
+                match outcome {
+                    Ok(response) => {
+                        let _ = tx.send(Ok(Event::Finished(response))).await;
+                    }
+                    Err(error) => {
+                        let _ = tx.send(Err(error)).await;
+                    }
+                }
             };
-            match outcome {
-                Ok(response) => {
-                    let _ = tx.send(Ok(Event::Finished(response))).await;
-                }
-                Err(error) => {
-                    let _ = tx.send(Err(error)).await;
-                }
-            }
-        };
 
-        if let Some(ctx) = context {
-            ctx.scope(run).await;
-        } else {
-            run.await;
+            if let Some(ctx) = context {
+                ctx.scope(run).await;
+            } else {
+                run.await;
+            }
         }
-    });
+        .in_current_span(),
+    );
 
     let stream = futures_util::stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|item| (item, rx)) });
 
@@ -84,7 +89,7 @@ struct ActiveFake {
 impl ActiveFake {
     fn ensure_started<A: Agent>(&mut self) -> Result<&mut VecDeque<Reply>> {
         if self.replies.is_none() {
-            let replies = self.recording.take_script_for::<A>(&self.recorded)?.unwrap_or_default();
+            let replies = self.recording.take_script_for::<A>(&self.recorded)?;
             let prompt_index = self.recording.record_start(self.recorded.clone());
             self.prompt_index = Some(prompt_index);
             self.replies = Some(replies);
@@ -162,10 +167,10 @@ async fn execute_loop<A: Agent>(
         })
         .unwrap_or_else(|| "fake".to_owned());
 
-    // Load conversation history (if scoped via `for_user`) or agent `messages()` + ad-hoc messages...
     let mut conversation_id: Option<ConversationId> = None;
     let mut conversation_is_new = false;
     let mut initial_messages = Vec::new();
+    let mut stored_message_count = 0;
     let mut denied_calls: Option<Message> = None;
     let has_new_prompt = pending.prompt_text.is_some() || !pending.attachments.is_empty();
     let replaces_paused_turn = has_new_prompt && pending.approval_decisions.is_none();
@@ -178,6 +183,7 @@ async fn execute_loop<A: Agent>(
             .unwrap_or(DEFAULT_MAX_CONVERSATION_MESSAGES);
         let stored = load_conversation(target, max_messages).await?;
         conversation_id = Some(stored.id);
+        stored_message_count = stored.messages.len();
         initial_messages.extend(stored.messages);
 
         if replaces_paused_turn && stored.awaiting_approval {
@@ -210,13 +216,34 @@ async fn execute_loop<A: Agent>(
         }
     }
 
+    let mut persisted_user_msg: Option<Message> = None;
+    if pending.conversation.is_some()
+        && let Some(index) = user_prompt_index
+    {
+        initial_messages[index].prepare_attachments_for_storage().await?;
+        if active_fake_rec.is_none()
+            && initial_messages[index].content.iter().any(|part| {
+                matches!(
+                    part,
+                    ContentPart::Attachment(attachment)
+                        if matches!(
+                            attachment.source,
+                            AttachmentSource::Path { .. } | AttachmentSource::Storage { .. }
+                        )
+                )
+            })
+        {
+            persisted_user_msg = Some(initial_messages[index].clone());
+        }
+    }
+
     if active_fake_rec.is_none() {
-        for message in &mut initial_messages {
-            for part in &mut message.content {
-                if let super::message::ContentPart::Attachment(attachment) = part {
-                    attachment.resolve().await?;
-                }
-            }
+        let (stored_messages, new_messages) = initial_messages.split_at_mut(stored_message_count);
+        for message in stored_messages {
+            message.resolve_stored_attachments().await?;
+        }
+        for message in new_messages {
+            message.resolve_attachments().await?;
         }
     }
 
@@ -242,7 +269,7 @@ async fn execute_loop<A: Agent>(
         }
 
         if let Some(index) = user_prompt_index
-            && let Some(user_msg) = initial_messages.get(index)
+            && let Some(user_msg) = persisted_user_msg.as_ref().or_else(|| initial_messages.get(index))
         {
             let record = TurnRecord {
                 status: Some(MessageStatus::Completed),
@@ -308,6 +335,12 @@ async fn execute_loop<A: Agent>(
 
     let response_format = build_response_format::<A::Output>();
 
+    let prompt_span = tracing::info_span!(
+        "ai.prompt",
+        "gen_ai.agent.name" = %agent_name,
+        "gen_ai.system" = %primary_provider,
+        "gen_ai.request.model" = %primary_model,
+    );
     let mut targets = targets.into_iter();
     let outcome = run_steps(
         &mut pending,
@@ -338,11 +371,18 @@ async fn execute_loop<A: Agent>(
         active_fake.as_mut(),
         stream_tx.as_ref(),
     )
+    .instrument(prompt_span)
     .await;
     if let Some(steering) = pending.steering.as_mut() {
         steering.close_undelivered();
     }
     outcome
+}
+
+enum OutputRetry {
+    Available,
+    Pending { messages: Vec<Message>, usage: Usage },
+    Used,
 }
 
 #[expect(clippy::too_many_arguments, reason = "internal loop driver keeps all state explicit")]
@@ -375,14 +415,6 @@ async fn run_steps<A: Agent>(
     mut active_fake: Option<&mut ActiveFake>,
     stream_tx: Option<&mpsc::Sender<Result<Event<A::Output>>>>,
 ) -> Result<Response<A::Output>> {
-    let prompt_span = tracing::info_span!(
-        "ai.prompt",
-        "gen_ai.agent.name" = %agent_name,
-        "gen_ai.system" = %default_provider,
-        "gen_ai.request.model" = %default_model,
-    );
-    let _prompt_guard = prompt_span.enter();
-
     for hook in &pending.hooks.on_start {
         hook(invocation_id, &default_provider, &default_model).await;
     }
@@ -398,9 +430,8 @@ async fn run_steps<A: Agent>(
     let mut continuation_token: Option<String> = None;
     let mut prev_signature: Option<(String, String, Option<String>)> = None;
     let mut stream_started = false;
-    let mut output_retried = false;
+    let mut output_retry = OutputRetry::Available;
 
-    // Handle resuming from paused tool approvals before running any new model step...
     if let Some(decisions) = pending.approval_decisions.take() {
         let (approval_results, should_continue) = resume_from_approvals(
             &pending.agent,
@@ -438,14 +469,29 @@ async fn run_steps<A: Agent>(
         }
 
         if !approval_results.is_empty() {
-            let msg = Message::tool_results(approval_results);
+            let mut msg = Message::tool_results(approval_results);
+            let persisted_msg = if active_fake.is_none() {
+                if conversation_id.is_some() {
+                    msg.prepare_attachments_for_storage().await?;
+                }
+                let persisted = conversation_id.is_some().then(|| msg.clone());
+                msg.resolve_attachments().await?;
+                persisted
+            } else {
+                None
+            };
             if let Some(conv_id) = conversation_id {
                 let record = TurnRecord {
                     status: Some(MessageStatus::Completed),
                     custom_meta: pending.conversation_meta.as_ref(),
                     ..TurnRecord::default()
                 };
-                append_conversation_message(conv_id, agent_name, &msg, &record).await?;
+                let tool_msg = persisted_msg.as_ref().unwrap_or(&msg);
+                store_together(async || {
+                    append_conversation_message(conv_id, agent_name, tool_msg, &record).await?;
+                    mark_latest_assistant_status(conv_id, MessageStatus::Completed).await
+                })
+                .await?;
             }
             all_messages.push(msg.clone());
             response_messages.push(msg);
@@ -486,7 +532,6 @@ async fn run_steps<A: Agent>(
             continuation_token = None;
         }
 
-        // Inject any live `steer()` messages arriving before this step...
         if let Some(steering) = pending.steering.as_mut() {
             for msg in steering.drain_immediate(step_number) {
                 if let Some(conv_id) = conversation_id {
@@ -554,7 +599,11 @@ async fn run_steps<A: Agent>(
             history_mutated_for_step: false,
         };
 
-        // Run agent `prepare_step` followed by per-call `prepare_step`...
+        if let OutputRetry::Pending { messages, .. } = &output_retry {
+            pending_step.messages.extend_from_slice(messages);
+            pending_step.response_messages.extend_from_slice(messages);
+        }
+
         pending_step = pending.agent.prepare_step(pending_step).await?;
         if let Some(hook) = &pending.prepare_step {
             pending_step = hook(pending_step).await?;
@@ -590,245 +639,291 @@ async fn run_steps<A: Agent>(
             "gen_ai.system" = %step_provider_name,
             "gen_ai.request.model" = %step_model_name,
         );
-        let _step_guard = step_span.enter();
 
-        // Prepare terminal handler for the middleware chain...
-        let fake_reply = if let Some(fake) = active_fake.as_mut() {
-            let replies = fake.ensure_started::<A>()?;
-            Some(replies.pop_front().unwrap_or_else(|| Reply::text("Fake response.")))
-        } else {
-            None
-        };
-        let provider_for_step = if fake_reply.is_some() {
-            None
-        } else if step_provider_name == default_provider {
-            default_provider_impl.clone()
-        } else if let Some(reg) = Registry::current() {
-            Some(reg.resolve_single(&step_provider_name, None).await?.provider)
-        } else {
-            None
-        };
-        let is_streaming = stream_tx.is_some();
+        let step = async {
+            let fake_reply = if let Some(fake) = active_fake.as_mut() {
+                let replies = fake.ensure_started::<A>()?;
+                Some(replies.pop_front().unwrap_or_else(|| Reply::text("Fake response.")))
+            } else {
+                None
+            };
+            let provider_for_step = if fake_reply.is_some() {
+                None
+            } else if step_provider_name == default_provider {
+                default_provider_impl.clone()
+            } else if let Some(reg) = Registry::current() {
+                Some(reg.resolve_single(&step_provider_name, None).await?.provider)
+            } else {
+                None
+            };
+            let is_streaming = stream_tx.is_some();
 
-        let step_result = execute_middleware_chain(middleware, pending_step, move |final_step| {
-            let fake_reply = fake_reply;
-            let provider_for_step = provider_for_step;
-            let step_continuation = step_continuation;
-            Box::pin(async move {
-                if let Some(reply) = fake_reply {
-                    let resp = reply.into_step_response(&final_step.provider, &final_step.model);
-                    return Ok(StepResult::respond(resp));
-                }
-                let provider = provider_for_step.ok_or_else(|| {
-                    Error::msg(format!("AI provider `{}` could not be resolved", final_step.provider))
-                })?;
-                let request = final_step.into_request(step_continuation);
-                if is_streaming {
-                    let stream = provider.stream_step(&request).await?;
-                    Ok(StepResult::stream(stream))
-                } else {
-                    let response = provider.generate_step(&request).await?;
-                    Ok(StepResult::respond(response))
-                }
-            })
-        })
-        .await;
+            let sent_tool_defs = Arc::new(OnceLock::new());
+            let sent_tool_defs_terminal = Arc::clone(&sent_tool_defs);
 
-        let step_result = match step_result {
-            Ok(res) => res,
-            Err(error) => {
-                let _ = crate::event::dispatch(events::StepFailed {
-                    invocation_id: invocation_id.to_owned(),
-                    step_number,
-                    agent: agent_name.to_owned(),
-                    provider: step_provider_name,
-                    model: step_model_name,
-                    error: error.to_string(),
-                    usage: None,
+            let step_result = execute_middleware_chain(middleware, pending_step, move |mut final_step| {
+                let fake_reply = fake_reply;
+                let provider_for_step = provider_for_step;
+                let step_continuation = step_continuation;
+                let sent_tool_defs_terminal = sent_tool_defs_terminal;
+                Box::pin(async move {
+                    let _ = sent_tool_defs_terminal.set(final_step.tools.clone());
+                    if let Some(reply) = fake_reply {
+                        let resp = reply.into_step_response(&final_step.provider, &final_step.model);
+                        return Ok(StepResult::respond(resp));
+                    }
+                    let provider = provider_for_step.ok_or_else(|| {
+                        Error::msg(format!("AI provider `{}` could not be resolved", final_step.provider))
+                    })?;
+                    for message in &mut final_step.messages {
+                        message.resolve_attachments().await?;
+                    }
+                    let request = final_step.into_request(step_continuation);
+                    if is_streaming {
+                        let stream = provider.stream_step(&request).await?;
+                        Ok(StepResult::stream(stream))
+                    } else {
+                        let response = provider.generate_step(&request).await?;
+                        Ok(StepResult::respond(response))
+                    }
                 })
-                .await;
-                next_target = Some(
-                    next_failover_target(
-                        error,
-                        &mut failover_targets,
-                        invocation_id,
-                        agent_name,
-                        &default_provider,
-                    )
-                    .await?,
-                );
-                continue;
-            }
-        };
+            })
+            .await;
 
-        let StepResult { kind, on_complete } = step_result;
-
-        let mut step_response = match kind {
-            StepResultKind::Stop => {
-                if let Some(replaced) = replaced_history {
-                    all_messages = replaced;
+            let step_result = match step_result {
+                Ok(res) => res,
+                Err(error) => {
+                    let _ = crate::event::dispatch(events::StepFailed {
+                        invocation_id: invocation_id.to_owned(),
+                        step_number,
+                        agent: agent_name.to_owned(),
+                        provider: step_provider_name,
+                        model: step_model_name,
+                        error: error.to_string(),
+                        usage: None,
+                    })
+                    .await;
+                    next_target = Some(
+                        next_failover_target(
+                            error,
+                            &mut failover_targets,
+                            invocation_id,
+                            agent_name,
+                            &default_provider,
+                        )
+                        .await?,
+                    );
+                    return Ok(ControlFlow::Continue(()));
                 }
-                stopped_by = StoppedBy::Middleware;
-                break;
-            }
-            StepResultKind::Response(resp) => {
-                let resp = *resp;
-                if let Some(tx) = stream_tx {
-                    if !stream_started {
-                        stream_started = true;
+            };
+
+            let active_tool_defs = Arc::try_unwrap(sent_tool_defs)
+                .ok()
+                .and_then(OnceLock::into_inner)
+                .unwrap_or(active_tool_defs);
+
+            let StepResult { kind, on_complete } = step_result;
+
+            let mut step_response = match kind {
+                StepResultKind::Stop => {
+                    if let Some(replaced) = replaced_history {
+                        all_messages = replaced;
+                    }
+                    stopped_by = StoppedBy::Middleware;
+                    return Ok(ControlFlow::Break(()));
+                }
+                StepResultKind::Response(resp) => {
+                    let mut resp = *resp;
+                    resp.drop_cut_off_tool_calls();
+                    if let Some(tx) = stream_tx {
+                        if !stream_started {
+                            stream_started = true;
+                            let _ = tx
+                                .send(Ok(Event::StreamStart {
+                                    invocation_id: invocation_id.to_owned(),
+                                    conversation_id: conversation_id.map(|id| id.as_str().to_owned()),
+                                    provider: resp.provider.clone(),
+                                    model: resp.model.clone(),
+                                }))
+                                .await;
+                        }
                         let _ = tx
-                            .send(Ok(Event::StreamStart {
-                                invocation_id: invocation_id.to_owned(),
-                                conversation_id: conversation_id.map(|id| id.as_str().to_owned()),
+                            .send(Ok(Event::StepStart {
+                                step: step_number,
                                 provider: resp.provider.clone(),
                                 model: resp.model.clone(),
                             }))
                             .await;
+                        if !resp.reasoning.is_empty() {
+                            let id = format!("reasoning_{step_number}");
+                            let _ = tx.send(Ok(Event::ReasoningStart { id: id.clone() })).await;
+                            let _ = tx
+                                .send(Ok(Event::ReasoningDelta {
+                                    id: id.clone(),
+                                    delta: resp.reasoning.clone(),
+                                }))
+                                .await;
+                            let _ = tx.send(Ok(Event::ReasoningEnd { id })).await;
+                        }
+                        if !resp.text.is_empty() {
+                            let id = format!("text_{step_number}");
+                            let _ = tx.send(Ok(Event::TextStart { id: id.clone() })).await;
+                            let _ = tx
+                                .send(Ok(Event::TextDelta {
+                                    id: id.clone(),
+                                    delta: resp.text.clone(),
+                                }))
+                                .await;
+                            let _ = tx.send(Ok(Event::TextEnd { id })).await;
+                        }
+                        for call in &resp.tool_calls {
+                            let _ = tx.send(Ok(Event::ToolCall(call.clone()))).await;
+                        }
+                        for citation in &resp.citations {
+                            let _ = tx.send(Ok(Event::Citation(citation.clone()))).await;
+                        }
                     }
-                    let _ = tx
-                        .send(Ok(Event::StepStart {
-                            step: step_number,
-                            provider: resp.provider.clone(),
-                            model: resp.model.clone(),
-                        }))
-                        .await;
-                    if !resp.reasoning.is_empty() {
-                        let id = format!("reasoning_{step_number}");
-                        let _ = tx.send(Ok(Event::ReasoningStart { id: id.clone() })).await;
-                        let _ = tx
-                            .send(Ok(Event::ReasoningDelta {
-                                id: id.clone(),
-                                delta: resp.reasoning.clone(),
-                            }))
-                            .await;
-                        let _ = tx.send(Ok(Event::ReasoningEnd { id })).await;
-                    }
-                    if !resp.text.is_empty() {
-                        let id = format!("text_{step_number}");
-                        let _ = tx.send(Ok(Event::TextStart { id: id.clone() })).await;
-                        let _ = tx
-                            .send(Ok(Event::TextDelta {
-                                id: id.clone(),
-                                delta: resp.text.clone(),
-                            }))
-                            .await;
-                        let _ = tx.send(Ok(Event::TextEnd { id })).await;
-                    }
-                    for call in &resp.tool_calls {
-                        let _ = tx.send(Ok(Event::ToolCall(call.clone()))).await;
-                    }
-                    for citation in &resp.citations {
-                        let _ = tx.send(Ok(Event::Citation(citation.clone()))).await;
-                    }
+                    resp
                 }
-                resp
-            }
-            StepResultKind::Stream(mut step_stream) => {
-                if let Some(tx) = stream_tx {
-                    if !stream_started {
-                        stream_started = true;
+                StepResultKind::Stream(mut step_stream) => {
+                    if let Some(tx) = stream_tx {
+                        if !stream_started {
+                            stream_started = true;
+                            let _ = tx
+                                .send(Ok(Event::StreamStart {
+                                    invocation_id: invocation_id.to_owned(),
+                                    conversation_id: conversation_id.map(|id| id.as_str().to_owned()),
+                                    provider: step_provider_name.clone(),
+                                    model: step_model_name.clone(),
+                                }))
+                                .await;
+                        }
                         let _ = tx
-                            .send(Ok(Event::StreamStart {
-                                invocation_id: invocation_id.to_owned(),
-                                conversation_id: conversation_id.map(|id| id.as_str().to_owned()),
+                            .send(Ok(Event::StepStart {
+                                step: step_number,
                                 provider: step_provider_name.clone(),
                                 model: step_model_name.clone(),
                             }))
                             .await;
-                    }
-                    let _ = tx
-                        .send(Ok(Event::StepStart {
-                            step: step_number,
-                            provider: step_provider_name.clone(),
-                            model: step_model_name.clone(),
-                        }))
-                        .await;
 
-                    let mut text = String::new();
-                    let mut reasoning_buf = String::new();
-                    let mut tool_calls = Vec::new();
-                    let mut citations = Vec::new();
-                    let mut unfinished_inputs: BTreeMap<String, (String, String)> = BTreeMap::new();
-                    let mut reported_usage: Option<Usage> = None;
-                    let mut finish = None;
+                        let mut text = String::new();
+                        let mut reasoning_buf = String::new();
+                        let mut tool_calls = Vec::new();
+                        let mut citations = Vec::new();
+                        let mut unfinished_inputs: BTreeMap<String, (String, String)> = BTreeMap::new();
+                        let mut reported_usage: Option<Usage> = None;
+                        let mut finish = None;
 
-                    while let Some(item) = step_stream.next().await {
-                        match item {
-                            Ok(event) => match event {
-                                StepEvent::TextStart { id } => {
-                                    let _ = tx.send(Ok(Event::TextStart { id })).await;
-                                }
-                                StepEvent::TextDelta { id, delta } => {
-                                    text.push_str(&delta);
-                                    let _ = tx.send(Ok(Event::TextDelta { id, delta })).await;
-                                }
-                                StepEvent::TextEnd { id } => {
-                                    let _ = tx.send(Ok(Event::TextEnd { id })).await;
-                                }
-                                StepEvent::ReasoningStart { id } => {
-                                    let _ = tx.send(Ok(Event::ReasoningStart { id })).await;
-                                }
-                                StepEvent::ReasoningDelta { id, delta } => {
-                                    reasoning_buf.push_str(&delta);
-                                    let _ = tx.send(Ok(Event::ReasoningDelta { id, delta })).await;
-                                }
-                                StepEvent::ReasoningEnd { id } => {
-                                    let _ = tx.send(Ok(Event::ReasoningEnd { id })).await;
-                                }
-                                StepEvent::ToolInputStart { id, tool_name } => {
-                                    unfinished_inputs.insert(id.clone(), (tool_name.clone(), String::new()));
-                                    let _ = tx.send(Ok(Event::ToolInputStart { id, tool_name })).await;
-                                }
-                                StepEvent::ToolInputDelta { id, delta } => {
-                                    if let Some((_, buf)) = unfinished_inputs.get_mut(&id) {
-                                        buf.push_str(&delta);
+                        while let Some(item) = step_stream.next().await {
+                            match item {
+                                Ok(event) => match event {
+                                    StepEvent::TextStart { id } => {
+                                        let _ = tx.send(Ok(Event::TextStart { id })).await;
                                     }
-                                    let _ = tx.send(Ok(Event::ToolInputDelta { id, delta })).await;
-                                }
-                                StepEvent::ToolCall(call) => {
-                                    unfinished_inputs.remove(&call.id);
-                                    tool_calls.push(call.clone());
-                                    let _ = tx.send(Ok(Event::ToolCall(call))).await;
-                                }
-                                StepEvent::Citation(citation) => {
-                                    citations.push(citation.clone());
-                                    let _ = tx.send(Ok(Event::Citation(citation))).await;
-                                }
-                                StepEvent::ProviderTool {
-                                    provider,
-                                    item_id,
-                                    kind,
-                                    data,
-                                } => {
-                                    let _ = tx
-                                        .send(Ok(Event::ProviderTool {
-                                            provider,
-                                            item_id,
-                                            kind,
-                                            data,
-                                        }))
-                                        .await;
-                                }
-                                StepEvent::Usage(usage) => {
-                                    reported_usage = Some(usage);
-                                }
-                                StepEvent::Finish(mut resp) => {
-                                    if resp.text.is_empty() && !text.is_empty() {
-                                        resp.text = std::mem::take(&mut text);
+                                    StepEvent::TextDelta { id, delta } => {
+                                        text.push_str(&delta);
+                                        let _ = tx.send(Ok(Event::TextDelta { id, delta })).await;
                                     }
-                                    if resp.reasoning.is_empty() && !reasoning_buf.is_empty() {
-                                        resp.reasoning = std::mem::take(&mut reasoning_buf);
+                                    StepEvent::TextEnd { id } => {
+                                        let _ = tx.send(Ok(Event::TextEnd { id })).await;
                                     }
-                                    if resp.tool_calls.is_empty() && !tool_calls.is_empty() {
-                                        resp.tool_calls = std::mem::take(&mut tool_calls);
+                                    StepEvent::ReasoningStart { id } => {
+                                        let _ = tx.send(Ok(Event::ReasoningStart { id })).await;
                                     }
-                                    if resp.citations.is_empty() && !citations.is_empty() {
-                                        resp.citations = std::mem::take(&mut citations);
+                                    StepEvent::ReasoningDelta { id, delta } => {
+                                        reasoning_buf.push_str(&delta);
+                                        let _ = tx.send(Ok(Event::ReasoningDelta { id, delta })).await;
                                     }
-                                    finish = Some(resp);
+                                    StepEvent::ReasoningEnd { id } => {
+                                        let _ = tx.send(Ok(Event::ReasoningEnd { id })).await;
+                                    }
+                                    StepEvent::ToolInputStart { id, tool_name } => {
+                                        unfinished_inputs.insert(id.clone(), (tool_name.clone(), String::new()));
+                                        let _ = tx.send(Ok(Event::ToolInputStart { id, tool_name })).await;
+                                    }
+                                    StepEvent::ToolInputDelta { id, delta } => {
+                                        if let Some((_, buf)) = unfinished_inputs.get_mut(&id) {
+                                            buf.push_str(&delta);
+                                        }
+                                        let _ = tx.send(Ok(Event::ToolInputDelta { id, delta })).await;
+                                    }
+                                    StepEvent::ToolCall(call) => tool_calls.push(call),
+                                    StepEvent::Citation(citation) => {
+                                        citations.push(citation.clone());
+                                        let _ = tx.send(Ok(Event::Citation(citation))).await;
+                                    }
+                                    StepEvent::ProviderTool {
+                                        provider,
+                                        item_id,
+                                        kind,
+                                        data,
+                                    } => {
+                                        let _ = tx
+                                            .send(Ok(Event::ProviderTool {
+                                                provider,
+                                                item_id,
+                                                kind,
+                                                data,
+                                            }))
+                                            .await;
+                                    }
+                                    StepEvent::Usage(usage) => {
+                                        reported_usage = Some(usage);
+                                    }
+                                    StepEvent::Finish(mut resp) => {
+                                        if resp.text.is_empty() && !text.is_empty() {
+                                            resp.text = std::mem::take(&mut text);
+                                        }
+                                        if resp.reasoning.is_empty() && !reasoning_buf.is_empty() {
+                                            resp.reasoning = std::mem::take(&mut reasoning_buf);
+                                        }
+                                        if resp.tool_calls.is_empty() && !tool_calls.is_empty() {
+                                            resp.tool_calls = std::mem::take(&mut tool_calls);
+                                        }
+                                        if resp.citations.is_empty() && !citations.is_empty() {
+                                            resp.citations = std::mem::take(&mut citations);
+                                        }
+                                        // Clients may run a call as soon as they receive it, so wait for the finish reason...
+                                        resp.drop_cut_off_tool_calls();
+                                        for call in &resp.tool_calls {
+                                            unfinished_inputs.remove(&call.id);
+                                            let _ = tx.send(Ok(Event::ToolCall(call.clone()))).await;
+                                        }
+                                        finish = Some(resp);
+                                    }
+                                },
+                                Err(error) => {
+                                    let _ = crate::event::dispatch(events::StepFailed {
+                                        invocation_id: invocation_id.to_owned(),
+                                        step_number,
+                                        agent: agent_name.to_owned(),
+                                        provider: step_provider_name,
+                                        model: step_model_name,
+                                        error: error.to_string(),
+                                        usage: reported_usage,
+                                    })
+                                    .await;
+                                    return Err(error);
                                 }
-                            },
-                            Err(error) => {
+                            }
+                        }
+
+                        // Report any tool calls that started streaming but won't run...
+                        for (id, (tool_name, input)) in unfinished_inputs {
+                            let _ = tx
+                                .send(Ok(Event::ToolInputError {
+                                    id,
+                                    tool_name,
+                                    input,
+                                    error: "This tool call was not executed because the reply was cut off.".to_owned(),
+                                }))
+                                .await;
+                        }
+
+                        match finish {
+                            Some(resp) => resp,
+                            None => {
+                                let error = unfinished_stream_error(&step_provider_name);
                                 let _ = crate::event::dispatch(events::StepFailed {
                                     invocation_id: invocation_id.to_owned(),
                                     step_number,
@@ -842,294 +937,295 @@ async fn run_steps<A: Agent>(
                                 return Err(error);
                             }
                         }
-                    }
-
-                    // Report any tool calls whose JSON input started streaming but never completed...
-                    for (id, (tool_name, input)) in unfinished_inputs {
-                        let _ = tx
-                            .send(Ok(Event::ToolInputError {
-                                id,
-                                tool_name,
-                                input,
-                                error: "This tool call was not executed because its input did not complete.".to_owned(),
-                            }))
-                            .await;
-                    }
-
-                    match finish {
-                        Some(resp) => resp,
-                        None => {
-                            let error = unfinished_stream_error(&step_provider_name);
-                            let _ = crate::event::dispatch(events::StepFailed {
-                                invocation_id: invocation_id.to_owned(),
-                                step_number,
-                                agent: agent_name.to_owned(),
-                                provider: step_provider_name,
-                                model: step_model_name,
-                                error: error.to_string(),
-                                usage: reported_usage,
-                            })
-                            .await;
-                            return Err(error);
-                        }
-                    }
-                } else {
-                    match collect_step_stream_with_usage(&mut step_stream, &step_provider_name, &step_model_name).await
-                    {
-                        Ok(resp) => resp,
-                        Err((error, usage)) => {
-                            let _ = crate::event::dispatch(events::StepFailed {
-                                invocation_id: invocation_id.to_owned(),
-                                step_number,
-                                agent: agent_name.to_owned(),
-                                provider: step_provider_name,
-                                model: step_model_name,
-                                error: error.to_string(),
-                                usage,
-                            })
-                            .await;
-                            next_target = Some(
-                                next_failover_target(
-                                    error,
-                                    &mut failover_targets,
-                                    invocation_id,
-                                    agent_name,
-                                    &default_provider,
-                                )
-                                .await?,
-                            );
-                            continue;
+                    } else {
+                        match collect_step_stream_with_usage(&mut step_stream, &step_provider_name, &step_model_name)
+                            .await
+                        {
+                            Ok(resp) => resp,
+                            Err((error, usage)) => {
+                                let _ = crate::event::dispatch(events::StepFailed {
+                                    invocation_id: invocation_id.to_owned(),
+                                    step_number,
+                                    agent: agent_name.to_owned(),
+                                    provider: step_provider_name,
+                                    model: step_model_name,
+                                    error: error.to_string(),
+                                    usage,
+                                })
+                                .await;
+                                next_target = Some(
+                                    next_failover_target(
+                                        error,
+                                        &mut failover_targets,
+                                        invocation_id,
+                                        agent_name,
+                                        &default_provider,
+                                    )
+                                    .await?,
+                                );
+                                return Ok(ControlFlow::Continue(()));
+                            }
                         }
                     }
                 }
+            };
+
+            if let Some(replaced) = replaced_history {
+                all_messages = replaced;
             }
-        };
 
-        if let Some(replaced) = replaced_history {
-            all_messages = replaced;
-        }
+            for callback in on_complete {
+                callback(&step_response);
+            }
 
-        for callback in on_complete {
-            callback(&step_response);
-        }
+            total_usage = total_usage.merge(&step_response.usage);
+            all_citations.extend(step_response.citations.clone());
 
-        total_usage = total_usage.merge(&step_response.usage);
-        all_citations.extend(step_response.citations.clone());
-
-        let _ = crate::event::dispatch(events::StepCompleted {
-            invocation_id: invocation_id.to_owned(),
-            step_number,
-            agent: agent_name.to_owned(),
-            provider: step_response.provider.clone(),
-            model: step_response.model.clone(),
-            usage: step_response.usage.clone(),
-            finish_reason: step_response.finish_reason,
-        })
-        .await;
-
-        for call in &mut step_response.tool_calls {
-            repair_tool_call(
-                &pending.agent,
-                tools,
-                call,
-                &active_tool_defs,
-                pending.repair_tool_call.as_ref(),
-            )
-            .await?;
-        }
-
-        let assistant_msg = Message::assistant_step(
-            step_response.text.clone(),
-            step_response.reasoning.clone(),
-            step_response.tool_calls.clone(),
-            step_response.replay_blocks.clone(),
-            Some(step_response.provider.clone()),
-        );
-
-        // Execute tool calls if the model requested any...
-        let mut step_tool_results = Vec::new();
-        let mut client_tool_pause = false;
-
-        if !step_response.tool_calls.is_empty() {
-            let outcome = execute_step_tools(
-                &pending.agent,
-                tools,
-                &step_response.tool_calls,
-                &active_tool_defs,
-                step_number + 1 >= max_steps,
-                concurrency,
-                repair_unknown_tools,
-                invocation_id,
-                step_number,
-                agent_name,
-                &pending.hooks.on_tool_start,
-                &pending.hooks.on_tool_finish,
-                active_fake.as_deref(),
-                stream_tx,
-            )
-            .await?;
-
-            step_tool_results = outcome.results;
-            pending_approvals = outcome.pending_approvals;
-            client_tool_pause = outcome.tool_without_execute;
-        }
-
-        let tool_msg = (!step_tool_results.is_empty()).then(|| Message::tool_results(step_tool_results.clone()));
-
-        // Store the tool calls once their tools finish, so a stopped or failed step leaves no unanswered calls...
-        if let Some(conv_id) = conversation_id {
-            store_together(async || {
-                let record = TurnRecord {
-                    status: Some(MessageStatus::Completed),
-                    usage: Some(&step_response.usage),
-                    provider: Some(step_response.provider.as_str()),
-                    model: Some(step_response.model.as_str()),
-                    invocation_id: Some(invocation_id),
-                    citations: step_response.citations.as_slice(),
-                    custom_meta: pending.conversation_meta.as_ref(),
-                };
-                append_conversation_message(conv_id, agent_name, &assistant_msg, &record).await?;
-
-                if let Some(tool_msg) = &tool_msg {
-                    let record = TurnRecord {
-                        status: Some(MessageStatus::Completed),
-                        custom_meta: pending.conversation_meta.as_ref(),
-                        ..TurnRecord::default()
-                    };
-                    append_conversation_message(conv_id, agent_name, tool_msg, &record).await?;
-                }
-                if !pending_approvals.is_empty() {
-                    mark_latest_assistant_status(conv_id, MessageStatus::AwaitingApproval).await?;
-                }
-                Ok(())
-            })
-            .await?;
-        }
-        for message in std::iter::once(assistant_msg).chain(tool_msg) {
-            all_messages.push(message.clone());
-            response_messages.push(message);
-        }
-
-        let completed_step = Step {
-            number: step_number,
-            provider: step_response.provider.clone(),
-            model: step_response.model.clone(),
-            text: step_response.text.clone(),
-            reasoning: step_response.reasoning.clone(),
-            tool_calls: step_response.tool_calls.clone(),
-            tool_results: step_tool_results,
-            finish_reason: step_response.finish_reason,
-            raw_finish_reason: step_response.raw_finish_reason.clone(),
-            usage: step_response.usage.clone(),
-            citations: step_response.citations.clone(),
-            replay_blocks: step_response.replay_blocks.clone(),
-        };
-
-        for hook in &pending.hooks.on_step_finish {
-            hook(&completed_step).await;
-        }
-
-        if let Some(tx) = stream_tx {
-            let _ = tx.send(Ok(Event::StepFinish(completed_step.clone()))).await;
-        }
-
-        steps.push(completed_step);
-
-        continuation_token = step_response.continuation_token.clone();
-        prev_signature = Some(current_sig);
-        final_step_response = Some(step_response);
-
-        // Pause if any tool calls require human approval...
-        if !pending_approvals.is_empty() {
-            stopped_by = StoppedBy::Approval;
-            let _ = crate::event::dispatch(events::ToolApprovalRequested {
+            let _ = crate::event::dispatch(events::StepCompleted {
                 invocation_id: invocation_id.to_owned(),
+                step_number,
                 agent: agent_name.to_owned(),
-                pending_approvals: pending_approvals.clone(),
+                provider: step_response.provider.clone(),
+                model: step_response.model.clone(),
+                usage: step_response.usage.clone(),
+                finish_reason: step_response.finish_reason,
             })
             .await;
-            if let Some(tx) = stream_tx {
-                let _ = tx
-                    .send(Ok(Event::ToolApprovalRequest {
-                        pending_approvals: pending_approvals.clone(),
-                    }))
-                    .await;
-            }
-            break;
-        }
 
-        // Pause if a client-side tool (without execute handler) was called...
-        if client_tool_pause {
-            stopped_by = StoppedBy::ToolWithoutExecute;
-            break;
-        }
-
-        let last_step = steps.last().expect("pushed above");
-        let model_wants_more = !last_step.tool_results.is_empty() || last_step.finish_reason == FinishReason::Continue;
-
-        // Evaluate declarative `stop_when` conditions...
-        let stop_ctx = StopContext {
-            steps: &steps,
-            usage: &total_usage,
-        };
-        if let Some(met) = stop_conditions.iter().find(|cond| cond.is_met(&stop_ctx)) {
-            stopped_by = if met.is_step_limit() {
-                StoppedBy::MaxSteps
-            } else {
-                StoppedBy::StopCondition
-            };
-            break;
-        }
-
-        if !model_wants_more {
-            // Check structured output validation before exiting; retry once on failure if budget remains...
-            if !is_plain_text::<A::Output>() {
-                let raw = final_step_response
-                    .as_ref()
-                    .map(|r| r.text.as_str())
-                    .unwrap_or_default();
-                if let Err(err) = parse_output::<A::Output>(raw)
-                    && !output_retried
-                    && step_number + 1 < max_steps
-                {
-                    output_retried = true;
-                    let correction = Message::user(format!(
-                        "Your previous response did not match the required JSON schema: {err}. \
-                         Reply again with valid JSON matching the schema."
-                    ));
-                    all_messages.push(correction.clone());
-                    response_messages.push(correction);
-                    step_number += 1;
-                    continue;
-                }
+            for call in &mut step_response.tool_calls {
+                repair_tool_call(
+                    &pending.agent,
+                    tools,
+                    call,
+                    &active_tool_defs,
+                    pending.repair_tool_call.as_ref(),
+                )
+                .await?;
             }
 
-            // If live steering has a queued task message, promote it and keep going...
-            if let Some(steering) = pending.steering.as_mut()
-                && step_number + 1 < max_steps
-                && let Some(queued_msg) = steering.promote_next_queued(step_number + 1)
+            let assistant_msg = Message::assistant_step(
+                step_response.text.clone(),
+                step_response.reasoning.clone(),
+                step_response.tool_calls.clone(),
+                step_response.replay_blocks.clone(),
+                Some(step_response.provider.clone()),
+            );
+
+            let mut step_tool_results = Vec::new();
+            let mut client_tool_pause = false;
+
+            if !step_response.tool_calls.is_empty() {
+                let outcome = execute_step_tools(
+                    &pending.agent,
+                    tools,
+                    &step_response.tool_calls,
+                    &active_tool_defs,
+                    step_number + 1 >= max_steps,
+                    concurrency,
+                    repair_unknown_tools,
+                    invocation_id,
+                    step_number,
+                    agent_name,
+                    &pending.hooks.on_tool_start,
+                    &pending.hooks.on_tool_finish,
+                    active_fake.as_deref(),
+                    stream_tx,
+                )
+                .await?;
+
+                step_tool_results = outcome.results;
+                pending_approvals = outcome.pending_approvals;
+                client_tool_pause = outcome.tool_without_execute;
+            }
+
+            let mut tool_msg =
+                (!step_tool_results.is_empty()).then(|| Message::tool_results(step_tool_results.clone()));
+            let persisted_tool_msg = if active_fake.is_none()
+                && let Some(msg) = &mut tool_msg
             {
-                if let Some(conv_id) = conversation_id {
+                if conversation_id.is_some() {
+                    msg.prepare_attachments_for_storage().await?;
+                }
+                let persisted = conversation_id.is_some().then(|| msg.clone());
+                msg.resolve_attachments().await?;
+                persisted
+            } else {
+                None
+            };
+
+            let mut message_usage = step_response.usage.clone();
+            if let OutputRetry::Pending { usage, .. } = &output_retry {
+                message_usage = usage.merge(&message_usage);
+                output_retry = OutputRetry::Used;
+            }
+
+            let is_answer =
+                step_response.tool_calls.is_empty() && step_response.finish_reason != FinishReason::Continue;
+            let assistant_msg = if is_answer
+                && matches!(output_retry, OutputRetry::Available)
+                && !is_plain_text::<A::Output>()
+                && step_number + 1 < max_steps
+                && let Err(err) = parse_output::<A::Output>(&step_response.text)
+            {
+                let correction = Message::user(format!(
+                    "Your previous response did not match the required JSON schema: {err}. \
+                     Reply again with valid JSON matching the schema."
+                ));
+                output_retry = OutputRetry::Pending {
+                    messages: vec![assistant_msg, correction],
+                    usage: message_usage.clone(),
+                };
+                None
+            } else {
+                Some(assistant_msg)
+            };
+
+            // Store the tool calls once their tools finish, so a stopped or failed step leaves no unanswered calls...
+            if let (Some(conv_id), Some(message)) = (conversation_id, &assistant_msg) {
+                store_together(async || {
                     let record = TurnRecord {
                         status: Some(MessageStatus::Completed),
+                        usage: Some(&message_usage),
+                        provider: Some(step_response.provider.as_str()),
+                        model: Some(step_response.model.as_str()),
+                        invocation_id: Some(invocation_id),
+                        citations: step_response.citations.as_slice(),
                         custom_meta: pending.conversation_meta.as_ref(),
-                        ..TurnRecord::default()
                     };
-                    append_conversation_message(conv_id, agent_name, &queued_msg, &record).await?;
-                }
-                all_messages.push(queued_msg.clone());
-                response_messages.push(queued_msg);
-                step_number += 1;
-                continue;
+                    append_conversation_message(conv_id, agent_name, message, &record).await?;
+
+                    if let Some(tool_msg) = persisted_tool_msg.as_ref().or(tool_msg.as_ref()) {
+                        let record = TurnRecord {
+                            status: Some(MessageStatus::Completed),
+                            custom_meta: pending.conversation_meta.as_ref(),
+                            ..TurnRecord::default()
+                        };
+                        append_conversation_message(conv_id, agent_name, tool_msg, &record).await?;
+                    }
+                    if !pending_approvals.is_empty() {
+                        mark_latest_assistant_status(conv_id, MessageStatus::AwaitingApproval).await?;
+                    }
+                    Ok(())
+                })
+                .await?;
             }
 
-            stopped_by = StoppedBy::Model;
-            break;
-        }
+            for message in assistant_msg.into_iter().chain(tool_msg) {
+                all_messages.push(message.clone());
+                response_messages.push(message);
+            }
 
-        step_number += 1;
-        if step_number >= max_steps {
-            stopped_by = StoppedBy::MaxSteps;
+            let completed_step = Step {
+                number: step_number,
+                provider: step_response.provider.clone(),
+                model: step_response.model.clone(),
+                text: step_response.text.clone(),
+                reasoning: step_response.reasoning.clone(),
+                tool_calls: step_response.tool_calls.clone(),
+                tool_results: step_tool_results,
+                finish_reason: step_response.finish_reason,
+                raw_finish_reason: step_response.raw_finish_reason.clone(),
+                usage: step_response.usage.clone(),
+                raw_usage: step_response.raw_usage.clone(),
+                citations: step_response.citations.clone(),
+                replay_blocks: step_response.replay_blocks.clone(),
+            };
+
+            for hook in &pending.hooks.on_step_finish {
+                hook(&completed_step).await;
+            }
+
+            if let Some(tx) = stream_tx {
+                let _ = tx.send(Ok(Event::StepFinish(completed_step.clone()))).await;
+            }
+
+            if completed_step.finish_reason == FinishReason::ContentFilter && !is_plain_text::<A::Output>() {
+                let reason = if completed_step.text.is_empty() {
+                    "the model refused the request".to_owned()
+                } else {
+                    format!("the model refused the request: {}", completed_step.text)
+                };
+                return Err(Error::from(InvalidOutput {
+                    reason,
+                    raw_text: completed_step.text,
+                }));
+            }
+
+            steps.push(completed_step);
+
+            continuation_token = step_response.continuation_token.clone();
+            prev_signature = Some(current_sig);
+            final_step_response = Some(step_response);
+
+            if !pending_approvals.is_empty() {
+                stopped_by = StoppedBy::Approval;
+                let _ = crate::event::dispatch(events::ToolApprovalRequested {
+                    invocation_id: invocation_id.to_owned(),
+                    agent: agent_name.to_owned(),
+                    pending_approvals: pending_approvals.clone(),
+                })
+                .await;
+                if let Some(tx) = stream_tx {
+                    let _ = tx
+                        .send(Ok(Event::ToolApprovalRequest {
+                            pending_approvals: pending_approvals.clone(),
+                        }))
+                        .await;
+                }
+                return Ok(ControlFlow::Break(()));
+            }
+
+            if client_tool_pause {
+                stopped_by = StoppedBy::ToolWithoutExecute;
+                return Ok(ControlFlow::Break(()));
+            }
+
+            let stop_ctx = StopContext {
+                steps: &steps,
+                usage: &total_usage,
+            };
+            if let Some(met) = stop_conditions.iter().find(|cond| cond.is_met(&stop_ctx)) {
+                stopped_by = if met.is_step_limit() {
+                    StoppedBy::MaxSteps
+                } else {
+                    StoppedBy::StopCondition
+                };
+                return Ok(ControlFlow::Break(()));
+            }
+
+            if is_answer && !matches!(output_retry, OutputRetry::Pending { .. }) {
+                if let Some(steering) = pending.steering.as_mut()
+                    && step_number + 1 < max_steps
+                    && let Some(queued_msg) = steering.promote_next_queued(step_number + 1)
+                {
+                    if let Some(conv_id) = conversation_id {
+                        let record = TurnRecord {
+                            status: Some(MessageStatus::Completed),
+                            custom_meta: pending.conversation_meta.as_ref(),
+                            ..TurnRecord::default()
+                        };
+                        append_conversation_message(conv_id, agent_name, &queued_msg, &record).await?;
+                    }
+                    all_messages.push(queued_msg.clone());
+                    response_messages.push(queued_msg);
+                    step_number += 1;
+                    return Ok(ControlFlow::Continue(()));
+                }
+
+                stopped_by = StoppedBy::Model;
+                return Ok(ControlFlow::Break(()));
+            }
+
+            step_number += 1;
+            if step_number >= max_steps {
+                stopped_by = StoppedBy::MaxSteps;
+            }
+
+            Ok::<_, Error>(ControlFlow::Continue(()))
+        };
+
+        if step.instrument(step_span).await?.is_break() {
+            break;
         }
     }
 
@@ -1282,7 +1378,7 @@ async fn execute_step_tools<A: Agent>(
     let mut resolved_plan: Vec<(ToolCall, bool)> = Vec::new();
 
     for call in calls.iter().cloned() {
-        let Some(tool) = tools.find(&call.name) else {
+        let Some(tool) = find_active_tool(tools, active_defs, &call.name) else {
             if is_final_step || repair_unknown_tools {
                 resolved_plan.push((call, false));
                 continue;
@@ -1440,134 +1536,137 @@ async fn execute_one_tool<A: Agent>(
         "gen_ai.tool.name" = %call.name,
         "gen_ai.tool.call.id" = %call.id,
     );
-    let _tool_guard = tool_span.enter();
 
-    let (prelim_tx, mut prelim_rx) = if stream_tx.is_some() {
-        let (tx, rx) = mpsc::unbounded_channel::<ToolOutput>();
-        (Some(tx), Some(rx))
-    } else {
-        (None, None)
-    };
+    async {
+        let (prelim_tx, mut prelim_rx) = if stream_tx.is_some() {
+            let (tx, rx) = mpsc::unbounded_channel::<ToolOutput>();
+            (Some(tx), Some(rx))
+        } else {
+            (None, None)
+        };
 
-    let ctx = ToolContext::new(invocation_id.to_owned(), call.id.clone(), step_number, prelim_tx);
-    let attempt_result = if let (Some(rx), Some(tx)) = (prelim_rx.as_mut(), stream_tx) {
-        let execute = tool.execute(agent, ctx, call.arguments.clone());
-        tokio::pin!(execute);
+        let ctx = ToolContext::new(invocation_id.to_owned(), call.id.clone(), step_number, prelim_tx);
+        let attempt_result = if let (Some(rx), Some(tx)) = (prelim_rx.as_mut(), stream_tx) {
+            let execute = tool.execute(agent, ctx, call.arguments.clone());
+            tokio::pin!(execute);
 
-        let result = loop {
-            tokio::select! {
-                biased;
-                Some(prelim) = rx.recv() => {
-                    let _ = tx
-                        .send(Ok(Event::ToolResult {
-                            result: ToolResult {
-                                id: call.id.clone(),
-                                name: call.name.clone(),
-                                arguments: call.arguments.clone(),
-                                output: prelim,
-                                result_id: call.result_id.clone(),
-                                failed: false,
-                                denied: false,
-                            },
-                            preliminary: true,
-                        }))
-                        .await;
+            let result = loop {
+                tokio::select! {
+                    biased;
+                    Some(prelim) = rx.recv() => {
+                        let _ = tx
+                            .send(Ok(Event::ToolResult {
+                                result: ToolResult {
+                                    id: call.id.clone(),
+                                    name: call.name.clone(),
+                                    arguments: call.arguments.clone(),
+                                    output: prelim,
+                                    result_id: call.result_id.clone(),
+                                    failed: false,
+                                    denied: false,
+                                },
+                                preliminary: true,
+                            }))
+                            .await;
+                    }
+                    result = &mut execute => break result,
                 }
-                result = &mut execute => break result,
+            };
+
+            // Drain any progress updates sent right before `execute` completed...
+            while let Ok(prelim) = rx.try_recv() {
+                let _ = tx
+                    .send(Ok(Event::ToolResult {
+                        result: ToolResult {
+                            id: call.id.clone(),
+                            name: call.name.clone(),
+                            arguments: call.arguments.clone(),
+                            output: prelim,
+                            result_id: call.result_id.clone(),
+                            failed: false,
+                            denied: false,
+                        },
+                        preliminary: true,
+                    }))
+                    .await;
+            }
+
+            result
+        } else {
+            tool.execute(agent, ctx, call.arguments.clone()).await
+        };
+
+        let result = match attempt_result {
+            Ok(output) => {
+                let _ = crate::event::dispatch(events::ToolInvoked {
+                    invocation_id: invocation_id.to_owned(),
+                    tool_call_id: call.id.clone(),
+                    agent: agent_name.to_owned(),
+                    tool: call.name.clone(),
+                    successful: true,
+                })
+                .await;
+                ToolResult {
+                    id: call.id,
+                    name: call.name,
+                    arguments: call.arguments,
+                    output,
+                    result_id: call.result_id,
+                    failed: false,
+                    denied: false,
+                }
+            }
+            Err(error) => {
+                let (model_msg, should_report) = tool_error_for_model(&error);
+                let error_text = error.to_string();
+                if should_report {
+                    crate::error::report_from_framework(error);
+                }
+                let _ = crate::event::dispatch(events::ToolFailed {
+                    invocation_id: invocation_id.to_owned(),
+                    tool_call_id: call.id.clone(),
+                    agent: agent_name.to_owned(),
+                    tool: call.name.clone(),
+                    error: error_text,
+                })
+                .await;
+                let _ = crate::event::dispatch(events::ToolInvoked {
+                    invocation_id: invocation_id.to_owned(),
+                    tool_call_id: call.id.clone(),
+                    agent: agent_name.to_owned(),
+                    tool: call.name.clone(),
+                    successful: false,
+                })
+                .await;
+                ToolResult {
+                    id: call.id,
+                    name: call.name,
+                    arguments: call.arguments,
+                    output: ToolOutput::Text(model_msg),
+                    result_id: call.result_id,
+                    failed: true,
+                    denied: false,
+                }
             }
         };
 
-        // Drain any progress updates sent right before `execute` completed...
-        while let Ok(prelim) = rx.try_recv() {
+        for hook in on_tool_finish {
+            hook(&result).await;
+        }
+
+        if let Some(tx) = stream_tx {
             let _ = tx
                 .send(Ok(Event::ToolResult {
-                    result: ToolResult {
-                        id: call.id.clone(),
-                        name: call.name.clone(),
-                        arguments: call.arguments.clone(),
-                        output: prelim,
-                        result_id: call.result_id.clone(),
-                        failed: false,
-                        denied: false,
-                    },
-                    preliminary: true,
+                    result: result.clone(),
+                    preliminary: false,
                 }))
                 .await;
         }
 
         result
-    } else {
-        tool.execute(agent, ctx, call.arguments.clone()).await
-    };
-
-    let result = match attempt_result {
-        Ok(output) => {
-            let _ = crate::event::dispatch(events::ToolInvoked {
-                invocation_id: invocation_id.to_owned(),
-                tool_call_id: call.id.clone(),
-                agent: agent_name.to_owned(),
-                tool: call.name.clone(),
-                successful: true,
-            })
-            .await;
-            ToolResult {
-                id: call.id,
-                name: call.name,
-                arguments: call.arguments,
-                output,
-                result_id: call.result_id,
-                failed: false,
-                denied: false,
-            }
-        }
-        Err(error) => {
-            let (model_msg, should_report) = tool_error_for_model(&error);
-            let error_text = error.to_string();
-            if should_report {
-                crate::error::report_from_framework(error);
-            }
-            let _ = crate::event::dispatch(events::ToolFailed {
-                invocation_id: invocation_id.to_owned(),
-                tool_call_id: call.id.clone(),
-                agent: agent_name.to_owned(),
-                tool: call.name.clone(),
-                error: error_text,
-            })
-            .await;
-            let _ = crate::event::dispatch(events::ToolInvoked {
-                invocation_id: invocation_id.to_owned(),
-                tool_call_id: call.id.clone(),
-                agent: agent_name.to_owned(),
-                tool: call.name.clone(),
-                successful: false,
-            })
-            .await;
-            ToolResult {
-                id: call.id,
-                name: call.name,
-                arguments: call.arguments,
-                output: ToolOutput::Text(model_msg),
-                result_id: call.result_id,
-                failed: true,
-                denied: false,
-            }
-        }
-    };
-
-    for hook in on_tool_finish {
-        hook(&result).await;
     }
-
-    if let Some(tx) = stream_tx {
-        let _ = tx
-            .send(Ok(Event::ToolResult {
-                result: result.clone(),
-                preliminary: false,
-            }))
-            .await;
-    }
-
-    result
+    .instrument(tool_span)
+    .await
 }
 
 /// Repair an unknown tool name or invalid arguments in place, so the approval check, the message
@@ -1579,7 +1678,7 @@ async fn repair_tool_call<A: Agent>(
     active_defs: &[ToolDefinition],
     prompt_hook: Option<&super::agent::RepairToolCallFn>,
 ) -> Result<()> {
-    if tools.find(&call.name).is_none() {
+    if find_active_tool(tools, active_defs, &call.name).is_none() {
         let failed = FailedToolCall {
             tool_call: call.clone(),
             kind: FailedToolCallKind::NoSuchTool,
@@ -1591,7 +1690,7 @@ async fn repair_tool_call<A: Agent>(
         }
     }
 
-    if let Some(tool) = tools.find(&call.name)
+    if let Some(tool) = find_active_tool(tools, active_defs, &call.name)
         && let Err(error) = tool.validate_input(&call.arguments)
     {
         let failed = FailedToolCall {
@@ -1784,6 +1883,20 @@ async fn resume_from_approvals<A: Agent>(
     Ok((results, any_should_continue))
 }
 
+fn find_active_tool<'a, A: Agent>(
+    tools: &'a Tools<A>,
+    active_defs: &[ToolDefinition],
+    name: &str,
+) -> Option<&'a Tool<A>> {
+    let is_active = active_defs
+        .iter()
+        .any(|def| matches!(def, ToolDefinition::Function { name: def_name, .. } if def_name == name));
+    if !is_active {
+        return None;
+    }
+    tools.find(name)
+}
+
 fn available_tool_names(defs: &[ToolDefinition]) -> String {
     let names: Vec<&str> = defs
         .iter()
@@ -1825,12 +1938,20 @@ fn parse_output<O: Schema + DeserializeOwned + 'static>(raw_text: &str) -> Resul
     }
 
     let cleaned = strip_json_fence(raw_text);
-    let parsed: O = serde_json::from_str(cleaned).map_err(|error| {
-        Error::from(InvalidOutput {
-            reason: error.to_string(),
-            raw_text: raw_text.to_owned(),
+    let parsed: O = serde_json::from_str(cleaned)
+        .or_else(|error| {
+            if error.is_data() {
+                super::schema::with_defaults(serde_json::from_str(cleaned)?, error)
+            } else {
+                Err(error)
+            }
         })
-    })?;
+        .map_err(|error| {
+            Error::from(InvalidOutput {
+                reason: error.to_string(),
+                raw_text: raw_text.to_owned(),
+            })
+        })?;
 
     if let Err(errors) = parsed.validate() {
         return Err(Error::from(InvalidOutput {

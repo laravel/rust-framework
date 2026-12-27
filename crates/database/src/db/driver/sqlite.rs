@@ -187,15 +187,17 @@ impl SqliteConn {
 
     /// Closes the SQLite connection deterministically and waits for the worker thread to exit so
     /// `-wal` / `-shm` files are checkpointed and removed before returning.
-    pub(crate) async fn close(mut self) {
+    pub(crate) async fn close(self) {
+        let _ = tokio::task::spawn_blocking(move || self.close_blocking()).await;
+    }
+
+    /// Closes the SQLite connection as [`Self::close`] does, for callers that can't await.
+    pub(crate) fn close_blocking(mut self) {
         if let Some(tx) = self.tx.take() {
             let _ = tx.send(Command::Close);
         }
         if let Some(worker) = self.worker.take() {
-            let _ = tokio::task::spawn_blocking(move || {
-                let _ = worker.join();
-            })
-            .await;
+            let _ = worker.join();
         }
     }
 
@@ -851,19 +853,8 @@ impl SqliteRow {
         self.columns.iter().map(String::as_str).collect()
     }
 
-    pub(crate) fn column_index(&self, name: &str) -> Result<usize, DatabaseError> {
-        if let Some(pos) = self.columns.iter().position(|c| c == name) {
-            return Ok(pos);
-        }
-        Err(DatabaseError::ColumnNotFound(name.to_owned()))
-    }
-
-    pub(crate) fn check_position(&self, index: usize) -> Result<usize, DatabaseError> {
-        if index < self.values.len() {
-            Ok(index)
-        } else {
-            Err(DatabaseError::ColumnNotFound(index.to_string()))
-        }
+    pub(crate) fn column_index(&self, name: &str) -> Option<usize> {
+        self.columns.iter().position(|column| column == name)
     }
 
     pub(crate) fn is_null(&self, index: usize) -> Result<bool, DatabaseError> {

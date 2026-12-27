@@ -73,7 +73,7 @@ pub struct ForgotPassword {
 }
 
 pub async fn show_forgot_password() -> Page {
-    inertia::render("auth/ForgotPassword", props! {})
+    inertia::render("Auth/ForgotPassword", props! {})
 }
 
 pub async fn send_reset_link(
@@ -128,7 +128,7 @@ pub async fn show_reset_password(
     Query(ResetLink { email }): Query<ResetLink>,
 ) -> Page {
     inertia::render(
-        "auth/ResetPassword",
+        "Auth/ResetPassword",
         props! { "token" => token, "email" => email },
     )
 }
@@ -150,7 +150,7 @@ Make the email field read-only, with `autocomplete="username"`, so a password ma
 <a name="logging-in-after-a-reset"></a>
 ### Logging the user in after a reset
 
-`reset` doesn't log the user in. To log them in instead of sending them to the login page, pass the user that `reset` returns to `login`:
+`reset` doesn't log the user in. To log them in instead of sending them to the login page, pass the user that `reset` returns to `login`. Call `with_two_factor()` so users who have enabled [two-factor authentication](two-factor-authentication.md) still need to enter a code:
 
 ```rust
 use laravel::auth::{Auth, Passwords};
@@ -163,7 +163,7 @@ pub async fn reset_password(
 ) -> laravel::Result<Redirect> {
     let user = passwords.reset(&form.email, &form.token, &form.password).await?;
 
-    auth.login(&user).await?;
+    auth.login(&user).with_two_factor().await?;
 
     Ok(redirect!(dashboard::show))
 }
@@ -172,10 +172,10 @@ pub async fn reset_password(
 <a name="checking-a-link"></a>
 ### Checking a link before showing the form
 
-A user may open an expired or already-used link. To notify them before they enter a new password, call `validate` on the reset page. It returns the matching user, or `None`, without consuming the reset token:
+A user may open an expired or already-used link. To notify them before they enter a new password, call `validate` on the reset page. It returns the matching user without consuming the reset token. If the link is invalid, you can check for `InvalidResetToken`:
 
 ```rust
-use laravel::auth::Passwords;
+use laravel::auth::{InvalidResetToken, Passwords};
 use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
 
@@ -185,12 +185,16 @@ pub async fn show_reset_password(
     Params(token): Params<String>,
     Query(ResetLink { email }): Query<ResetLink>,
 ) -> laravel::Result<Page> {
-    if passwords.validate(&email, &token).await?.is_none() {
-        return Ok(inertia::render("auth/ResetLinkExpired", props! {}));
+    if let Err(error) = passwords.validate(&email, &token).await {
+        if error.is::<InvalidResetToken>() {
+            return Ok(inertia::render("Auth/ResetLinkExpired", props! {}));
+        }
+
+        return Err(error);
     }
 
     Ok(inertia::render(
-        "auth/ResetPassword",
+        "Auth/ResetPassword",
         props! { "token" => token, "email" => email },
     ))
 }
