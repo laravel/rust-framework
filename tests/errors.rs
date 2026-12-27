@@ -1729,6 +1729,11 @@ struct Payout {
     pin: laravel::hash::Password,
 }
 
+#[derive(Deserialize, laravel::validation::Validate)]
+struct Transfer {
+    pin: Option<laravel::hash::Password>,
+}
+
 fn payout_failed() -> laravel::Result<()> {
     Err(std::io::Error::other("payout failed").into())
 }
@@ -1739,14 +1744,10 @@ async fn requires_ledger(_request: Request, _next: laravel::http::Next) -> larav
 }
 
 #[laravel::http::middleware]
-async fn broken_transform(mut request: Request, next: laravel::http::Next) -> laravel::http::Response {
-    request.transform_input(|_| panic!("the transform failed"));
-    next.run(request).await
-}
-
-#[laravel::http::middleware]
-async fn reporting_transform(mut request: Request, next: laravel::http::Next) -> laravel::http::Response {
-    request.transform_input(|_| laravel::report(std::io::Error::other("the transform complained")));
+async fn mask_note(mut request: Request, next: laravel::http::Next) -> laravel::http::Response {
+    request.transform_input(|input| {
+        input.insert("note".to_owned(), "masked".into());
+    });
     next.run(request).await
 }
 
@@ -1758,6 +1759,9 @@ fn payout_app(settings: &str) -> (Application, Arc<Mutex<Vec<String>>>) {
         payout_failed()
     }
     async fn valid(_: Valid<Payout>) -> laravel::Result<()> {
+        payout_failed()
+    }
+    async fn transfers(_: Json<Vec<Transfer>>) -> laravel::Result<()> {
         payout_failed()
     }
     async fn unread() -> laravel::Result<()> {
@@ -1773,8 +1777,9 @@ fn payout_app(settings: &str) -> (Application, Arc<Mutex<Vec<String>>>) {
                 route.post("/valid", valid);
                 route.post("/unread", unread);
                 route.post("/refused", request).middleware(requires_ledger);
-                route.post("/broken-transform", json).middleware(broken_transform);
-                route.post("/reporting-transform", json).middleware(reporting_transform);
+                route.post("/transfers", transfers);
+                route.post("/masked/unused", request).middleware(mask_note);
+                route.post("/masked/used", json).middleware(mask_note);
             });
         })
         .create();
@@ -1893,28 +1898,73 @@ async fn laravel_cloud_receives_no_payload_while_capture_is_off_or_the_body_is_u
 }
 
 #[tokio::test]
-async fn input_transforms_that_fail_or_report_dont_keep_errors_from_laravel_cloud() {
+async fn laravel_cloud_receives_a_form_that_the_handler_never_read() {
     let (app, lines) = payout_app(r#"{"capture_request_payload":true}"#);
-    let body = json!({ "name": "Taylor" });
 
-    app.post("/broken-transform")
-        .json(&body)
+    app.post("/unread")
+        .form([("note", "rent"), ("password", "secret")])
         .await
         .assert_internal_server_error();
-    let event = &received(&lines, 1)[0];
-    assert!(
-        event["message"].as_str().unwrap().ends_with("the transform failed"),
-        "{event:#}"
+
+    assert_eq!(
+        received(&lines, 1)[0]["execution_context"]["payload"],
+        json!({ "note": "rent", "password": "[6 bytes redacted]" })
     );
-    assert_eq!(event["execution_context"].get("payload"), None, "{event:#}");
+}
 
-    app.post("/reporting-transform")
+#[tokio::test]
+async fn laravel_cloud_receives_no_payload_without_field_names_to_redact_by() {
+    let (app, lines) = payout_app(r#"{"capture_request_payload":true}"#);
+
+    app.post("/json")
+        .json(json!("1234"))
+        .await
+        .assert_internal_server_error();
+    for body in [r#" {"password":"secret"}"#, r#"[{"password":"secret"}]"#, r#""secret""#] {
+        app.post("/request")
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body(body)
+            .await
+            .assert_internal_server_error();
+    }
+
+    for event in received(&lines, 4) {
+        assert_eq!(event["execution_context"].get("payload"), None, "{event:#}");
+    }
+}
+
+#[tokio::test]
+async fn laravel_cloud_receives_a_large_payload_without_what_goes_over_the_limit() {
+    let (app, lines) = payout_app(r#"{"capture_request_payload":true}"#);
+
+    app.post("/transfers")
+        .json(json!([{ "note": "x".repeat(300_000) }, { "note": "rent", "pin": "1234" }]))
+        .await
+        .assert_internal_server_error();
+
+    assert_eq!(
+        received(&lines, 1)[0]["execution_context"]["payload"],
+        json!([{ "note": "rent", "pin": "[4 bytes redacted]" }])
+    );
+}
+
+#[tokio::test]
+async fn reporting_an_error_doesnt_run_input_transforms() {
+    let (app, lines) = payout_app(r#"{"capture_request_payload":true}"#);
+    let body = json!({ "note": " rent " });
+
+    app.post("/masked/unused")
         .json(&body)
         .await
         .assert_internal_server_error();
-    let events = received(&lines, 4);
-    assert_eq!(events[3]["message"], "payout failed");
-    assert_eq!(events[3]["execution_context"]["payload"], body);
+    app.post("/masked/used")
+        .json(&body)
+        .await
+        .assert_internal_server_error();
+
+    let events = received(&lines, 2);
+    assert_eq!(events[0]["execution_context"]["payload"], json!({ "note": "rent" }));
+    assert_eq!(events[1]["execution_context"]["payload"], json!({ "note": "masked" }));
 }
 
 #[derive(clap::Parser)]

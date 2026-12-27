@@ -550,8 +550,8 @@ const MAX_JSON_DEPTH: usize = 128;
 const JSON_OBJECT_OVERHEAD_BYTES: usize = 512;
 const JSON_ARRAY_OVERHEAD_BYTES: usize = 128;
 
-/// Limits for converting request input into a `serde_json::Map` for flashed `_old_input` or `Debug`
-/// output, capping both payload bytes and container/value allocations.
+/// Limits for converting request input into a `serde_json::Map` for flashed `_old_input`, `Debug`
+/// output, or an error report, capping both payload bytes and container/value allocations.
 pub(crate) const MAX_OLD_INPUT_BYTES: usize = 256 * 1024;
 pub(crate) const MAX_OLD_INPUT_UNITS: usize = 4_096;
 
@@ -1291,8 +1291,9 @@ pub(crate) fn to_json_map(object: &InputObject) -> Map<String, Value> {
 }
 
 /// Converts `object` to a `serde_json::Map` within a byte and node budget, skipping entries that
-/// would exceed the budget. Used for flashed `_old_input` and `Debug` formatting so large JSON
-/// payloads or deeply nested forms cannot allocate hundreds of megabytes of `BTreeMap` nodes.
+/// would exceed the budget. Used for flashed `_old_input`, `Debug` formatting, and error reports so
+/// large JSON payloads or deeply nested forms cannot allocate hundreds of megabytes of `BTreeMap`
+/// nodes.
 pub(crate) fn to_bounded_json_map(object: &InputObject, max_bytes: usize, max_units: usize) -> Map<String, Value> {
     struct Budget {
         bytes_left: usize,
@@ -1794,6 +1795,16 @@ impl Transforms {
 
     pub(crate) fn push(&mut self, transform: Transform) {
         self.0.push(transform);
+    }
+
+    /// These transforms without the application's own, which only `Object` holds.
+    pub(crate) fn built_in(&self) -> Self {
+        let built_in = self
+            .0
+            .iter()
+            .filter(|transform| matches!(transform, Transform::Strings(_)));
+
+        Self(built_in.cloned().collect())
     }
 
     pub(crate) fn has_object_transforms(&self) -> bool {

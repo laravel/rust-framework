@@ -319,26 +319,48 @@ impl Request {
     }
 
     /// Builds the payload of error reports, with `fields` and the known passwords redacted.
+    ///
+    /// It never runs the application's input transforms, since they could wait for a lock that the
+    /// code reporting the error holds. Until something else runs them, the payload is the input
+    /// without their changes.
     fn payload(&self, fields: Vec<String>) -> impl Fn() -> Option<RequestPayload> + Send + Sync + 'static {
         let input = self.input.clone();
         let loaded = self.loaded.clone();
-        let transforms = Transforms::of(&self.parts.extensions).cloned();
+        let transforms = Transforms::of(&self.parts.extensions).map(Transforms::built_in);
         let passwords = self.passwords.lock().unwrap_or_else(PoisonError::into_inner).clone();
 
         move || {
-            let mut value = match (&input, &loaded) {
-                (Some(input), loaded) => {
-                    InputValue::object(body_object(input, loaded.as_ref(), transforms.as_ref()).clone())
-                }
-                (None, Some(Loaded::Bytes { bytes, .. })) => {
-                    let (mut value, _) = parse_json_body(bytes, None).ok()?;
+            // JSON sent as a form parses into one field whose name is the whole body, and only
+            // values are redacted...
+            if let Some(Loaded::Bytes {
+                bytes,
+                kind: BodyKind::Form,
+                ..
+            }) = &loaded
+                && matches!(first_character(bytes), Some(b'{' | b'[' | b'"'))
+            {
+                return None;
+            }
+
+            let mut value = match (input.as_ref().and_then(|input| input.get()), &loaded) {
+                (Some(object), _) => InputValue::object(object.clone()),
+                (None, Some(Loaded::Bytes { bytes, kind, .. })) => {
+                    let mut value = if *kind == BodyKind::Form {
+                        InputValue::object(input::parse_form_body(bytes))
+                    } else {
+                        parse_json_body(bytes, None).ok()?.0
+                    };
                     if let Some(transforms) = &transforms {
                         transforms.apply_value(&mut value);
                     }
                     value
                 }
-                (None, _) => return None,
+                _ => return None,
             };
+            // A single value has no field name to redact it by...
+            if !value.is_object() && !value.is_array() {
+                return None;
+            }
             // Redact first, since the conversion to JSON leaves out files and large values, which
             // moves the list items that password paths point to...
             input::redact(&mut value, &fields, &passwords);
@@ -506,7 +528,7 @@ impl Request {
             _ => 0,
         };
 
-        if kind == BodyKind::Form || (kind == BodyKind::Json && bytes_starts_with_object(&bytes)) {
+        if kind == BodyKind::Form || (kind == BodyKind::Json && first_character(&bytes) == Some(b'{')) {
             self.input = Some(Arc::default());
         }
         self.loaded = Some(Loaded::Bytes {
@@ -1038,8 +1060,12 @@ fn form_input_from_object(object: &InputObject, passwords: &[Vec<String>]) -> Ma
     input
 }
 
-fn bytes_starts_with_object(bytes: &[u8]) -> bool {
-    bytes.iter().find(|byte| !matches!(byte, b' ' | b'\t' | b'\r' | b'\n')) == Some(&b'{')
+/// The first byte of a JSON body after any whitespace.
+fn first_character(bytes: &[u8]) -> Option<u8> {
+    bytes
+        .iter()
+        .copied()
+        .find(|byte| !matches!(byte, b' ' | b'\t' | b'\r' | b'\n'))
 }
 
 /// Validates a JSON body's UTF-8, syntax, nesting depth, and cumulative key-byte budget without
