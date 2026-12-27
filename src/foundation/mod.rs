@@ -414,6 +414,9 @@ impl ApplicationBuilder {
     /// | --- | --- |
     /// | `APP_DEBUG` | `true` |
     /// | `APP_KEY` | A new key for each application |
+    /// | `ARGON_MEMORY` | `1024` |
+    /// | `ARGON_THREADS` | `1` |
+    /// | `ARGON_TIME` | `1` |
     /// | `BCRYPT_ROUNDS` | `4` |
     /// | `BROADCAST_CONNECTION` | `discard` |
     /// | `CACHE_STORE` | `memory` |
@@ -444,6 +447,9 @@ impl ApplicationBuilder {
         }
         env.set_fallbacks([
             ("APP_DEBUG", "true"),
+            ("ARGON_MEMORY", "1024"),
+            ("ARGON_THREADS", "1"),
+            ("ARGON_TIME", "1"),
             ("BCRYPT_ROUNDS", "4"),
             ("BROADCAST_CONNECTION", "discard"),
             ("CACHE_STORE", "memory"),
@@ -967,10 +973,11 @@ impl ApplicationBuilder {
         self
     }
 
-    /// Build the application, then run the console command given on the command line.
+    /// Load `.env` into the process environment, build the application, then run the console
+    /// command given on the command line.
     ///
     /// With no command, the application serves requests, as [`Application::run`] does. Call this
-    /// from a binary's `main`:
+    /// from a synchronous `main` before starting any threads:
     ///
     /// ```no_run
     /// use std::process::ExitCode;
@@ -983,9 +990,14 @@ impl ApplicationBuilder {
     /// When the application can't be built, `run` prints the [`StartupError`], and the process
     /// exits with status `1`.
     #[must_use = "return the exit code from `main`, or the process exits with status 0 when startup fails"]
-    pub fn run(self) -> ExitCode {
+    pub fn run(mut self) -> ExitCode {
+        let env = self.env.get_or_insert_with(Env::from_process);
+        if let Err(code) = Application::export_dotenv(&env.take_dotenv()) {
+            return code;
+        }
+
         match self.try_create() {
-            Ok(application) => application.run(),
+            Ok(application) => application.run_command_line(),
             Err(error) => {
                 crate::console::Console::terminal().error(error.to_string());
                 ExitCode::FAILURE
@@ -1168,7 +1180,7 @@ fn register(
     crate::sms::validate(config).map_err(StartupError::Sms)?;
     let social = std::mem::take(&mut registrar.social).build(config);
     registrar.part(social);
-    crate::hash::valid_rounds(config.hashing.rounds).map_err(StartupError::Hashing)?;
+    crate::hash::validate_config(&config.hashing).map_err(StartupError::Hashing)?;
 
     registrar.commands.validate().map_err(StartupError::Commands)?;
     let schedule = std::mem::take(&mut registrar.schedule);
@@ -1197,6 +1209,13 @@ fn register(
 /// the environment.
 #[cfg(feature = "database")]
 fn register_database(registrar: &mut Registrar, config: &Config) -> Result<(), StartupError> {
+    use crate::http::MiddlewareConfigInternals as _;
+    use crate::http::middleware::PreventStaleDatabaseReads;
+
+    registrar
+        .middleware
+        .share_with_stateful_api::<PreventStaleDatabaseReads>();
+
     let migrations = std::mem::take(&mut registrar.migrations);
     migrations.validate().map_err(StartupError::Migrations)?;
     registrar.instance(migrations);

@@ -175,7 +175,7 @@ When the email or password is wrong, `attempt` returns a [validation](validation
 
 On success, `attempt` regenerates the session ID, stores the user in the session, and returns the user. `Redirect::intended` sends the user back to the URL they originally tried to visit before [`Authenticate`](#redirecting-guests) redirected them to login, falling back to the route you specify.
 
-Laravel hashes passwords using Bcrypt. When you raise `BCRYPT_ROUNDS`, `attempt` automatically rehashes the user's password with the new work factor on their next login, as [Hashing](hashing.md#determining-if-a-password-needs-to-be-rehashed) describes.
+Laravel hashes passwords with bcrypt by default, and also supports Argon2i and Argon2id. When you switch `HASH_DRIVER` or raise your hashing cost settings, `attempt` automatically rehashes the user's password with the new configuration on their next login, as [Hashing](hashing.md#determining-if-a-password-needs-to-be-rehashed) describes.
 
 <a name="throttling-login-attempts"></a>
 ### Throttling login attempts
@@ -285,23 +285,23 @@ On PostgreSQL and SQLite, text comparisons are case-sensitive, so `Taylor@exampl
 <a name="handling-a-failed-login-yourself"></a>
 ### Handling a failed login yourself
 
-If you want to handle a failed login yourself, call `validate` before `login`. The `validate` method returns the user if the email and password match, or `None` if they don't. It doesn't sign the user in.
+If you want to handle a failed login yourself, call `validate` before `login`. The `validate` method returns the matching user without signing them in. If the email and password don't match, it returns an `InvalidCredentials` validation error.
 
 Since `login` signs the user in immediately, call `with_two_factor()` to ask for a code if they've enabled [two-factor authentication](two-factor-authentication.md).
 
 For example, suppose your `users` table has a nullable `suspended_at` column. This handler for the `Login` form [above](#attempting-a-login) logs failed attempts and informs suspended users why their account is locked:
 
 ```rust
-use laravel::auth::Auth;
+use laravel::auth::{Auth, InvalidCredentials};
 use laravel::prelude::*;
 use laravel::validation::invalid;
 
 pub async fn login(auth: Auth<User>, form: Valid<Login>) -> laravel::Result<Redirect> {
-    let Some(user) = auth.validate(&form.email, &form.password).await? else {
-        tracing::info!(email = form.email, "failed login");
-
-        invalid!(email => "These credentials do not match our records.");
-    };
+    let user = auth.validate(&form.email, &form.password).await.inspect_err(|error| {
+        if error.is::<InvalidCredentials>() {
+            tracing::info!(email = form.email, "failed login");
+        }
+    })?;
 
     if user.suspended_at.is_some() {
         invalid!(email => "This account has been suspended.");
@@ -626,7 +626,7 @@ route.middleware(Authenticate::via::<ApiTokens>()).group(|route| {
 
 If the guard returns `Ok(None)`, Laravel tries any fallback guards. By default, guests receive a `401` response for JSON requests or a redirect to the login page for browser requests. To send a bearer challenge instead, return `Err(laravel::abort(401).with_header("WWW-Authenticate", "Bearer"))`. An error stops authentication even if the route allows guests or has another guard.
 
-If your guard also loads the token's scopes, you may share them with the handler by calling `request.extensions_mut().insert(scopes)` before returning `Ok(Some(user))`. Only add scopes after you authenticate the user, since a fallback guard may authenticate someone else.
+If your guard verifies additional credential data, such as an API key record or token claims, you may attach it to the request with `request.extensions_mut().insert(...)` before returning `Ok(Some(user))` so handlers and later middleware can read it. Only attach data after you authenticate the user, since a fallback guard may authenticate someone else.
 
 Once the guard authenticates the request, `Authenticated<User>`, `Auth<User>`, and `request.user()` resolve to that user:
 

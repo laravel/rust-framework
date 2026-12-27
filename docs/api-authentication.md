@@ -230,7 +230,9 @@ route.middleware(Authenticate).group(|route| {
 });
 ```
 
-If the token lacks a required scope, Laravel returns a `403` response. You may also check an individual scope directly on the authenticated user with `user.token_can(...)` (or on `Auth<User>` with `auth.token_can(...)`), and inspect the current token with `auth.token()`:
+If the token lacks a required scope, Laravel returns a `403` response whose `WWW-Authenticate` header tells the client which scopes the route needs, such as `Bearer error="insufficient_scope", scope="orders:read"`.
+
+You may also check an individual scope directly on the authenticated user with `user.token_can(...)` (or on `Auth<User>` with `auth.token_can(...)`), and inspect the current token with `auth.token()`:
 
 ```rust
 if user.token_can("orders:create") {
@@ -325,7 +327,6 @@ Because `validate` only checks the email address and password, include an option
 use laravel::auth::{Auth, PersonalAccessToken, TwoFactor};
 use laravel::hash::Password;
 use laravel::prelude::*;
-use laravel::validation::invalid;
 use serde_json::{Value, json};
 
 #[laravel::input]
@@ -346,9 +347,7 @@ pub async fn store(
     two_factor: TwoFactor<User>,
     form: Valid<Login>,
 ) -> laravel::Result<Json<Value>> {
-    let Some(user) = auth.validate(&form.email, &form.password).await? else {
-        invalid!(email => "These credentials do not match our records.");
-    };
+    let user = auth.validate(&form.email, &form.password).await?;
 
     if user.has_two_factor() {
         let Some(code) = &form.code else {

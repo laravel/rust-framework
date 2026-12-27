@@ -7,7 +7,6 @@ pub mod pages;
 mod policy;
 mod redirect;
 mod request;
-#[cfg(feature = "database")]
 mod tokens;
 mod verification;
 
@@ -23,7 +22,8 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 pub use self::guard::{
-    Auth, Authenticated, PendingAttempt, PendingLogin, PendingTwoFactor, TwoFactor, TwoFactorRequired,
+    Auth, Authenticated, InvalidCredentials, PendingAttempt, PendingLogin, PendingTwoFactor, TwoFactor,
+    TwoFactorRequired,
 };
 #[doc(hidden)]
 pub use self::guard::{AuthCache, RequestUser, pending_two_factor_code};
@@ -39,11 +39,14 @@ pub use self::pages::Pages;
 #[doc(hidden)]
 pub use self::pages::{__Page, __PageKind};
 pub use self::policy::{Ability, Access, Authorizable, Decision};
+#[doc(hidden)]
+pub use self::tokens::limit_scopes;
 #[cfg(feature = "database")]
 #[doc(hidden)]
-pub use self::tokens::{Credential, PresetScopes, TokenInsert, TokenStore};
+pub use self::tokens::{Credential, TokenInsert, TokenStore};
 #[cfg(feature = "database")]
-pub use self::tokens::{NewAccessToken, PendingAccessToken, PersonalAccessToken, RequireScopes, Scopes, TokenConfig};
+pub use self::tokens::{NewAccessToken, PendingAccessToken, PersonalAccessToken, TokenConfig};
+pub use self::tokens::{RequireScopes, Scopes};
 #[doc(hidden)]
 pub use self::verification::__VerifiedUser;
 #[doc(hidden)]
@@ -604,8 +607,9 @@ pub trait RequestGuard: Send + Sync + 'static {
 
     /// The user the request authenticates as, or `None` when it doesn't authenticate anyone.
     ///
-    /// Add verified credentials such as token scopes to [`Request::extensions_mut`] only when
-    /// returning `Some`. A fallback guard may authenticate a different user after `None`.
+    /// Attach verified credential data (such as an API key record or claims) to
+    /// [`Request::extensions_mut`] only when returning `Some`. A fallback guard may authenticate a
+    /// different user after `None`.
     ///
     /// # Errors
     ///
@@ -657,8 +661,9 @@ impl AuthConfig {
         self
     }
 
-    /// Accept personal access tokens for the session guard's users on routes in the `api` group.
-    /// Call [`TokenConfig::prefix`] on the returned settings to give new tokens a recognizable prefix.
+    /// Accept personal access tokens for the session guard's users on routes in the `api` group, and
+    /// on routes that have neither a group nor a session. Call [`TokenConfig::prefix`] on the
+    /// returned settings to give new tokens a recognizable prefix.
     #[cfg(feature = "database")]
     pub fn tokens(&mut self) -> &mut TokenConfig {
         self.tokens.get_or_insert_with(TokenConfig::default)
@@ -787,6 +792,10 @@ impl fmt::Debug for Registry {
 pub(crate) const SESSION_KEY: &str = "_auth.web";
 
 impl Registry {
+    async fn of(request: &Request) -> Result<Arc<Self>> {
+        services(&request.parts().extensions)?.resolve::<Self>().await
+    }
+
     fn find<U: Authenticatable>(&self) -> Option<Arc<guard::Definition<U>>> {
         let guard = Arc::clone(self.guard.as_ref()?);
 
@@ -802,9 +811,9 @@ impl Registry {
         self.find().ok_or_else(no_session_guard::<U>)
     }
 
-    fn guard(&self) -> Result<&Arc<dyn ErasedGuard>> {
+    fn guard(&self) -> Result<&dyn ErasedGuard> {
         self.guard
-            .as_ref()
+            .as_deref()
             .ok_or_else(|| crate::error::fail("there's no session guard: register one with `with_auth`"))
     }
 
@@ -822,35 +831,45 @@ impl Registry {
         Ok(config)
     }
 
-    #[cfg(feature = "database")]
     fn accepts_tokens(&self, extensions: &http::Extensions) -> bool {
-        use crate::routing::{CurrentRoute, Group};
-        if self.tokens.is_none() {
-            return false;
+        #[cfg(not(feature = "database"))]
+        {
+            let _ = extensions;
+            false
         }
-        let group = extensions
-            .get::<CurrentRoute>()
-            .and_then(CurrentRoute::group)
-            .or_else(|| {
+        #[cfg(feature = "database")]
+        {
+            use crate::routing::{CurrentRoute, Group};
+            if self.tokens.is_none() || extensions.get::<crate::session::Session>().is_some() {
+                return false;
+            }
+            let group = extensions.get::<CurrentRoute>().map(CurrentRoute::group).or_else(|| {
                 crate::context::Context::with_current(|context| {
-                    context
-                        .request()?
-                        .current_route()?
-                        .downcast_ref::<CurrentRoute>()?
-                        .group()
+                    let route = context.request()?.current_route()?;
+                    Some(route.downcast_ref::<CurrentRoute>()?.group())
                 })
                 .flatten()
             });
-        group == Some(Group::Api)
+            // Global middleware run before the route is known, and a user they load from a token would...
+            // stay logged in on a `web` route...
+            matches!(group, Some(Some(Group::Api) | None))
+        }
     }
 
-    fn request_guard(&self, request: &Request) -> Option<&Arc<dyn ErasedGuard>> {
-        #[cfg(feature = "database")]
-        if self.accepts_tokens(&request.parts().extensions) {
-            return self.guard.as_ref();
+    fn guard_for_request(&self, request: &Request) -> Option<&dyn ErasedGuard> {
+        if !self.accepts_tokens(&request.parts().extensions) {
+            request.extension::<crate::session::Session>()?;
         }
-        request.extension::<crate::session::Session>()?;
-        self.guard.as_ref()
+
+        self.guard.as_deref()
+    }
+
+    fn guard_for_validation(&self, request: &Request) -> Result<Option<&dyn ErasedGuard>> {
+        if request.extension::<ErasedGuestUser>().is_some() {
+            return Ok(self.guard_for_request(request));
+        }
+
+        self.guard().map(Some)
     }
 }
 
@@ -863,7 +882,7 @@ impl Identify for Registry {
             if let Some(user) = request.extension::<ErasedRequestUser>() {
                 return Ok(Some(format!("{}:{}", user.user_type, user.id)));
             }
-            let Some(guard) = self.request_guard(request) else {
+            let Some(guard) = self.guard_for_request(request) else {
                 return Ok(None);
             };
 
@@ -881,14 +900,11 @@ impl Identify for Registry {
                     None => false,
                 });
             }
-            if let Some(guard) = self.request_guard(request) {
-                return guard.check_password(request, password).await;
-            }
-            if request.extension::<ErasedGuestUser>().is_some() {
-                return Ok(false);
-            }
 
-            self.guard()?.check_password(request, password).await
+            match self.guard_for_validation(request)? {
+                Some(guard) => guard.check_password(request, password).await,
+                None => Ok(false),
+            }
         })
     }
 }
@@ -908,7 +924,6 @@ pub(crate) trait ErasedGuard: Any + Send + Sync {
     /// Whether the request's user is logged in, after logging them in from a remember cookie.
     fn authenticated<'a>(&'a self, request: &'a Request) -> BoxFuture<'a, Result<bool>>;
 
-    #[cfg(feature = "database")]
     fn scopes<'a>(&'a self, request: &'a Request) -> BoxFuture<'a, Result<Option<Scopes>>>;
 
     /// The name of the guard's user type.
@@ -947,7 +962,7 @@ pub(crate) trait ErasedGuard: Any + Send + Sync {
 /// authenticated user fails.
 #[cfg(feature = "database")]
 pub async fn user_id(request: &Request) -> Result<Option<(serde_json::Value, &'static str)>> {
-    let registry = services(&request.parts().extensions)?.resolve::<Registry>().await?;
+    let registry = Registry::of(request).await?;
 
     if let Some(user) = request.extension::<ErasedRequestUser>() {
         let column = match &registry.guard {
@@ -957,14 +972,10 @@ pub async fn user_id(request: &Request) -> Result<Option<(serde_json::Value, &'s
 
         return Ok(Some((user.id.clone(), column)));
     }
-    if let Some(guard) = registry.request_guard(request) {
-        return Ok(guard.user_id(request).await?.map(|id| (id, guard.id_column())));
-    }
-    if request.extension::<ErasedGuestUser>().is_some() {
-        return Ok(None);
-    }
 
-    let guard = registry.guard()?;
+    let Some(guard) = registry.guard_for_validation(request)? else {
+        return Ok(None);
+    };
 
     Ok(guard.user_id(request).await?.map(|id| (id, guard.id_column())))
 }

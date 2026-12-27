@@ -15,7 +15,7 @@ use laravel::str::random;
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 use laravel::time::{Timestamp, ToSpan};
-use laravel::validation::{Valid, Validate, ValidatesRequest, invalid};
+use laravel::validation::{Valid, Validate, ValidatesRequest};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -70,10 +70,7 @@ impl ValidatesRequest for Credentials {
 }
 
 async fn issue(auth: Auth<User>, Valid(form): Valid<Credentials>) -> laravel::Result<Json<Value>> {
-    let Some(user) = auth.validate(&form.email, &form.password).await? else {
-        invalid!(email => "These credentials do not match our records.");
-    };
-
+    let user = auth.validate(&form.email, &form.password).await?;
     let token = PersonalAccessToken::create(&user, "iPhone").await?;
 
     Ok(Json(json!({ "token": token.plain_text() })))
@@ -371,7 +368,10 @@ async fn scopes_limit_what_a_token_may_do() -> laravel::Result<()> {
         .token(&reader)
         .await
         .assert_forbidden()
-        .assert_header_missing("www-authenticate")
+        .assert_header(
+            "www-authenticate",
+            r#"Bearer error="insufficient_scope", scope="orders:create orders:admin""#,
+        )
         .assert_see("Invalid scope provided.");
     app.get("/api/orders").token(&admin).await.assert_forbidden();
     app.post("/api/orders").token(&admin).await.assert_ok();
@@ -380,6 +380,139 @@ async fn scopes_limit_what_a_token_may_do() -> laravel::Result<()> {
 
     app.get("/api/can-cancel").token(&reader).await.assert_see("false");
     app.get("/api/can-cancel").token(&admin).await.assert_see("true");
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn routes_without_a_group_or_session_accept_tokens() -> laravel::Result<()> {
+    let (app, taylor, _) = with_users(configure().with_routing(|routing, _| {
+        routing.api(|route| {
+            route
+                .post("/session", me)
+                .middleware(laravel::session::StartSession)
+                .middleware(Authenticate);
+        });
+        routing.routes(|route| {
+            route.post("/rpc/user", me).middleware(Authenticate);
+            route
+                .post("/rpc/session", me)
+                .middleware(laravel::session::StartSession)
+                .middleware(Authenticate);
+            route
+                .post("/rpc/orders", me)
+                .middleware(RequireScopes::all(["orders:read", "orders:create"]));
+            route
+                .post("/rpc/quoted", me)
+                .middleware(RequireScopes::all(["orders:read", r#"say "hi""#]));
+        });
+    }))
+    .await?;
+    let admin = token_for(&app, &taylor, &["orders:read", "orders:create"]).await?;
+    let reader = token_for(&app, &taylor, &["orders:read"]).await?;
+
+    app.post("/rpc/user")
+        .token(&reader)
+        .await
+        .assert_ok()
+        .assert_see(&taylor.email)
+        .assert_header_missing("set-cookie");
+    app.post("/rpc/user")
+        .await
+        .assert_unauthorized()
+        .assert_header("www-authenticate", "Bearer");
+    app.post("/rpc/session")
+        .token(&reader)
+        .await
+        .assert_unauthorized()
+        .assert_header_missing("www-authenticate");
+    app.post("/api/session")
+        .token(&reader)
+        .await
+        .assert_unauthorized()
+        .assert_header_missing("www-authenticate");
+    app.post("/rpc/orders").token(&admin).await.assert_ok();
+    app.post("/rpc/orders")
+        .token(&reader)
+        .await
+        .assert_forbidden()
+        .assert_header(
+            "www-authenticate",
+            r#"Bearer error="insufficient_scope", scope="orders:read orders:create""#,
+        );
+    app.post("/rpc/orders")
+        .await
+        .assert_unauthorized()
+        .assert_header("www-authenticate", r#"Bearer scope="orders:read orders:create""#);
+    app.post("/rpc/orders")
+        .token("invalid")
+        .await
+        .assert_unauthorized()
+        .assert_header(
+            "www-authenticate",
+            r#"Bearer error="invalid_token", scope="orders:read orders:create""#,
+        );
+    app.post("/rpc/quoted")
+        .await
+        .assert_unauthorized()
+        .assert_header("www-authenticate", "Bearer");
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_request_guards_scopes_limit_its_user() -> laravel::Result<()> {
+    struct ApiKeys;
+    struct AdminKeys;
+
+    impl laravel::auth::RequestGuard for ApiKeys {
+        type User = User;
+
+        async fn user(&self, request: &mut Request) -> laravel::Result<Option<User>> {
+            let scopes: Scopes = ["orders:read"].into_iter().collect();
+            request.extensions_mut().insert(scopes);
+
+            User::find(1).await
+        }
+    }
+
+    impl laravel::auth::RequestGuard for AdminKeys {
+        type User = User;
+
+        async fn user(&self, _: &mut Request) -> laravel::Result<Option<User>> {
+            User::find(1).await
+        }
+    }
+
+    let (app, ..) = with_users(
+        configure()
+            .with_services(|services| {
+                services.instance(ApiKeys);
+                services.instance(AdminKeys);
+            })
+            .with_routing(|routing, _| {
+                routing.api(|route| {
+                    route.middleware(Authenticate::via::<ApiKeys>()).group(|route| {
+                        route.get("/keys/can-cancel", can_cancel);
+                        route
+                            .post("/keys/orders", || async { "created" })
+                            .middleware(RequireScopes::all(["orders:create"]));
+                        route
+                            .post("/keys/admin/orders", || async { "created" })
+                            .middleware(Authenticate::via::<AdminKeys>())
+                            .middleware(RequireScopes::all(["orders:create"]));
+                    });
+                });
+            }),
+    )
+    .await?;
+
+    app.post("/api/keys/orders")
+        .await
+        .assert_forbidden()
+        .assert_header_missing("www-authenticate");
+    app.get("/api/keys/can-cancel").await.assert_see("false");
+    app.post("/api/keys/admin/orders").await.assert_ok();
 
     Ok(())
 }
@@ -477,7 +610,11 @@ async fn tests_act_as_a_user_with_every_scope_or_only_some() -> laravel::Result<
         .acting_as(&taylor)
         .with_scopes(["orders:create"])
         .await
-        .assert_forbidden();
+        .assert_forbidden()
+        .assert_header(
+            "www-authenticate",
+            r#"Bearer error="insufficient_scope", scope="orders:read""#,
+        );
     app.get("/api/can-cancel")
         .acting_as(&taylor)
         .with_scopes(["orders:read"])
@@ -860,7 +997,6 @@ async fn user_token_can_works_in_policies_for_tokens_sessions_and_tests() -> lar
     let read_only = token_for(&app, &taylor, &["orders:read"]).await?;
     let writable = token_for(&app, &taylor, &["orders:update"]).await?;
 
-    // Token with scope and matching owner succeeds; missing scope or wrong owner fails...
     app.post(format!("/api/orders/{}", taylor.id))
         .token(&writable)
         .await
@@ -874,7 +1010,6 @@ async fn user_token_can_works_in_policies_for_tokens_sessions_and_tests() -> lar
         .await
         .assert_forbidden();
 
-    // Browser session passes user.token_can(..) while still enforcing ownership...
     let session = log_in_on_the_web(&app, &taylor).await;
     app.post(format!("/api/orders/{}", taylor.id))
         .with_cookies_from(&session)
@@ -885,7 +1020,6 @@ async fn user_token_can_works_in_policies_for_tokens_sessions_and_tests() -> lar
         .await
         .assert_forbidden();
 
-    // Test acting_as with_scopes respects user.token_can(..)...
     app.post(format!("/api/orders/{}", taylor.id))
         .acting_as(&taylor)
         .with_scopes(["orders:read"])
