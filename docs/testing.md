@@ -1393,6 +1393,16 @@ An assertion that something is missing passes right away, even when a request is
 page.click("Refresh").wait_for_network_idle().assert_dont_see("Failed").await;
 ```
 
+Assertions outside the page, like `app.assert_database_has` or a fake's `assert_sent`, check once and don't wait. When a click saves with JavaScript, the request may still be running when the click returns, so `assert_not_sent` or `assert_database_missing` could pass too early. First wait for the page to show that the request finished:
+
+```rust
+let mail = mail::fake();
+
+page.click("Invite").assert_see("Invitation sent").await;
+
+mail.assert_sent::<Invitation>();
+```
+
 <a name="interacting-with-the-page"></a>
 ### Interacting with the page
 
