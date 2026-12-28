@@ -4,7 +4,7 @@
 
 ### Added
 
-* Errors sent to [Laravel Cloud](docs/errors.md#reporting-errors) from requests and jobs now include the ID of the logged-in user.
+* Errors sent to [Laravel Cloud](docs/errors.md#reporting-errors) from requests and jobs now include the ID of the logged-in user. [#1642](https://github.com/laravel/rust-framework/pull/1642)
 
 ## [v0.7.0](https://github.com/laravel/rust-framework/compare/v0.6.0...v0.7.0) - 2026-12-26
 
