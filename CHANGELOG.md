@@ -2,10 +2,6 @@
 
 ## [Unreleased](https://github.com/laravel/rust-framework/compare/v0.7.0...0.x)
 
-### Added
-
-* Request errors sent to [Laravel Cloud](docs/errors.md#reporting-errors) now include the request's input and the details of its uploaded files when request payload capture is on, with fields such as `password` redacted. [#1638](https://github.com/laravel/rust-framework/pull/1638)
-
 ## [v0.7.0](https://github.com/laravel/rust-framework/compare/v0.6.0...v0.7.0) - 2026-12-26
 
 Before you upgrade, read the [upgrade guide](docs/upgrade.md#v0-7-0). If your environment sets `ASSET_URL`, your pages now load their assets from it.
