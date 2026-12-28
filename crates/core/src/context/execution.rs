@@ -41,7 +41,7 @@ pub enum Execution {
     ScheduledTask(ScheduledTask),
 }
 
-/// A run of a scheduled task. The scheduler passes it to the process it starts for the task.
+/// The scheduler passes this as JSON to the process it starts for the task.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct ScheduledTask {
     pub cloud_trace_id: String,
@@ -79,16 +79,15 @@ impl Execution {
     }
 }
 
-/// Holds the [`ScheduledTask`] as JSON in a process that the scheduler started.
 const TASK_ENV: &str = "LARAVEL_CLOUD_SCHEDULED_TASK";
 
-/// Names the file that the process writes to once it reports why its command failed. The exit
-/// status can't say so, because a command may also return a failing status without an error.
+/// Names a file that the command's process writes to once it reports its error. The exit status
+/// can't say so, because a command may also return a failing status without an error.
 const REPORTED_ENV: &str = "LARAVEL_CLOUD_SCHEDULED_TASK_REPORTED";
 
 impl ScheduledTask {
-    /// Makes `context`, which is about to run a command, part of the scheduled task that runs the
-    /// command: the caller's in tests, or else the one that the scheduler passed to this process.
+    /// Tests run a scheduled command in the scheduler's own process, where the task is the enclosing
+    /// execution. Otherwise, the task comes from the environment.
     pub fn continue_in(context: &Context) {
         if context.config().cloud.error_monitoring.is_none() {
             return;
@@ -112,11 +111,10 @@ impl ScheduledTask {
         std::iter::once((TASK_ENV, task.into())).chain(reported).collect()
     }
 
-    /// Records that a command reported its own failure, so the scheduler doesn't report it again.
     pub fn mark_command_reported(&self) {
         self.command_reported.store(true, Ordering::Relaxed);
         if let Some(path) = std::env::var_os(REPORTED_ENV) {
-            // Doesn't create the file, because the scheduler has deleted it if it's gone...
+            // Unlike `fs::write`, this doesn't recreate a file that the scheduler has deleted...
             let file = std::fs::OpenOptions::new().write(true).open(path);
             let _ = file.and_then(|mut file| file.write_all(b"1"));
         }

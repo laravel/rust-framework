@@ -557,8 +557,7 @@ pub trait CommandsInternals {
     /// [`run`](Self::run) never records it.
     fn record(&self, program: OsString, arguments: Vec<OsString>);
 
-    /// The command line that `arguments` form, without the binary's name, and with the values of the
-    /// `redacts` fields hidden. `None` when they don't parse, since nothing then says which are secrets.
+    /// `None` when `arguments` don't parse, since nothing then says which values are secrets.
     fn redacted_line(&self, arguments: Vec<OsString>, redacts: &[String]) -> Option<String>;
 
     /// Parse `arguments` and execute the matched command.
