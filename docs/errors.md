@@ -414,12 +414,6 @@ Laravel captures backtraces only for `5xx` failures and caught panics, skips `4x
 
 On Laravel Cloud, turning on error monitoring for an environment sets the `LARAVEL_CLOUD_ERROR_MONITORING` variable, which turns `capture_backtraces` on without any change to your application. It also sends every reported failure to the environment's Issues page, with its stack trace and what was running: a request's method, URL, route, and headers, or a command's name and command line.
 
-If you also turn on request payload capture, reports from requests include the input that Laravel had read before the failure and each uploaded file's name, type, and size, but never the files' contents. Laravel reads URL-encoded `POST` forms itself to look for [`_method`](routing.md#form-method-spoofing), so a report includes their input even if your handler never used it. Any other request that fails before something reads its body sends no input.
-
-Laravel redacts the fields you list for the environment at any depth of the input, along with everything inside them. Names must match exactly, so listing `token` doesn't redact `api_token`. [`Password`](hashing.md#password-fields) fields are also redacted, but only once the request has been validated, so list their names too. If a middleware masks a field with [`transform_input`](requests.md#transforming-input), list that field as well, because a failure before the input is used reports the original value.
-
-A report leaves out input beyond 256 KB or about 4,000 values. It also sends no input when the body is a single JSON value, such as a string, or is JSON sent with a form's content type, because Laravel couldn't tell which parts to redact.
-
 <a name="ignoring-errors-by-type"></a>
 ### Ignoring errors by type
 
