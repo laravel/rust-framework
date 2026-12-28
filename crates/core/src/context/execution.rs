@@ -86,8 +86,8 @@ const TASK_ENV: &str = "__LARAVEL_SCHEDULED_TASK";
 const REPORTED_ENV: &str = "__LARAVEL_SCHEDULED_TASK_REPORTED";
 
 impl ScheduledTask {
-    /// Tests run a scheduled command in the scheduler's own process, where the task is the enclosing
-    /// execution. Otherwise, the task comes from the environment.
+    /// The task comes from the environment, except in tests, which run a scheduled command inside the
+    /// scheduler's process.
     pub fn continue_in(context: &Context) {
         if context.config().cloud.error_monitoring.is_none() {
             return;

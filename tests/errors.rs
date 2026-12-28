@@ -1936,6 +1936,10 @@ fn a_scheduled_process_reports_its_own_error_and_the_scheduler_reports_only_what
                 .shell(process("reports:send --without-error"))
                 .name("without an error")
                 .blocking();
+            schedule
+                .shell(format!("{}; kill -KILL $$", process("reports:send")))
+                .name("killed after an error")
+                .blocking();
         })
         .create();
     runtime.block_on(async {
@@ -1944,17 +1948,33 @@ fn a_scheduled_process_reports_its_own_error_and_the_scheduler_reports_only_what
             .await;
     });
 
-    let mut events = received(&lines, 3);
-    events.sort_by_key(|event| event["execution_context"]["name"].to_string());
+    let mut events = received(&lines, 5);
+    events.sort_by_key(|event| {
+        (
+            event["execution_context"]["name"].to_string(),
+            event["message"].to_string(),
+        )
+    });
     assert_eq!(
-        events.iter().map(|event| &event["message"]).collect::<Vec<_>>(),
-        ["no recipients", "the process exited with status 3", "the last error"]
+        events
+            .iter()
+            .map(|event| (
+                event["execution_context"]["name"].as_str(),
+                event["message"].as_str().unwrap()
+            ))
+            .collect::<Vec<_>>(),
+        [
+            (Some("killed after an error"), "no recipients"),
+            (Some("killed after an error"), "the process exited with a signal"),
+            (Some("with an error"), "no recipients"),
+            (Some("without an error"), "the process exited with status 3"),
+            (None, "the last error"),
+        ]
     );
-    for event in &events[..2] {
+    for event in &events[..4] {
         assert_eq!(event["execution_type"], "scheduled_task", "{event:#}");
     }
-    let failed = &events[0];
-    assert_eq!(failed["execution_context"]["name"], "with an error");
+    let failed = &events[2];
     assert_eq!(failed["trace"][0]["file"], "tests/errors.rs", "{failed:#}");
 }
 

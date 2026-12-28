@@ -639,8 +639,9 @@ impl Task {
                 if code != Some(0) {
                     let error = crate::Error::from(ProcessExited(code));
                     let execution = Execution::enclosing();
-                    if !matches!(execution.as_deref(), Some(Execution::ScheduledTask(task)) if task.command_reported.load(Ordering::Relaxed))
-                    {
+                    let reported = matches!(execution.as_deref(), Some(Execution::ScheduledTask(task)) if task.command_reported.load(Ordering::Relaxed));
+                    // The error that the command reported may explain its status, but never a signal...
+                    if code.is_none() || !reported {
                         Context::expect("scheduled process failure").report_rendered(&error);
                     }
                     result.error = Some(error);
