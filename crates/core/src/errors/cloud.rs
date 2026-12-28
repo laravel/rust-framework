@@ -12,7 +12,7 @@ use serde_json::{Map, Value, json};
 
 use crate::config::Config;
 use crate::config::cloud::ErrorMonitoring;
-use crate::context::execution::Execution;
+use crate::context::execution::{Execution, ScheduledTask};
 use crate::context::{Context, Internals as _, RequestState};
 use crate::error::{Error, Frame};
 use crate::foundation::cloud::Socket;
@@ -137,6 +137,27 @@ impl CloudReporter {
                         "queue": queue,
                         "attempt": attempt,
                         "attempt_id": attempt_id,
+                    });
+                }
+                Execution::ScheduledTask(ScheduledTask {
+                    started_at,
+                    name,
+                    cron,
+                    repeat_seconds,
+                    without_overlapping,
+                    on_one_runner,
+                    ..
+                }) => {
+                    event["execution_type"] = "scheduled_task".into();
+                    event["execution_context"] = json!({
+                        "timestamp": timestamp(*started_at),
+                        "name": name,
+                        "cron": cron,
+                        // The scheduler evaluates every cron expression in UTC...
+                        "timezone": "UTC",
+                        "repeat_seconds": repeat_seconds,
+                        "without_overlapping": without_overlapping,
+                        "on_one_server": on_one_runner,
                     });
                 }
             }

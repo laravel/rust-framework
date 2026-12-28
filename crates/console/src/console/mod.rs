@@ -276,6 +276,7 @@ fn record(context: &Context, root: &clap::Command, matches: &clap::ArgMatches) {
         let id = config.cloud.command_uuid.as_deref();
         let id = id.and_then(|id| id.strip_prefix("comm-").unwrap_or(id).parse().ok());
 
+        // Changes nothing for a scheduled command, whose context already runs the task...
         let _ = context
             .local::<execution::Running>()
             .0
@@ -556,6 +557,10 @@ pub trait CommandsInternals {
     /// [`run`](Self::run) never records it.
     fn record(&self, program: OsString, arguments: Vec<OsString>);
 
+    /// The command line that `arguments` form, without the binary's name, and with the values of the
+    /// `redacts` fields hidden. `None` when they don't parse, since nothing then says which are secrets.
+    fn redacted_line(&self, arguments: Vec<OsString>, redacts: &[String]) -> Option<String>;
+
     /// Parse `arguments` and execute the matched command.
     ///
     /// # Errors
@@ -631,6 +636,15 @@ impl CommandsInternals for Commands {
         if let Ok(matches) = root.try_get_matches_from_mut(std::iter::once(program).chain(arguments)) {
             record(&Context::expect("console command execution"), &root, &matches);
         }
+    }
+
+    fn redacted_line(&self, arguments: Vec<OsString>, redacts: &[String]) -> Option<String> {
+        let mut root = arguments::with_local_verbosity(self.definition());
+        let input = std::iter::once(OsString::from("app")).chain(arguments);
+        let matches = root.try_get_matches_from_mut(input).ok()?;
+        let line = arguments::command_line(&root, &matches, redacts);
+
+        line.strip_prefix("app ").map(str::to_owned)
     }
 
     async fn run(&self, program: OsString, arguments: Vec<OsString>, console: &mut Console) -> Result<u8> {

@@ -1795,22 +1795,167 @@ async fn a_command_whose_application_fails_to_boot_reaches_laravel_cloud_with_it
     assert_eq!(event["execution_context"]["command"], "app orders:import may.csv");
 }
 
+async fn warm_the_cache() {
+    panic!("the cache is cold");
+}
+
 #[tokio::test]
-async fn work_that_a_command_runs_in_a_context_of_its_own_doesnt_report_as_the_command() {
-    let (app, lines) = monitored("{}");
+async fn laravel_cloud_receives_each_scheduled_task_failure_once_with_its_task() {
+    let (app, lines) = monitored(r#"{"redact_command_input_fields":["api_token"]}"#);
     let app = app
+        .with_commands(|commands, _| {
+            commands.add::<ImportOrders>();
+        })
         .with_schedule(|schedule, _| {
             schedule
                 .call(|| async { Err::<(), _>(laravel::Error::from(std::io::Error::other("no backup disk"))) })
-                .every_minute();
+                .name("backup")
+                .blocking()
+                .without_overlapping();
+            schedule.call(warm_the_cache).name("warm").blocking().on_one_runner();
+            schedule
+                .call(|| async {})
+                .name("prune")
+                .blocking()
+                .when(|| async { Err::<bool, _>(laravel::Error::from(std::io::Error::other("no replica"))) });
+            schedule
+                .command("orders:import 'may orders.csv' --api-token=sesame")
+                .blocking();
+            schedule.command("orders:import june.csv").name("June").blocking();
+            schedule.command("orders:import --api-tokn=sesame").blocking();
         })
         .create();
 
     app.command("schedule:run").await.assert_failed();
+    app.scope(async || laravel::report(std::io::Error::other("the last error")))
+        .await;
 
-    let event = &received(&lines, 1)[0];
-    assert_eq!(event["message"], "no backup disk");
-    assert_eq!(event["execution_type"], json!(null), "{event:#}");
+    let events = received(&lines, 9);
+    let may = "orders:import 'may orders.csv' --api-token=[6 bytes redacted]";
+    assert_eq!(
+        events
+            .iter()
+            .map(|event| (
+                event["message"].as_str().unwrap().rsplit(": ").next().unwrap(),
+                &event["execution_context"]["name"],
+            ))
+            .collect::<Vec<_>>(),
+        [
+            ("no backup disk", &json!("backup")),
+            ("the cache is cold", &json!("warm")),
+            ("no replica", &json!("prune")),
+            ("one order skipped", &json!(may)),
+            ("the file is empty", &json!(may)),
+            ("one order skipped", &json!("orders:import june.csv")),
+            ("the file is empty", &json!("orders:import june.csv")),
+            // Laravel can't tell which of the invalid arguments are secrets...
+            ("the process exited with status 2", &json!("orders:import")),
+            ("the last error", &json!(null)),
+        ]
+    );
+    for event in &events[..8] {
+        assert_eq!(event["execution_type"], "scheduled_task", "{event:#}");
+    }
+    assert_eq!(events[3]["trace_id"], events[4]["trace_id"]);
+    assert_ne!(events[4]["trace_id"], events[5]["trace_id"]);
+
+    let backup = &events[0]["execution_context"];
+    assert_eq!(
+        *backup,
+        json!({
+            "timestamp": backup["timestamp"].as_str().unwrap(),
+            "name": "backup",
+            "cron": "* * * * *",
+            "timezone": "UTC",
+            "repeat_seconds": null,
+            "without_overlapping": true,
+            "on_one_server": false,
+        })
+    );
+    assert_eq!(events[1]["execution_context"]["without_overlapping"], false);
+    assert_eq!(events[1]["execution_context"]["on_one_server"], true);
+}
+
+#[derive(clap::Parser)]
+#[command(name = "reports:send")]
+struct SendReports {
+    #[arg(long)]
+    without_error: bool,
+}
+
+#[laravel::console::command]
+impl SendReports {
+    async fn handle(self) -> laravel::Result<u8> {
+        if self.without_error {
+            return Ok(3);
+        }
+
+        Err(std::io::Error::other("no recipients").into())
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_scheduled_process_reports_its_own_error_and_the_scheduler_reports_only_what_it_couldnt() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+
+    // The scheduler runs this test again as the application's process...
+    if let Ok(socket) = std::env::var("LARAVEL_TEST_SCHEDULED_PROCESS_SOCKET") {
+        let command = std::env::var("LARAVEL_TEST_SCHEDULED_PROCESS_COMMAND").unwrap();
+        let app = Application::configure()
+            .replace_env(Env::from_iter([
+                ("LARAVEL_CLOUD_LOG_SOCKET", socket.as_str()),
+                ("LARAVEL_CLOUD_ERROR_MONITORING", "{}"),
+            ]))
+            .with_commands(|commands, _| {
+                commands.add::<SendReports>();
+            })
+            .create();
+        let code = if command.contains("--without-error") { 3 } else { 1 };
+        runtime.block_on(async {
+            app.command(command.as_str()).await.assert_exit_code(code);
+        });
+        drop(app);
+        std::process::exit(code.into());
+    }
+
+    let (app, lines) = monitored("{}");
+    let app = app
+        .with_schedule(|schedule, config| {
+            let process = |command: &str| {
+                format!(
+                    "LARAVEL_TEST_SCHEDULED_PROCESS_SOCKET='{}' LARAVEL_TEST_SCHEDULED_PROCESS_COMMAND='{command}' \
+                     '{}' --exact \
+                     errors::a_scheduled_process_reports_its_own_error_and_the_scheduler_reports_only_what_it_couldnt",
+                    config.cloud.socket,
+                    std::env::current_exe().unwrap().display(),
+                )
+            };
+            schedule.shell(process("reports:send")).name("with an error").blocking();
+            schedule
+                .shell(process("reports:send --without-error"))
+                .name("without an error")
+                .blocking();
+        })
+        .create();
+    runtime.block_on(async {
+        app.command("schedule:run").await.assert_failed();
+        app.scope(async || laravel::report(std::io::Error::other("the last error")))
+            .await;
+    });
+
+    let mut events = received(&lines, 3);
+    events.sort_by_key(|event| event["execution_context"]["name"].to_string());
+    assert_eq!(
+        events.iter().map(|event| &event["message"]).collect::<Vec<_>>(),
+        ["no recipients", "the process exited with status 3", "the last error"]
+    );
+    for event in &events[..2] {
+        assert_eq!(event["execution_type"], "scheduled_task", "{event:#}");
+    }
+    let failed = &events[0];
+    assert_eq!(failed["execution_context"]["name"], "with an error");
+    assert_eq!(failed["trace"][0]["file"], "tests/errors.rs", "{failed:#}");
 }
 
 #[cfg(feature = "database-sqlite")]
