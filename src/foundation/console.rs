@@ -1902,7 +1902,7 @@ mod tests {
         let event: serde_json::Value = serde_json::from_str(&line).unwrap();
         assert_eq!(event["message"], "no metrics");
         assert_eq!(event["execution_type"], "command");
-        assert_eq!(event["execution_context"]["command"], "app orders:watch");
+        assert_eq!(event["execution_context"]["command"], "orders:watch");
     }
 
     #[tokio::test]

@@ -1753,18 +1753,18 @@ async fn laravel_cloud_receives_command_errors_and_panics_with_their_redacted_co
             (
                 "one order skipped",
                 true,
-                "app orders:import 'may orders.csv' --api-token=[6 bytes redacted] --dry-run"
+                "orders:import 'may orders.csv' --api-token=[6 bytes redacted] --dry-run"
             ),
             (
                 "the file is empty",
                 false,
-                "app orders:import 'may orders.csv' --api-token=[6 bytes redacted] --dry-run"
+                "orders:import 'may orders.csv' --api-token=[6 bytes redacted] --dry-run"
             ),
-            ("one order skipped", true, "app orders:import june.csv --interrupt"),
+            ("one order skipped", true, "orders:import june.csv --interrupt"),
             (
                 "the import was interrupted",
                 false,
-                "app orders:import june.csv --interrupt"
+                "orders:import june.csv --interrupt"
             ),
         ]
     );
@@ -1792,7 +1792,7 @@ async fn a_command_whose_application_fails_to_boot_reaches_laravel_cloud_with_it
 
     let event = &received(&lines, 1)[0];
     assert_eq!(event["execution_type"], "command", "{event:#}");
-    assert_eq!(event["execution_context"]["command"], "app orders:import may.csv");
+    assert_eq!(event["execution_context"]["command"], "orders:import may.csv");
 }
 
 async fn warm_the_cache() {

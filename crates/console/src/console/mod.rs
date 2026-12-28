@@ -638,12 +638,10 @@ impl CommandsInternals for Commands {
     }
 
     fn redacted_line(&self, arguments: Vec<OsString>, redacts: &[String]) -> Option<String> {
-        let mut root = arguments::with_local_verbosity(self.definition());
-        let input = std::iter::once(OsString::from("app")).chain(arguments);
-        let matches = root.try_get_matches_from_mut(input).ok()?;
-        let line = arguments::command_line(&root, &matches, redacts);
+        let mut root = arguments::with_local_verbosity(self.definition()).no_binary_name(true);
+        let matches = root.try_get_matches_from_mut(arguments).ok()?;
 
-        line.strip_prefix("app ").map(str::to_owned)
+        Some(arguments::command_line(&root, &matches, redacts))
     }
 
     async fn run(&self, program: OsString, arguments: Vec<OsString>, console: &mut Console) -> Result<u8> {

@@ -216,7 +216,7 @@ fn verbose_option() -> clap::Arg {
 /// The command line, rebuilt from what clap parsed rather than redacted in place, so it can't disagree
 /// with clap about which argument a value belongs to.
 pub(super) fn command_line(definition: &clap::Command, matches: &clap::ArgMatches, redacts: &[String]) -> String {
-    let mut line = vec![definition.get_bin_name().unwrap_or("app").to_owned()];
+    let mut line = Vec::new();
     let mut level = Some((definition, matches));
 
     while let Some((command, matches)) = level {
@@ -513,29 +513,29 @@ mod tests {
         };
 
         for (input, redacts, expected) in [
-            ("app keys", &[][..], "app keys"),
+            ("app keys", &[][..], "keys"),
             (
                 "app keys -k abc -o Ann --api-key defg",
                 &[],
-                "app keys --api-key=abc -o=Ann --api-key=defg",
+                "keys --api-key=abc -o=Ann --api-key=defg",
             ),
-            ("app -n keys -vv", &[], "app keys --no-interaction --verbose --verbose"),
-            ("app keys --force", &[], "app keys --force"),
-            ("app keys --force=x --disk s3", &[], "app keys --force=x --disk=s3"),
-            ("app keys -k abc", &["api_key"], "app keys --api-key=[3 bytes redacted]"),
-            ("app keys -k abc", &["API-KEY"], "app keys --api-key=[3 bytes redacted]"),
+            ("app -n keys -vv", &[], "keys --no-interaction --verbose --verbose"),
+            ("app keys --force", &[], "keys --force"),
+            ("app keys --force=x --disk s3", &[], "keys --force=x --disk=s3"),
+            ("app keys -k abc", &["api_key"], "keys --api-key=[3 bytes redacted]"),
+            ("app keys -k abc", &["API-KEY"], "keys --api-key=[3 bytes redacted]"),
             (
                 "app keys --credential a",
                 &["credential"],
-                "app keys --api-key=[1 byte redacted]",
+                "keys --api-key=[1 byte redacted]",
             ),
-            ("app keys -k abc", &["key"], "app keys --api-key=abc"),
+            ("app keys -k abc", &["key"], "keys --api-key=abc"),
             (
                 "app keys set abc defg",
                 &["secret"],
-                "app keys set [3 bytes redacted] [4 bytes redacted]",
+                "keys set [3 bytes redacted] [4 bytes redacted]",
             ),
-            ("app keys rotate --secret=abc", &["secret"], "app keys rotate"),
+            ("app keys rotate --secret=abc", &["secret"], "keys rotate"),
         ] {
             assert_eq!(line(input, redacts), expected, "{input} {redacts:?}");
         }
