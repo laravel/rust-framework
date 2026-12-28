@@ -160,6 +160,7 @@ pub(crate) struct ErasedGuestUser {
 
 impl<U: Authenticatable> RequestUser<U> {
     pub fn insert(extensions: &mut http::Extensions, user: U) {
+        remember_for_error_reporting(&user);
         Self::store(extensions, user, false);
     }
 
@@ -1249,6 +1250,13 @@ impl<U: Authenticatable> Auth<U> {
     }
 
     fn set_user(&self, user: Loaded<U>) {
+        match &user {
+            Loaded::NotYet | Loaded::Guest => {}
+            Loaded::User(user) | Loaded::Limited(user, _) => remember_for_error_reporting(&**user),
+            #[cfg(feature = "database")]
+            Loaded::Token(user, _) => remember_for_error_reporting(&**user),
+        }
+
         let replaced = std::mem::replace(&mut self.current().user, user);
         // Drop the replaced user after the lock, since the user type's `Drop` is application code...
         drop(replaced);
@@ -1429,6 +1437,10 @@ impl<'a, U: Authenticatable> IntoFuture for PendingAttempt<'a, U> {
     fn into_future(self) -> Self::IntoFuture {
         Box::pin(self.run())
     }
+}
+
+fn remember_for_error_reporting<U: Authenticatable>(user: &U) {
+    laravel_core::errors::cloud::remember_user(|| super::id_string(&user.auth_id()).ok());
 }
 
 /// The second factor's identity stays the same when the user consumes or replaces codes.

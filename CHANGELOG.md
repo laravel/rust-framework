@@ -2,6 +2,10 @@
 
 ## [Unreleased](https://github.com/laravel/rust-framework/compare/v0.7.0...0.x)
 
+### Added
+
+* Errors sent to [Laravel Cloud](docs/errors.md#reporting-errors) from requests and jobs now include the ID of the logged-in user.
+
 ## [v0.7.0](https://github.com/laravel/rust-framework/compare/v0.6.0...v0.7.0) - 2026-12-26
 
 Before you upgrade, read the [upgrade guide](docs/upgrade.md#v0-7-0). If your environment sets `ASSET_URL`, your pages now load their assets from it.

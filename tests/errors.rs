@@ -1873,6 +1873,297 @@ fn laravel_cloud_receives_an_error_reported_just_before_the_process_exits() {
     );
 }
 
+#[cfg(feature = "database-sqlite")]
+mod users {
+    use laravel::auth::{
+        Auth, Authenticatable, Authenticate, Authenticated, RememberToken, RequestGuard, UserProvider,
+    };
+    use laravel::config::database::ConnectionConfig;
+    use laravel::config::queue::DatabaseQueue;
+    use laravel::db;
+    use laravel::hash::PasswordHash;
+    use laravel::queue::{Queueable, job};
+
+    use super::*;
+    use crate::support::queue::{create_failed_table, create_table};
+
+    #[derive(Clone, Authenticatable)]
+    struct User {
+        id: u64,
+        password: Option<PasswordHash>,
+        remember_token: Option<RememberToken>,
+    }
+
+    impl User {
+        const fn new(id: u64) -> Self {
+            Self {
+                id,
+                password: None,
+                remember_token: None,
+            }
+        }
+    }
+
+    struct Users;
+
+    impl UserProvider for Users {
+        type User = User;
+
+        async fn find(&self, id: &u64) -> laravel::Result<Option<User>> {
+            Ok(Some(User::new(*id)))
+        }
+
+        async fn find_for_login(&self, _: &str) -> laravel::Result<Option<User>> {
+            Ok(None)
+        }
+
+        async fn update_password(&self, _: &User, _: &PasswordHash) -> laravel::Result<()> {
+            Ok(())
+        }
+
+        async fn update_remember_token(&self, _: &User, _: &str) -> laravel::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[derive(Clone, Authenticatable)]
+    struct Client {
+        id: String,
+        password: Option<PasswordHash>,
+        remember_token: Option<RememberToken>,
+    }
+
+    struct ClientKeys;
+
+    impl RequestGuard for ClientKeys {
+        type User = Client;
+
+        async fn user(&self, request: &mut Request) -> laravel::Result<Option<Client>> {
+            Ok(request.header("x-client").map(|id| Client {
+                id: id.to_owned(),
+                password: None,
+                remember_token: None,
+            }))
+        }
+    }
+
+    #[derive(Queueable)]
+    struct ShipOrder;
+
+    #[job(name = "orders.ship")]
+    impl ShipOrder {
+        async fn handle(self) -> laravel::Result<()> {
+            PrintLabel.dispatch().await?;
+            Err(std::io::Error::other("no courier").into())
+        }
+    }
+
+    #[derive(Queueable)]
+    struct PrintLabel;
+
+    #[job(name = "orders.label")]
+    impl PrintLabel {
+        async fn handle(self) {
+            panic!("the printer jammed");
+        }
+    }
+
+    #[derive(clap::Parser)]
+    #[command(name = "orders:ship")]
+    struct ShipOrders;
+
+    #[laravel::console::command]
+    impl ShipOrders {
+        async fn handle(self) -> laravel::Result<()> {
+            ShipOrder.dispatch().await?;
+            Err(std::io::Error::other("no orders").into())
+        }
+    }
+
+    fn failed() -> laravel::Result<()> {
+        Err(std::io::Error::other("no stock").into())
+    }
+
+    async fn shop(directory: &TempDir, app: ApplicationBuilder) -> Application {
+        let url = format!("sqlite://{}?mode=rwc", directory.join("shop.sqlite").display());
+        let app = app
+            .with_config(move |config, _| {
+                config.session.driver = laravel::config::session::Driver::Memory;
+                config.database.default = "primary".into();
+                config
+                    .database
+                    .connections
+                    .insert("primary".into(), ConnectionConfig::new(url));
+                config.queue.add_connection("database", DatabaseQueue::new());
+                config.queue.default = "database".into();
+            })
+            .with_services(|services| {
+                services.instance(Users);
+                services.instance(ClientKeys);
+            })
+            .with_auth(|auth, _| {
+                auth.session::<Users>();
+            })
+            .with_commands(|commands, _| {
+                commands.add::<ShipOrders>();
+            })
+            .with_routing(|routing, _| {
+                routing
+                    .web(|route: &mut Router| {
+                        route.get("/login/{id}", |auth: Auth<User>, Params(id): Params<u64>| async move {
+                            auth.login(&User::new(id)).await?;
+                            failed()
+                        });
+                        route.get("/account", |_: Authenticated<User>| async { failed() });
+                        route.get("/home", |auth: Auth<User>| async move {
+                            auth.user().await?;
+                            failed()
+                        });
+                        route.get("/about", || async { failed() });
+                        route.get("/logout", |auth: Auth<User>| async move {
+                            auth.logout().await?;
+                            failed()
+                        });
+                        route.get("/logout-current-device", |auth: Auth<User>| async move {
+                            auth.logout_current_device().await?;
+                            failed()
+                        });
+                        route.get("/ship", |auth: Auth<User>| async move {
+                            auth.user().await?;
+                            ShipOrder.dispatch().await.map(|_| "queued")
+                        });
+                        route.get("/ship-before-auth", |auth: Auth<User>| async move {
+                            ShipOrder.dispatch().await?;
+                            auth.user().await.map(|_| "queued")
+                        });
+                    })
+                    .api(|route: &mut Router| {
+                        route
+                            .get("/stock", || async { failed() })
+                            .middleware(Authenticate::via::<ClientKeys>());
+                    });
+            })
+            .create();
+        app.scope(async || {
+            let connection = db::default_connection()?;
+            for table in [
+                create_table(connection.driver()),
+                create_failed_table(connection.driver()),
+            ] {
+                connection.query(table).statement().await?;
+            }
+            Ok::<_, laravel::Error>(())
+        })
+        .await
+        .unwrap();
+
+        app
+    }
+
+    fn user_ids(events: &[serde_json::Value]) -> Vec<&serde_json::Value> {
+        events.iter().map(|event| &event["user_id"]).collect()
+    }
+
+    #[tokio::test]
+    async fn laravel_cloud_receives_the_user_that_a_request_authenticated() {
+        let directory = TempDir::new("cloud-users");
+        let (app, lines) = monitored("{}");
+        let app = shop(&directory, app).await;
+
+        let session = app.get("/login/7").await;
+        session.assert_internal_server_error();
+        for path in ["/account", "/home", "/about", "/logout"] {
+            app.get(path)
+                .with_cookies_from(&session)
+                .await
+                .assert_internal_server_error();
+        }
+        let session = app.get("/login/8").await;
+        app.get("/logout-current-device")
+            .with_cookies_from(&session)
+            .await
+            .assert_internal_server_error();
+        app.get("/home").await.assert_internal_server_error();
+        app.get("/api/stock")
+            .header("x-client", "acme")
+            .await
+            .assert_internal_server_error();
+
+        let events = received(&lines, 9);
+        assert_eq!(
+            user_ids(&events),
+            [
+                &json!("7"),
+                &json!("7"),
+                &json!("7"),
+                // The session has a user, but nothing loaded them...
+                &json!(null),
+                &json!("7"),
+                &json!("8"),
+                &json!("8"),
+                &json!(null),
+                &json!("acme"),
+            ]
+        );
+        for event in &events {
+            assert_eq!(event["laravel_context"], json!({}), "{event:#}");
+        }
+    }
+
+    #[tokio::test]
+    async fn laravel_cloud_receives_the_user_whose_request_dispatched_a_job() {
+        let directory = TempDir::new("cloud-job-users");
+        let (app, lines) = monitored("{}");
+        let app = shop(&directory, app).await;
+        let session = app.get("/login/7").await;
+
+        for path in ["/ship", "/ship-before-auth"] {
+            app.get(path).with_cookies_from(&session).await.assert_ok();
+            app.command("queue:work --stop-when-empty").await.assert_successful();
+        }
+        app.command("orders:ship").await.assert_failed();
+        app.command("queue:work --stop-when-empty").await.assert_successful();
+
+        let events = received(&lines, 8);
+        assert_eq!(
+            user_ids(&events),
+            [
+                &json!("7"),
+                // The order's job, and the label's job that it dispatched...
+                &json!("7"),
+                &json!("7"),
+                &json!(null),
+                &json!(null),
+                // The command, and then its jobs...
+                &json!(null),
+                &json!(null),
+                &json!(null),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn jobs_carry_no_user_while_laravel_cloud_doesnt_monitor_errors() {
+        let directory = TempDir::new("cloud-unmonitored-users");
+        let app = Application::configure().replace_env(Env::from_iter([(
+            "APP_KEY",
+            "base64:a2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2s=",
+        )]));
+        let app = shop(&directory, app).await;
+
+        let session = app.get("/login/7").await;
+        app.get("/ship").with_cookies_from(&session).await.assert_ok();
+
+        let payload: String = app
+            .scope(async || db::table("jobs").select(["payload"]).get::<(String,)>().await)
+            .await
+            .unwrap()
+            .remove(0)
+            .0;
+        assert!(!payload.contains("laravel_cloud_user_id"), "{payload}");
+    }
+}
+
 const CSP_NONCE: &str = "r4nd0m-n0nce";
 
 #[laravel::http::middleware]
