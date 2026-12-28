@@ -79,11 +79,11 @@ impl Execution {
     }
 }
 
-const TASK_ENV: &str = "LARAVEL_CLOUD_SCHEDULED_TASK";
+const TASK_ENV: &str = "__LARAVEL_SCHEDULED_TASK";
 
 /// Names a file that the command's process writes to once it reports its error. The exit status
 /// can't say so, because a command may also return a failing status without an error.
-const REPORTED_ENV: &str = "LARAVEL_CLOUD_SCHEDULED_TASK_REPORTED";
+const REPORTED_ENV: &str = "__LARAVEL_SCHEDULED_TASK_REPORTED";
 
 impl ScheduledTask {
     /// Tests run a scheduled command in the scheduler's own process, where the task is the enclosing
