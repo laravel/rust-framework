@@ -5,7 +5,7 @@
 ### Added
 
 * [Error monitoring on Laravel Cloud](docs/errors.md#reporting-errors) shows which job failed, with its name, ID, connection, queue, and attempt. [#1437](https://github.com/laravel/rust-framework/pull/1437)
-* Error monitoring on Laravel Cloud shows which [scheduled task](docs/scheduling.md) failed, with its name and schedule. A failing scheduled command sends one error instead of two.
+* Error monitoring on Laravel Cloud shows which [scheduled task](docs/scheduling.md) failed, with its name and schedule. A failing scheduled command sends one error instead of two. [#1641](https://github.com/laravel/rust-framework/pull/1641)
 
 ## [v0.7.0](https://github.com/laravel/rust-framework/compare/v0.6.0...v0.7.0) - 2026-12-26
 
