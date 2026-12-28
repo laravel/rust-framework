@@ -412,7 +412,7 @@ errors
 
 Laravel captures backtraces only for `5xx` failures and caught panics, skips `4xx` client errors, and keeps stack traces out of HTTP responses while `APP_DEBUG=false`. To include source file names and line numbers in release builds, add `debug = "line-tables-only"` under `[profile.release]` in your `Cargo.toml`.
 
-On Laravel Cloud, turning on error monitoring for an environment sets the `LARAVEL_CLOUD_ERROR_MONITORING` variable, which turns `capture_backtraces` on without any change to your application. It also sends every reported failure to the environment's Issues page, with its stack trace and what was running: a request's method, URL, route, and headers, a command's name and command line, a job's name, ID, connection, queue, and attempt, or a scheduled task's name and schedule. A job reports its error once, when it fails for good, and a job on the `sync` connection reports as the request, command, or scheduled task that dispatched it. A scheduled command reports as its task, named by its command line.
+On Laravel Cloud, enabling error monitoring for an environment automatically enables `capture_backtraces` and sends reported failures to the environment's Issues page along with their stack trace and execution context (HTTP request, console command, queued job, or scheduled task).
 
 <a name="ignoring-errors-by-type"></a>
 ### Ignoring errors by type
