@@ -414,8 +414,6 @@ Laravel captures backtraces only for `5xx` failures and caught panics, skips `4x
 
 On Laravel Cloud, turning on error monitoring for an environment sets the `LARAVEL_CLOUD_ERROR_MONITORING` variable, which turns `capture_backtraces` on without any change to your application. It also sends every reported failure to the environment's Issues page, with its stack trace and what was running: a request's method, URL, route, and headers, or a command's name and command line.
 
-Reports also include the ID of the user that the request authenticated, even if the user has since logged out. Laravel doesn't load the user to report an error, so a request that fails before anything asks for its user sends no ID. A [queued job](queues.md) sends the ID that its request had when it dispatched the job, and passes it on to the jobs that it dispatches.
-
 <a name="ignoring-errors-by-type"></a>
 ### Ignoring errors by type
 
