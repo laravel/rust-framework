@@ -807,53 +807,33 @@ impl Agent for RefundAgent {
 }
 
 #[tokio::test]
-async fn a_sub_agent_pauses_and_resumes_with_its_parent() -> Result<()> {
+async fn a_sub_agent_that_needs_approval_fails_the_parents_call() -> Result<()> {
     test_app()
         .scope(async || {
             let refunded = Arc::new(Mutex::new(Vec::new()));
-            let tools = || {
+            let billing = ai::tools::agent("billing", "Handle refunds.", {
                 let refunded = Arc::clone(&refunded);
-                ai::tools![ai::tools::agent("billing", "Handle refunds.", move || {
-                    RefundAgent {
-                        threshold_cents: 0,
-                        refunded: Arc::clone(&refunded),
-                    }
-                })]
-            };
-            let refund = Reply::call("issue_refund", json!({ "order_id": 42, "amount_cents": 12_000 }));
+                move || RefundAgent {
+                    threshold_cents: 0,
+                    refunded: Arc::clone(&refunded),
+                }
+            });
             let _fake = ai::fake()
-                .script::<SupportAgent>([Reply::call("billing", json!({ "prompt": "Refund order 42" }))])
-                .reply::<SupportAgent>("Done.")
-                .script::<RefundAgent>([refund.clone()])
-                .script::<RefundAgent>([refund])
-                .reply::<RefundAgent>("Refunded once.");
+                .script::<SupportAgent>([
+                    Reply::call("billing", json!({ "prompt": "Refund order 42" })),
+                    Reply::text("I couldn't refund that order."),
+                ])
+                .script::<RefundAgent>([Reply::call(
+                    "issue_refund",
+                    json!({ "order_id": 42, "amount_cents": 12_000 }),
+                )]);
 
-            let paused = SupportAgent::default().prompt("Refund order 42").tools(tools()).await?;
-            assert!(paused.is_awaiting_approval());
-            assert!(paused.steps[0].tool_results.is_empty());
-            assert_eq!(paused.pending_approvals[0].tool, "issue_refund");
+            let response = SupportAgent::default().prompt("Refund order 42").tool(billing).await?;
+
+            assert!(!response.is_awaiting_approval());
+            assert!(response.steps[0].tool_results[0].failed);
+            assert_eq!(response.output, "I couldn't refund that order.");
             assert!(refunded.lock().unwrap().is_empty());
-
-            let first = &paused.pending_approvals[0].id;
-            let edited = Decisions::edit(first, json!({ "order_id": 42, "amount_cents": 5_000 }));
-            let again = SupportAgent::default()
-                .resume_approvals(paused.messages, edited)
-                .tools(tools())
-                .await?;
-            assert!(again.is_awaiting_approval());
-            assert_ne!(&again.pending_approvals[0].id, first);
-
-            let rejected = Decisions::reject(&again.pending_approvals[0].id, "Duplicate refund.");
-            let done = SupportAgent::default()
-                .resume_approvals(again.messages, rejected)
-                .tools(tools())
-                .await?;
-            assert_eq!(*refunded.lock().unwrap(), [(42, 5_000)]);
-            assert_eq!(done.output, "Done.");
-            let results: Vec<_> = done.messages.iter().flat_map(Message::tool_results_iter).collect();
-            assert_eq!(results.len(), 1);
-            assert_eq!(results[0].id, paused.steps[0].tool_calls[0].id);
-            assert_eq!(results[0].output, ToolOutput::Text("Refunded once.".into()));
             Ok(())
         })
         .await
@@ -9418,87 +9398,6 @@ async fn a_disconnect_keeps_finished_tools_and_answers_interrupted_calls() -> Re
         assert!(results[0].failed);
         assert_eq!(results[1].id, calls[1].id);
         assert_eq!(results[1].output.as_text(), "pong");
-        Ok(())
-    })
-    .await
-}
-
-#[cfg(feature = "database-sqlite")]
-#[tokio::test]
-async fn a_disconnect_keeps_a_paused_sub_agent_awaiting_approval() -> Result<()> {
-    use laravel::db;
-
-    mod tables {
-        laravel::ai::tables!();
-    }
-
-    let app = Application::configure()
-        .for_testing(env!("CARGO_MANIFEST_DIR"))
-        .with_envs([("DATABASE_URL", "sqlite::memory:"), ("DB_MAX_CONNECTIONS", "1")])
-        .create();
-
-    app.scope(async || {
-        db::transaction(async |tx| tables::migrate(tx).await).await?;
-        let _fake = ai::fake()
-            .script::<AnonymousAgent>([Reply::calls(vec![
-                ("billing".into(), json!({ "prompt": "Refund order 42" })),
-                ("slow".into(), json!({})),
-            ])])
-            .script::<RefundAgent>([Reply::call(
-                "issue_refund",
-                json!({ "order_id": 42, "amount_cents": 12_000 }),
-            )]);
-        let slow_started = Arc::new(tokio::sync::Notify::new());
-        let started = Arc::clone(&slow_started);
-        let slow = Tool::dynamic("slow", "Wait.", json!({ "type": "object" }), move |_, _| {
-            started.notify_one();
-            std::future::pending()
-        });
-        let billing = ai::tools::agent("billing", "Handle refunds.", || RefundAgent {
-            threshold_cents: 0,
-            refunded: Arc::default(),
-        });
-        // Tools run one at a time, so billing has paused by the time the slow tool starts...
-        let mut stream = ai::prompt("Refund order 42")
-            .for_user(("users", 1))
-            .tool(billing)
-            .tool(slow)
-            .tool_call_concurrency(1)
-            .stream();
-        let rows = tokio::time::timeout(std::time::Duration::from_secs(2), async {
-            tokio::select! {
-                () = slow_started.notified() => {}
-                () = async { while stream.next().await.is_some() {} } => panic!("the stream finished early"),
-            }
-            drop(stream);
-
-            loop {
-                let rows: Vec<(String, String)> = db::table("agent_conversation_messages")
-                    .select(["payload", "status"])
-                    .order_by("id")
-                    .get()
-                    .await
-                    .unwrap();
-                if rows.len() == 3 {
-                    break rows;
-                }
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("the tool step was not saved");
-
-        let assistant: Message = serde_json::from_str(&rows[1].0).unwrap();
-        let tools: Message = serde_json::from_str(&rows[2].0).unwrap();
-        let calls: Vec<_> = assistant.tool_calls().collect();
-        let results: Vec<_> = tools.tool_results_iter().collect();
-        assert_eq!(rows[1].1, "awaiting_approval");
-        assert!(assistant.content.iter().any(
-            |part| matches!(part, ai::ContentPart::AgentPause { tool_call_id, .. } if *tool_call_id == calls[0].id)
-        ));
-        assert_eq!(results.len(), 1);
-        assert_eq!(results[0].id, calls[1].id);
-        assert!(results[0].failed);
         Ok(())
     })
     .await

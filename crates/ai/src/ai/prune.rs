@@ -148,8 +148,7 @@ fn tool_call_id(part: &ContentPart) -> Option<&str> {
     match part {
         ContentPart::ToolCall(call) => Some(&call.id),
         ContentPart::ToolResult(result) => Some(&result.id),
-        ContentPart::AgentPause { tool_call_id, .. }
-        | ContentPart::ToolApprovalRequest { tool_call_id, .. }
+        ContentPart::ToolApprovalRequest { tool_call_id, .. }
         | ContentPart::ToolApprovalResponse { tool_call_id, .. } => Some(tool_call_id),
         _ => None,
     }

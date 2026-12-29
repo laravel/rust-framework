@@ -1,7 +1,6 @@
 //! Typed streaming events, `ai::Stream<T>`, HTTP SSE / Vercel / AG-UI protocol adapters, and
 //! channel broadcasting.
 
-use std::borrow::Cow;
 use std::collections::HashSet;
 use std::fmt;
 use std::future::Future;
@@ -14,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::agent::Response;
-use super::message::{Citation, ContentPart, FinishReason, Usage};
+use super::message::{Citation, FinishReason, Usage};
 use super::step::Step;
 use super::tool::{PendingApproval, ToolCall, ToolResult};
 use crate::http::sse::{Event as SseEvent, EventStream};
@@ -143,26 +142,6 @@ pub enum Event<T = String> {
 }
 
 impl<T> Event<T> {
-    // Child history belongs in the server's resume state, never in an SSE or broadcast payload...
-    fn for_client(&self) -> Cow<'_, Self>
-    where
-        T: Clone,
-    {
-        if let Self::Finished(response) = self
-            && response.is_awaiting_approval()
-        {
-            let mut response = response.clone();
-            for message in &mut response.messages {
-                message
-                    .content
-                    .retain(|part| !matches!(part, ContentPart::AgentPause { .. }));
-            }
-            return Cow::Owned(Self::Finished(response));
-        }
-
-        Cow::Borrowed(self)
-    }
-
     /// Laravel SSE / broadcast event name for this event.
     #[must_use]
     pub fn event_name(&self) -> &'static str {
@@ -386,7 +365,7 @@ impl<T: Send + 'static> Stream<T> {
             let event = event?;
             let name = event.event_name();
             if !except.contains(&name) {
-                let payload = serde_json::to_value(event.for_client())?;
+                let payload = serde_json::to_value(&event)?;
                 pending_broadcast_channel(&channel).send_now(name, payload).await?;
             }
             if let Event::Finished(response) = event {
@@ -449,7 +428,7 @@ fn into_laravel_sse<T: Serialize + Clone + Send + 'static>(mut stream: Stream<T>
             match item {
                 Ok(event) => {
                     let name = event.event_name();
-                    let data = serde_json::to_string(&event.for_client()).unwrap_or_else(|_| "{}".to_owned());
+                    let data = serde_json::to_string(&event).unwrap_or_else(|_| "{}".to_owned());
                     if let Event::Finished(ref resp) = event {
                         final_response = Some(resp.clone());
                     }

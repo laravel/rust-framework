@@ -180,8 +180,8 @@ pub(crate) struct ConversationTarget {
 pub(crate) struct LoadedConversation {
     pub(crate) id: ConversationId,
     pub(crate) messages: Vec<Message>,
-    /// The latest assistant message's row ID if it paused for approval.
-    pub(crate) paused_message_id: Option<i64>,
+    /// Whether the latest assistant message paused for tool approval.
+    pub(crate) awaiting_approval: bool,
 }
 
 /// Default number of prior messages loaded when resuming a stored conversation.
@@ -294,7 +294,7 @@ pub(crate) async fn load_conversation(target: &ConversationTarget, max_messages:
         }
 
         let mut stored = crate::db::table("agent_conversation_messages")
-            .select(["id", "payload", "status"])
+            .select(["payload", "status"])
             .filter(crate::db::col("conversation_id").eq(id.as_str()))
             .order_by(crate::db::col("id").desc())
             .limit(max_messages.max(1) as u64)
@@ -303,12 +303,12 @@ pub(crate) async fn load_conversation(target: &ConversationTarget, max_messages:
         stored.reverse();
 
         let mut messages = Vec::with_capacity(stored.len());
-        let mut paused_message_id = None;
+        let mut awaiting_approval = false;
         for row in stored {
             let msg: Message = serde_json::from_str(&row.payload)
                 .map_err(|error| Error::msg(format!("stored conversation message isn't valid JSON: {error}")))?;
             if msg.role == super::message::Role::Assistant {
-                paused_message_id = (row.status == MessageStatus::AwaitingApproval.as_str()).then_some(row.id);
+                awaiting_approval = row.status == MessageStatus::AwaitingApproval.as_str();
             }
             messages.push(msg);
         }
@@ -326,13 +326,13 @@ pub(crate) async fn load_conversation(target: &ConversationTarget, max_messages:
         Ok(LoadedConversation {
             id: id.clone(),
             messages,
-            paused_message_id,
+            awaiting_approval,
         })
     } else {
         Ok(LoadedConversation {
             id: ConversationId::generate(),
             messages: Vec::new(),
-            paused_message_id: None,
+            awaiting_approval: false,
         })
     }
 }
@@ -550,14 +550,28 @@ pub(crate) async fn append_conversation_message(
 }
 
 #[cfg(feature = "database")]
-pub(crate) async fn update_paused_message(id: i64, message: &Message, status: MessageStatus) -> Result<()> {
-    crate::db::table("agent_conversation_messages")
-        .filter(crate::db::col("id").eq(id))
-        .update(crate::db::values! {
-            status: status.as_str(),
-            payload: serde_json::to_string(message)?,
-        })
+pub(crate) async fn mark_latest_assistant_status(id: &ConversationId, status: MessageStatus) -> Result<()> {
+    #[derive(crate::db::FromRow)]
+    struct IdRow {
+        id: i64,
+    }
+
+    let latest = crate::db::table("agent_conversation_messages")
+        .select(["id"])
+        .filter(crate::db::col("conversation_id").eq(id.as_str()))
+        .filter(crate::db::col("role").eq("assistant"))
+        .order_by(crate::db::col("id").desc())
+        .first::<IdRow>()
         .await?;
+
+    if let Some(row) = latest {
+        crate::db::table("agent_conversation_messages")
+            .filter(crate::db::col("id").eq(row.id))
+            .update(crate::db::values! {
+                status: status.as_str(),
+            })
+            .await?;
+    }
 
     Ok(())
 }
@@ -574,7 +588,6 @@ struct ConversationRow {
 #[cfg(feature = "database")]
 #[derive(Debug, crate::db::FromRow)]
 struct StoredMessageRow {
-    id: i64,
     payload: String,
     status: String,
 }
@@ -616,6 +629,6 @@ pub(crate) async fn append_conversation_message(
 }
 
 #[cfg(not(feature = "database"))]
-pub(crate) async fn update_paused_message(_id: i64, _message: &Message, _status: MessageStatus) -> Result<()> {
+pub(crate) async fn mark_latest_assistant_status(_id: &ConversationId, _status: MessageStatus) -> Result<()> {
     Ok(())
 }
