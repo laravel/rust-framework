@@ -959,6 +959,66 @@ async fn answering_a_tool_approval_completes_the_paused_assistant_message() -> R
     .await
 }
 
+#[cfg(feature = "database-sqlite")]
+#[tokio::test]
+async fn a_paused_tool_call_survives_a_late_reply() -> Result<()> {
+    mod tables {
+        laravel::ai::tables!();
+    }
+
+    let app = Application::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_envs([("DATABASE_URL", "sqlite::memory:"), ("DB_MAX_CONNECTIONS", "1")])
+        .create();
+
+    app.scope(async || {
+        laravel::db::transaction(async |tx| tables::migrate(tx).await).await?;
+        let billing = || RefundAgent::default().for_user(("users", 1));
+
+        for approve in [true, false] {
+            let _fake = ai::fake()
+                .reply::<RefundAgent>("Hi!")
+                .script::<RefundAgent>([Reply::call(
+                    "issue_refund",
+                    json!({ "order_id": 42, "amount_cents": 12_000 }),
+                )])
+                .reply::<RefundAgent>("We're open 9 to 5.")
+                .reply::<RefundAgent>("OK.")
+                .reply::<RefundAgent>("You're welcome.");
+            let id = billing().prompt("Hi").await?.conversation_id.unwrap();
+            let conversation = id.clone();
+            billing()
+                .resume(&id)
+                .prompt("When are you open?")
+                .on_step_start(move |_| {
+                    let conversation = conversation.clone();
+                    async move {
+                        let paused = billing().resume(conversation).prompt("Refund order #42").await.unwrap();
+                        assert!(paused.is_awaiting_approval());
+                    }
+                })
+                .await?;
+
+            let resumed = if approve {
+                billing().resume(&id).approvals(Decisions::approve_all()).await?
+            } else {
+                billing().resume(&id).prompt("Never mind").await?
+            };
+            let next = billing().resume(&id).prompt("Thanks").await?;
+            for response in [resumed, next] {
+                let messages = response.messages;
+                let call = messages.iter().position(|m| m.tool_calls().next().is_some()).unwrap();
+                assert_eq!(messages[call - 1].text(), "We're open 9 to 5.");
+                let result = messages[call + 1].tool_results_iter().next().unwrap();
+                assert_eq!(result.id, messages[call].tool_calls().next().unwrap().id);
+                assert_eq!(result.denied, !approve);
+            }
+        }
+        Ok(())
+    })
+    .await
+}
+
 #[tokio::test]
 async fn a_new_message_denies_the_tool_calls_waiting_for_approval() {
     use laravel::config::database::ConnectionConfig;

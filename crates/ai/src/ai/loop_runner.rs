@@ -14,7 +14,7 @@ use tracing::Instrument as _;
 use super::agent::{Agent, PendingPrompt, Response};
 use super::conversation::{
     ConversationId, DEFAULT_MAX_CONVERSATION_MESSAGES, MessageStatus, TurnRecord, append_conversation_message,
-    ensure_conversation, load_conversation, mark_latest_assistant_status, store_together,
+    ensure_conversation, load_conversation, store_approval_results, store_together,
 };
 use super::error::{ApprovalMismatch, InvalidOutput, NoSuchTool, is_failoverable, tool_error_for_model};
 use super::events;
@@ -173,7 +173,8 @@ async fn execute_loop<A: Agent>(
     let mut conversation_is_new = false;
     let mut initial_messages = Vec::new();
     let mut stored_message_count = 0;
-    let mut denied_calls: Option<Message> = None;
+    let mut paused_step = None;
+    let mut denied_calls = Vec::new();
     let has_new_prompt = pending.prompt_text.is_some() || !pending.attachments.is_empty();
     let replaces_paused_turn = has_new_prompt && pending.approval_decisions.is_none();
 
@@ -185,13 +186,29 @@ async fn execute_loop<A: Agent>(
             .unwrap_or(DEFAULT_MAX_CONVERSATION_MESSAGES);
         let stored = load_conversation(target, max_messages).await?;
         conversation_id = Some(stored.id);
-        stored_message_count = stored.messages.len();
-        initial_messages.extend(stored.messages);
+        initial_messages = stored.messages;
 
-        if replaces_paused_turn && stored.awaiting_approval {
-            denied_calls = deny_unanswered_calls(&initial_messages);
-            initial_messages.extend(denied_calls.clone());
+        if let Some(decisions) = &pending.approval_decisions {
+            paused_step = stored.paused.into_iter().rfind(|step| {
+                decisions.by_id.is_empty()
+                    || step.messages[0]
+                        .tool_calls()
+                        .any(|call| decisions.by_id.contains_key(&call.id))
+            });
+            if paused_step.is_none() {
+                return Err(ApprovalMismatch::conflict("there are no tool calls pending approval"));
+            }
+        } else if replaces_paused_turn {
+            for step in stored.paused {
+                let denied = deny_unanswered_calls(&step.messages);
+                initial_messages.extend(step.messages);
+                if let Some(denied) = denied {
+                    denied_calls.push((step.id, initial_messages.len()));
+                    initial_messages.push(denied);
+                }
+            }
         }
+        stored_message_count = initial_messages.len();
     }
 
     let agent_messages = pending.agent.messages().await?;
@@ -241,13 +258,20 @@ async fn execute_loop<A: Agent>(
 
     if active_fake_rec.is_none() {
         let (stored_messages, new_messages) = initial_messages.split_at_mut(stored_message_count);
-        for message in stored_messages {
+        for message in stored_messages
+            .iter_mut()
+            .chain(paused_step.iter_mut().flat_map(|step| &mut step.messages))
+        {
             message.resolve_stored_attachments().await?;
         }
         for message in new_messages {
             message.resolve_attachments().await?;
         }
     }
+    let paused_id = paused_step.map(|step| {
+        initial_messages.extend(step.messages);
+        step.id
+    });
 
     // Persist the conversation row and incoming user prompt immediately before step 0...
     if let (Some(target), Some(conv_id)) = (&pending.conversation, conversation_id.as_ref()) {
@@ -260,14 +284,15 @@ async fn execute_loop<A: Agent>(
         )
         .await?;
 
-        if let Some(denied) = &denied_calls {
-            let record = TurnRecord {
-                status: Some(MessageStatus::Completed),
-                custom_meta: pending.conversation_meta.as_ref(),
-                ..TurnRecord::default()
-            };
-            append_conversation_message(conv_id, &agent_name, denied, &record).await?;
-            mark_latest_assistant_status(conv_id, MessageStatus::Completed).await?;
+        for (id, index) in denied_calls {
+            store_approval_results(
+                conv_id,
+                id,
+                &agent_name,
+                &initial_messages[index],
+                pending.conversation_meta.as_ref(),
+            )
+            .await?;
         }
 
         if let Some(index) = user_prompt_index
@@ -366,6 +391,7 @@ async fn execute_loop<A: Agent>(
         deadline,
         initial_messages,
         conversation_id.as_ref(),
+        paused_id,
         primary_provider,
         primary_model,
         targets.next().map(|target| target.provider),
@@ -410,6 +436,7 @@ async fn run_steps<A: Agent>(
     deadline: Option<Instant>,
     initial_messages: Vec<Message>,
     conversation_id: Option<&ConversationId>,
+    paused_id: Option<i64>,
     mut default_provider: String,
     mut default_model: String,
     mut default_provider_impl: Option<Arc<dyn ErasedTextProvider>>,
@@ -482,18 +509,9 @@ async fn run_steps<A: Agent>(
             } else {
                 None
             };
-            if let Some(conv_id) = conversation_id {
-                let record = TurnRecord {
-                    status: Some(MessageStatus::Completed),
-                    custom_meta: pending.conversation_meta.as_ref(),
-                    ..TurnRecord::default()
-                };
+            if let (Some(conv_id), Some(id)) = (conversation_id, paused_id) {
                 let tool_msg = persisted_msg.as_ref().unwrap_or(&msg);
-                store_together(async || {
-                    append_conversation_message(conv_id, agent_name, tool_msg, &record).await?;
-                    mark_latest_assistant_status(conv_id, MessageStatus::Completed).await
-                })
-                .await?;
+                store_approval_results(conv_id, id, agent_name, tool_msg, pending.conversation_meta.as_ref()).await?;
             }
             all_messages.push(msg.clone());
             response_messages.push(msg);

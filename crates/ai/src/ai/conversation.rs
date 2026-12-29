@@ -180,8 +180,12 @@ pub(crate) struct ConversationTarget {
 pub(crate) struct LoadedConversation {
     pub(crate) id: ConversationId,
     pub(crate) messages: Vec<Message>,
-    /// Whether the latest assistant message paused for tool approval.
-    pub(crate) awaiting_approval: bool,
+    pub(crate) paused: Vec<PausedStep>,
+}
+
+pub(crate) struct PausedStep {
+    pub(crate) id: i64,
+    pub(crate) messages: Vec<Message>,
 }
 
 /// Default number of prior messages loaded when resuming a stored conversation.
@@ -293,48 +297,77 @@ pub(crate) async fn load_conversation(target: &ConversationTarget, max_messages:
             return Err(crate::abort_with(404, "Conversation not found."));
         }
 
-        let mut stored = crate::db::table("agent_conversation_messages")
-            .select(["payload", "status"])
+        let stored = crate::db::table("agent_conversation_messages")
+            .select(["id", "payload", "status"])
             .filter(crate::db::col("conversation_id").eq(id.as_str()))
             .order_by(crate::db::col("id").desc())
             .limit(max_messages.max(1) as u64)
             .get::<StoredMessageRow>()
             .await?;
-        stored.reverse();
 
-        let mut messages = Vec::with_capacity(stored.len());
-        let mut awaiting_approval = false;
-        for row in stored {
-            let msg: Message = serde_json::from_str(&row.payload)
-                .map_err(|error| Error::msg(format!("stored conversation message isn't valid JSON: {error}")))?;
-            if msg.role == super::message::Role::Assistant {
-                awaiting_approval = row.status == MessageStatus::AwaitingApproval.as_str();
-            }
-            messages.push(msg);
-        }
-
-        // If the window boundary landed between an assistant tool call and its tool result,
-        // drop the leading orphaned tool result messages so providers accept the history...
-        let first_non_tool = messages
-            .iter()
-            .position(|message| message.role != super::message::Role::Tool)
-            .unwrap_or(messages.len());
-        if first_non_tool > 0 {
-            messages.drain(..first_non_tool);
-        }
-
-        Ok(LoadedConversation {
-            id: id.clone(),
-            messages,
-            awaiting_approval,
-        })
+        replay_conversation(id.clone(), stored)
     } else {
         Ok(LoadedConversation {
             id: ConversationId::generate(),
             messages: Vec::new(),
-            awaiting_approval: false,
+            paused: Vec::new(),
         })
     }
+}
+
+#[cfg(feature = "database")]
+fn replay_conversation(id: ConversationId, stored: Vec<StoredMessageRow>) -> Result<LoadedConversation> {
+    use super::message::Role;
+
+    struct Step {
+        paused_id: Option<i64>,
+        message: Message,
+        results: Vec<Message>,
+    }
+
+    let mut steps: Vec<Step> = Vec::new();
+    for row in stored.into_iter().rev() {
+        let message: Message = serde_json::from_str(&row.payload)
+            .map_err(|error| Error::msg(format!("stored conversation message isn't valid JSON: {error}")))?;
+        if message.role != Role::Tool {
+            let paused = message.role == Role::Assistant && row.status == MessageStatus::AwaitingApproval.as_str();
+            steps.push(Step {
+                paused_id: paused.then_some(row.id),
+                message,
+                results: Vec::new(),
+            });
+            continue;
+        }
+
+        // Replay the whole step at its final result, after any replies that arrived while it was paused...
+        let Some(result) = message.tool_results_iter().next() else {
+            continue;
+        };
+        if let Some(index) = steps
+            .iter()
+            .rposition(|step| step.message.tool_calls().any(|call| call.id == result.id))
+        {
+            let mut step = steps.remove(index);
+            step.results.push(message);
+            steps.push(step);
+        }
+    }
+
+    let mut messages = Vec::new();
+    let mut paused = Vec::new();
+    for step in steps {
+        let history = std::iter::once(step.message).chain(step.results);
+        if let Some(id) = step.paused_id {
+            paused.push(PausedStep {
+                id,
+                messages: history.collect(),
+            });
+        } else {
+            messages.extend(history);
+        }
+    }
+
+    Ok(LoadedConversation { id, messages, paused })
 }
 
 /// How many conversations one prune statement deletes, within every database's limit on placeholders.
@@ -550,30 +583,28 @@ pub(crate) async fn append_conversation_message(
 }
 
 #[cfg(feature = "database")]
-pub(crate) async fn mark_latest_assistant_status(id: &ConversationId, status: MessageStatus) -> Result<()> {
-    #[derive(crate::db::FromRow)]
-    struct IdRow {
-        id: i64,
-    }
-
-    let latest = crate::db::table("agent_conversation_messages")
-        .select(["id"])
-        .filter(crate::db::col("conversation_id").eq(id.as_str()))
-        .filter(crate::db::col("role").eq("assistant"))
-        .order_by(crate::db::col("id").desc())
-        .first::<IdRow>()
-        .await?;
-
-    if let Some(row) = latest {
+pub(crate) async fn store_approval_results(
+    id: &ConversationId,
+    paused_id: i64,
+    agent: &str,
+    results: &Message,
+    custom_meta: Option<&serde_json::Value>,
+) -> Result<()> {
+    store_together(async || {
+        let record = TurnRecord {
+            custom_meta,
+            ..TurnRecord::default()
+        };
+        append_conversation_message(id, agent, results, &record).await?;
         crate::db::table("agent_conversation_messages")
-            .filter(crate::db::col("id").eq(row.id))
+            .filter(crate::db::col("id").eq(paused_id))
             .update(crate::db::values! {
-                status: status.as_str(),
+                status: MessageStatus::Completed.as_str(),
             })
             .await?;
-    }
-
-    Ok(())
+        Ok(())
+    })
+    .await
 }
 
 #[cfg(feature = "database")]
@@ -588,6 +619,7 @@ struct ConversationRow {
 #[cfg(feature = "database")]
 #[derive(Debug, crate::db::FromRow)]
 struct StoredMessageRow {
+    id: i64,
     payload: String,
     status: String,
 }
@@ -629,6 +661,12 @@ pub(crate) async fn append_conversation_message(
 }
 
 #[cfg(not(feature = "database"))]
-pub(crate) async fn mark_latest_assistant_status(_id: &ConversationId, _status: MessageStatus) -> Result<()> {
+pub(crate) async fn store_approval_results(
+    _id: &ConversationId,
+    _paused_id: i64,
+    _agent: &str,
+    _results: &Message,
+    _custom_meta: Option<&serde_json::Value>,
+) -> Result<()> {
     Ok(())
 }
