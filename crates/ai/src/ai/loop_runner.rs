@@ -19,7 +19,9 @@ use super::conversation::{
 use super::error::{ApprovalMismatch, InvalidOutput, NoSuchTool, is_failoverable, tool_error_for_model};
 use super::events;
 use super::fake::{Recording, Reply};
-use super::message::{AttachmentSource, ContentPart, FinishReason, Message, ReasoningEffort, Role, StoppedBy, Usage};
+use super::message::{
+    AttachmentSource, Citation, ContentPart, FinishReason, Message, ReasoningEffort, Role, StoppedBy, Usage,
+};
 use super::provider::{
     ErasedTextProvider, ProviderTarget, Registry, ResolvedTarget, collect_step_stream_with_usage,
     unfinished_stream_error,
@@ -34,7 +36,7 @@ use super::tool::{
     Decision, Decisions, FailedToolCall, FailedToolCallKind, PendingApproval, Tool, ToolCall, ToolChoice, ToolContext,
     ToolDefinition, ToolInput, ToolOutcome, ToolOutput, ToolResult, Tools,
 };
-use crate::context::Context;
+use crate::context::{Context, Internals};
 use crate::{Error, Result};
 
 const DEFAULT_MAX_STEPS_CEILING: usize = 25;
@@ -1018,44 +1020,13 @@ async fn run_steps<A: Agent>(
                 .await?;
             }
 
-            let mut assistant_msg = Message::assistant_step(
+            let assistant_msg = Message::assistant_step(
                 step_response.text.clone(),
                 step_response.reasoning.clone(),
                 step_response.tool_calls.clone(),
                 step_response.replay_blocks.clone(),
                 Some(step_response.provider.clone()),
             );
-
-            let mut step_tool_results = Vec::new();
-            let mut client_tool_pause = false;
-
-            if !step_response.tool_calls.is_empty() {
-                let outcome = execute_step_tools(
-                    pending,
-                    tools,
-                    &step_response.tool_calls,
-                    &active_tool_defs,
-                    step_number + 1 >= max_steps,
-                    concurrency,
-                    repair_unknown_tools,
-                    invocation_id,
-                    step_number,
-                    agent_name,
-                    active_fake.as_deref(),
-                    stream_tx,
-                )
-                .await?;
-
-                step_tool_results = outcome.results;
-                assistant_msg.content.extend(outcome.pauses);
-                pending_approvals = outcome.pending_approvals;
-                client_tool_pause = outcome.tool_without_execute;
-            }
-
-            let mut tool_msg =
-                (!step_tool_results.is_empty()).then(|| Message::tool_results(step_tool_results.clone()));
-            let persisted_tool_msg =
-                prepare_tool_message(&mut tool_msg, active_fake.is_some(), conversation_id).await?;
 
             let mut message_usage = step_response.usage.clone();
             if let OutputRetry::Pending { usage, .. } = &output_retry {
@@ -1065,7 +1036,7 @@ async fn run_steps<A: Agent>(
 
             let is_answer =
                 step_response.tool_calls.is_empty() && step_response.finish_reason != FinishReason::Continue;
-            let assistant_msg = if is_answer
+            let mut assistant_msg = if is_answer
                 && matches!(output_retry, OutputRetry::Available)
                 && !is_plain_text::<A::Output>()
                 && step_number + 1 < max_steps
@@ -1084,31 +1055,66 @@ async fn run_steps<A: Agent>(
                 Some(assistant_msg)
             };
 
-            // Store the tool calls once their tools finish, so a stopped or failed step leaves no unanswered calls...
-            if let (Some(conv_id), Some(message)) = (conversation_id, &assistant_msg) {
-                store_together(async || {
-                    let record = TurnRecord {
-                        status: Some(approval_status(&pending_approvals)),
-                        usage: Some(&message_usage),
-                        provider: Some(step_response.provider.as_str()),
-                        model: Some(step_response.model.as_str()),
-                        invocation_id: Some(invocation_id),
-                        citations: step_response.citations.as_slice(),
-                        custom_meta: pending.conversation_meta.as_ref(),
-                    };
-                    append_conversation_message(conv_id, agent_name, message, &record).await?;
-
-                    if let Some(tool_msg) = persisted_tool_msg.as_ref().or(tool_msg.as_ref()) {
-                        let record = TurnRecord {
-                            status: Some(MessageStatus::Completed),
-                            custom_meta: pending.conversation_meta.as_ref(),
-                            ..TurnRecord::default()
-                        };
-                        append_conversation_message(conv_id, agent_name, tool_msg, &record).await?;
-                    }
-                    Ok(())
-                })
+            let mut stored_step = conversation_id
+                .zip(assistant_msg.as_ref())
+                .map(|(id, message)| StoredStep {
+                    id: id.clone(),
+                    agent: agent_name.to_owned(),
+                    invocation_id: invocation_id.to_owned(),
+                    assistant: message.clone(),
+                    usage: message_usage,
+                    provider: step_response.provider.clone(),
+                    model: step_response.model.clone(),
+                    citations: step_response.citations.clone(),
+                    meta: pending.conversation_meta.clone(),
+                    fake: active_fake.is_some(),
+                });
+            let mut step_tool_results = Vec::new();
+            let mut client_tool_pause = false;
+            if !step_response.tool_calls.is_empty() {
+                let outcome = execute_step_tools(
+                    pending,
+                    tools,
+                    &step_response.tool_calls,
+                    &active_tool_defs,
+                    step_number + 1 >= max_steps,
+                    concurrency,
+                    repair_unknown_tools,
+                    invocation_id,
+                    step_number,
+                    agent_name,
+                    active_fake.as_deref(),
+                    stream_tx,
+                    stored_step.as_ref(),
+                )
                 .await?;
+
+                step_tool_results = outcome.results;
+                if let Some(step) = &mut stored_step {
+                    step.assistant.content.extend(outcome.pauses.iter().cloned());
+                }
+                if let Some(message) = &mut assistant_msg {
+                    message.content.extend(outcome.pauses);
+                }
+                pending_approvals = outcome.pending_approvals;
+                client_tool_pause = outcome.tool_without_execute;
+            }
+
+            let mut tool_msg =
+                (!step_tool_results.is_empty()).then(|| Message::tool_results(step_tool_results.clone()));
+            if let Some(step) = stored_step {
+                let status = approval_status(&pending_approvals);
+                if tool_msg.is_some() {
+                    // Once the tools have run, dropping the prompt must not cancel their transaction...
+                    tool_msg = crate::task::spawn(step.store(tool_msg, status)).await??;
+                } else {
+                    step.store(None, status).await?;
+                }
+            }
+            if active_fake.is_none()
+                && let Some(msg) = &mut tool_msg
+            {
+                msg.resolve_attachments().await?;
             }
 
             for message in assistant_msg.into_iter().chain(tool_msg) {
@@ -1367,6 +1373,103 @@ where
     next.run(step).await
 }
 
+#[derive(Clone)]
+struct StoredStep {
+    id: ConversationId,
+    agent: String,
+    invocation_id: String,
+    assistant: Message,
+    usage: Usage,
+    provider: String,
+    model: String,
+    citations: Vec<Citation>,
+    meta: Option<serde_json::Value>,
+    fake: bool,
+}
+
+impl StoredStep {
+    async fn store(self, mut tools: Option<Message>, status: MessageStatus) -> Result<Option<Message>> {
+        if !self.fake
+            && let Some(message) = &mut tools
+        {
+            message.prepare_attachments_for_storage().await?;
+        }
+        store_together(async || {
+            let record = TurnRecord {
+                status: Some(status),
+                usage: Some(&self.usage),
+                provider: Some(&self.provider),
+                model: Some(&self.model),
+                invocation_id: Some(&self.invocation_id),
+                citations: &self.citations,
+                custom_meta: self.meta.as_ref(),
+            };
+            append_conversation_message(&self.id, &self.agent, &self.assistant, &record).await?;
+            if let Some(message) = &tools {
+                let record = TurnRecord {
+                    custom_meta: self.meta.as_ref(),
+                    ..TurnRecord::default()
+                };
+                append_conversation_message(&self.id, &self.agent, message, &record).await?;
+            }
+            Ok(())
+        })
+        .await?;
+        Ok(tools)
+    }
+}
+
+/// Records tools as they finish, so dropping the prompt mid-step still stores what they did.
+struct ToolBatch<'a> {
+    stored: Option<(Context, &'a StoredStep)>,
+    outcome: StepToolsOutcome,
+    slots: Vec<Option<ToolOutcome<ToolResult>>>,
+}
+
+impl Drop for ToolBatch<'_> {
+    fn drop(&mut self) {
+        let Some((context, step)) = self.stored.take() else {
+            return;
+        };
+        if self.slots.iter().all(Option::is_none) {
+            return;
+        }
+        let Ok((runtime, work)) = crate::task::admit(&context, Context::committed_work, "saving interrupted tools")
+        else {
+            return;
+        };
+
+        let mut outcome = std::mem::take(&mut self.outcome);
+        for (call, slot) in step.assistant.tool_calls().zip(std::mem::take(&mut self.slots)) {
+            if let Some(finished) = slot {
+                outcome.record(finished);
+            } else if !outcome.pending_approvals.iter().any(|approval| approval.id == call.id) {
+                outcome.results.push(ToolResult {
+                    id: call.id.clone(),
+                    name: call.name.clone(),
+                    arguments: call.arguments.clone(),
+                    output: ToolOutput::text("Tool execution was interrupted."),
+                    result_id: call.result_id.clone(),
+                    failed: true,
+                    denied: false,
+                });
+            }
+        }
+
+        let status = if outcome.pending_approvals.is_empty() {
+            MessageStatus::Failed
+        } else {
+            MessageStatus::AwaitingApproval
+        };
+        let mut step = step.clone();
+        step.assistant.content.extend(outcome.pauses);
+        let tools = (!outcome.results.is_empty()).then(|| Message::tool_results(outcome.results));
+        crate::task::run_background(context, &runtime, work, async move {
+            step.store(tools, status).await.map(drop)
+        });
+    }
+}
+
 #[derive(Default)]
 struct StepToolsOutcome {
     results: Vec<ToolResult>,
@@ -1412,26 +1515,31 @@ async fn execute_step_tools<A: Agent>(
     agent_name: &str,
     active_fake: Option<&ActiveFake>,
     stream_tx: Option<&mpsc::Sender<Result<Event<A::Output>>>>,
+    stored_step: Option<&StoredStep>,
 ) -> Result<StepToolsOutcome> {
-    let mut outcome = StepToolsOutcome::default();
-    let mut resolved_plan: Vec<(ToolCall, bool)> = Vec::new();
+    let mut batch = ToolBatch {
+        stored: stored_step.and_then(|step| Context::current().map(|context| (context, step))),
+        outcome: StepToolsOutcome::default(),
+        slots: calls.iter().map(|_| None).collect(),
+    };
+    let mut resolved_plan = Vec::new();
 
-    for call in calls.iter().cloned() {
+    for (call, slot) in calls.iter().cloned().zip(&mut batch.slots) {
         let Some(tool) = find_active_tool(tools, active_defs, &call.name) else {
             if is_final_step || repair_unknown_tools {
-                resolved_plan.push((call, false));
+                resolved_plan.push((call, None, slot));
                 continue;
             }
             return Err(Error::from(NoSuchTool { name: call.name }));
         };
 
         if !tool.has_execute() {
-            outcome.tool_without_execute = true;
+            batch.outcome.tool_without_execute = true;
             continue;
         }
 
         if let Some(approval) = tool.check_approval(&pending.agent, &call.arguments) {
-            outcome.pending_approvals.push(PendingApproval {
+            batch.outcome.pending_approvals.push(PendingApproval {
                 id: call.id,
                 tool: call.name,
                 arguments: call.arguments,
@@ -1440,78 +1548,75 @@ async fn execute_step_tools<A: Agent>(
             continue;
         }
 
-        resolved_plan.push((call, true));
-    }
-
-    if resolved_plan.is_empty() {
-        return Ok(outcome);
+        resolved_plan.push((call, Some(tool), slot));
     }
 
     let has_sequential = resolved_plan
         .iter()
-        .any(|(call, exists)| *exists && tools.find(&call.name).is_some_and(Tool::is_sequential));
+        .any(|(_, tool, _)| tool.is_some_and(Tool::is_sequential));
     let effective_concurrency = if has_sequential {
         1
     } else {
         concurrency.unwrap_or_else(|| resolved_plan.len().max(1))
     };
 
-    let results = futures_util::stream::iter(resolved_plan)
-        .map(|(call, exists)| async move {
-            if !is_final_step
-                && exists
-                && let Some(tool) = tools.find(&call.name)
-            {
-                let input = ToolInput::Call(call.arguments.clone());
-                return execute_one_tool(
-                    pending,
-                    tool,
-                    call,
-                    input,
-                    invocation_id,
-                    step_number,
-                    agent_name,
-                    active_fake,
-                    stream_tx,
-                )
-                .await;
-            }
+    let available_names = available_tool_names(active_defs);
 
-            let message = if is_final_step {
-                "The agent reached its maximum number of steps without running this tool call.".to_owned()
-            } else {
-                format!(
-                    "Tool '{}' does not exist. Available tools: {}.",
-                    call.name,
-                    available_tool_names(active_defs)
-                )
-            };
-            let result = ToolResult {
-                id: call.id,
-                name: call.name,
-                arguments: call.arguments,
-                output: ToolOutput::Text(message),
-                result_id: call.result_id,
-                failed: true,
-                denied: false,
-            };
-            if let Some(tx) = stream_tx {
-                let _ = tx
-                    .send(Ok(Event::ToolResult {
-                        result: result.clone(),
-                        preliminary: false,
-                    }))
+    futures_util::stream::iter(resolved_plan)
+        .for_each_concurrent(effective_concurrency, |(call, tool, slot)| {
+            let available_names = &available_names;
+            async move {
+                if let Some(tool) = tool.filter(|_| !is_final_step) {
+                    let input = ToolInput::Call(call.arguments.clone());
+                    return execute_one_tool(
+                        pending,
+                        tool,
+                        call,
+                        input,
+                        invocation_id,
+                        step_number,
+                        agent_name,
+                        active_fake,
+                        stream_tx,
+                        slot,
+                    )
                     .await;
-            }
-            ToolOutcome::Complete(result)
-        })
-        .buffered(effective_concurrency);
-    tokio::pin!(results);
-    while let Some(result) = results.next().await {
-        outcome.record(result);
-    }
+                }
 
-    Ok(outcome)
+                let message = if is_final_step {
+                    "The agent reached its maximum number of steps without running this tool call.".to_owned()
+                } else {
+                    format!(
+                        "Tool '{}' does not exist. Available tools: {available_names}.",
+                        call.name
+                    )
+                };
+                let result = ToolResult {
+                    id: call.id,
+                    name: call.name,
+                    arguments: call.arguments,
+                    output: ToolOutput::Text(message),
+                    result_id: call.result_id,
+                    failed: true,
+                    denied: false,
+                };
+                *slot = Some(ToolOutcome::Complete(result.clone()));
+                if let Some(tx) = stream_tx {
+                    let _ = tx
+                        .send(Ok(Event::ToolResult {
+                            result,
+                            preliminary: false,
+                        }))
+                        .await;
+                }
+            }
+        })
+        .await;
+
+    for finished in std::mem::take(&mut batch.slots).into_iter().flatten() {
+        batch.outcome.record(finished);
+    }
+    Ok(std::mem::take(&mut batch.outcome))
 }
 
 #[expect(clippy::too_many_arguments, reason = "internal single-tool runner")]
@@ -1525,7 +1630,8 @@ async fn execute_one_tool<A: Agent>(
     agent_name: &str,
     active_fake: Option<&ActiveFake>,
     stream_tx: Option<&mpsc::Sender<Result<Event<A::Output>>>>,
-) -> ToolOutcome<ToolResult> {
+    slot: &mut Option<ToolOutcome<ToolResult>>,
+) {
     if matches!(input, ToolInput::Call(_)) {
         if let Some(fake) = active_fake {
             fake.record_tool_call(&call.name);
@@ -1554,7 +1660,7 @@ async fn execute_one_tool<A: Agent>(
         let attempt_result = if let (Some(rx), Some(tx)) = (prelim_rx.as_mut(), stream_tx) {
             tokio::pin!(execute);
 
-            let result = loop {
+            loop {
                 tokio::select! {
                     biased;
                     Some(prelim) = rx.recv() => {
@@ -1575,51 +1681,16 @@ async fn execute_one_tool<A: Agent>(
                     }
                     result = &mut execute => break result,
                 }
-            };
-
-            // Drain any progress updates sent right before `execute` completed...
-            while let Ok(prelim) = rx.try_recv() {
-                let _ = tx
-                    .send(Ok(Event::ToolResult {
-                        result: ToolResult {
-                            id: call.id.clone(),
-                            name: call.name.clone(),
-                            arguments: call.arguments.clone(),
-                            output: prelim,
-                            result_id: call.result_id.clone(),
-                            failed: false,
-                            denied: false,
-                        },
-                        preliminary: true,
-                    }))
-                    .await;
             }
-
-            result
         } else {
             execute.await
         };
 
-        let result = match attempt_result {
-            Ok(ToolOutcome::Paused(child)) => return ToolOutcome::Paused(child),
-            Ok(ToolOutcome::Complete(output)) => {
-                let _ = crate::event::dispatch(events::ToolInvoked {
-                    invocation_id: invocation_id.to_owned(),
-                    tool_call_id: call.id.clone(),
-                    agent: agent_name.to_owned(),
-                    tool: call.name.clone(),
-                    successful: true,
-                })
-                .await;
-                ToolResult {
-                    id: call.id,
-                    name: call.name,
-                    arguments: call.arguments,
-                    output,
-                    result_id: call.result_id,
-                    failed: false,
-                    denied: false,
-                }
+        let (output, failure) = match attempt_result {
+            Ok(ToolOutcome::Complete(output)) => (output, None),
+            Ok(ToolOutcome::Paused(child)) => {
+                *slot = Some(ToolOutcome::Paused(child));
+                return;
             }
             Err(error) => {
                 let (model_msg, should_report) = tool_error_for_model(&error);
@@ -1627,33 +1698,58 @@ async fn execute_one_tool<A: Agent>(
                 if should_report {
                     crate::error::report_from_framework(error);
                 }
-                let _ = crate::event::dispatch(events::ToolFailed {
-                    invocation_id: invocation_id.to_owned(),
-                    tool_call_id: call.id.clone(),
-                    agent: agent_name.to_owned(),
-                    tool: call.name.clone(),
-                    error: error_text,
-                })
-                .await;
-                let _ = crate::event::dispatch(events::ToolInvoked {
-                    invocation_id: invocation_id.to_owned(),
-                    tool_call_id: call.id.clone(),
-                    agent: agent_name.to_owned(),
-                    tool: call.name.clone(),
-                    successful: false,
-                })
-                .await;
-                ToolResult {
-                    id: call.id,
-                    name: call.name,
-                    arguments: call.arguments,
-                    output: ToolOutput::Text(model_msg),
-                    result_id: call.result_id,
-                    failed: true,
-                    denied: false,
-                }
+                (ToolOutput::Text(model_msg), Some(error_text))
             }
         };
+        let result = ToolResult {
+            id: call.id,
+            name: call.name,
+            arguments: call.arguments,
+            output,
+            result_id: call.result_id,
+            failed: failure.is_some(),
+            denied: false,
+        };
+        *slot = Some(ToolOutcome::Complete(result.clone()));
+
+        // Drain any progress updates sent right before `execute` completed...
+        if let (Some(rx), Some(tx)) = (prelim_rx.as_mut(), stream_tx) {
+            while let Ok(prelim) = rx.try_recv() {
+                let _ = tx
+                    .send(Ok(Event::ToolResult {
+                        result: ToolResult {
+                            id: result.id.clone(),
+                            name: result.name.clone(),
+                            arguments: result.arguments.clone(),
+                            output: prelim,
+                            result_id: result.result_id.clone(),
+                            failed: false,
+                            denied: false,
+                        },
+                        preliminary: true,
+                    }))
+                    .await;
+            }
+        }
+
+        if let Some(error) = failure {
+            let _ = crate::event::dispatch(events::ToolFailed {
+                invocation_id: invocation_id.to_owned(),
+                tool_call_id: result.id.clone(),
+                agent: agent_name.to_owned(),
+                tool: result.name.clone(),
+                error,
+            })
+            .await;
+        }
+        let _ = crate::event::dispatch(events::ToolInvoked {
+            invocation_id: invocation_id.to_owned(),
+            tool_call_id: result.id.clone(),
+            agent: agent_name.to_owned(),
+            tool: result.name.clone(),
+            successful: !result.failed,
+        })
+        .await;
 
         for hook in &pending.hooks.on_tool_finish {
             hook(&result).await;
@@ -1667,8 +1763,6 @@ async fn execute_one_tool<A: Agent>(
                 }))
                 .await;
         }
-
-        ToolOutcome::Complete(result)
     }
     .instrument(tool_span)
     .await
@@ -1901,7 +1995,8 @@ async fn resume_from_approvals<A: Agent>(
                         name: call.name.clone(),
                     })
                 })?;
-                let result = execute_one_tool(
+                let mut slot = None;
+                execute_one_tool(
                     pending,
                     tool,
                     call,
@@ -1911,9 +2006,12 @@ async fn resume_from_approvals<A: Agent>(
                     agent_name,
                     active_fake,
                     None,
+                    &mut slot,
                 )
                 .await;
-                outcome.record(result);
+                if let Some(finished) = slot {
+                    outcome.record(finished);
+                }
             }
         }
     }

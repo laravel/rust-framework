@@ -7861,11 +7861,6 @@ async fn audio_generation_openai_gemini_eleven_failover_and_storage() {
             .with("https://eleven.test/v1/text-to-speech/*", |req: &client::Request| {
                 assert_eq!(req.header("xi-api-key"), Some("test-eleven-key"));
                 assert!(
-                    req.url().contains("/text-to-speech/XrExE9yKIg1WjnnlVkGX"),
-                    "unexpected URL: {}",
-                    req.url()
-                );
-                assert!(
                     req.url().contains("output_format=mp3_44100_128"),
                     "expected output_format query param, got: {}",
                     req.url()
@@ -7923,6 +7918,34 @@ async fn audio_generation_openai_gemini_eleven_failover_and_storage() {
         events_fake.assert_dispatched_times::<ai::events::AudioGenerated>(3);
     })
     .await;
+}
+
+#[tokio::test]
+async fn elevenlabs_voices() {
+    test_app()
+        .scope(async || {
+            let http = client::fake()
+                .with(
+                    "https://eleven.test/v1/text-to-speech/*",
+                    client::response().body("audio"),
+                )
+                .prevent_stray_requests();
+            let provider = laravel::config::ai::ElevenLabs::with_api_key("key").base_url("https://eleven.test/v1");
+
+            for (speech, voice_id) in [
+                (ai::audio("Hello"), "QtY3JBOUKEB5xzrRfOKc"),
+                (ai::audio("Hello").female(), "QtY3JBOUKEB5xzrRfOKc"),
+                (ai::audio("Hello").male(), "fnYMz3F5gMEDGMWcH1ex"),
+                (ai::audio("Hello").voice("my-voice"), "my-voice"),
+            ] {
+                speech.provider(provider.clone()).await.unwrap();
+                assert_eq!(
+                    http.recorded().last().unwrap().0.url(),
+                    format!("https://eleven.test/v1/text-to-speech/{voice_id}")
+                );
+            }
+        })
+        .await;
 }
 
 #[tokio::test]
@@ -8848,7 +8871,7 @@ async fn media_live_elevenlabs_audio_and_transcription() {
         // 1. TTS -> female voice (default) with query + body provider options
         let speech = "Hello from Laravel for Rust on ElevenLabs."
             .to_audio()
-            .female()
+            .voice(std::env::var("ELEVENLABS_TEST_VOICE_ID").map_or(ai::Voice::Female, ai::Voice::Custom))
             .provider("eleven")
             .provider_option("eleven", "output_format", json!("mp3_44100_128"))
             .provider_option(
@@ -8868,7 +8891,7 @@ async fn media_live_elevenlabs_audio_and_transcription() {
         // 2. TTS -> male voice
         let male_speech = "Testing male voice synthesis."
             .to_audio()
-            .male()
+            .voice(std::env::var("ELEVENLABS_TEST_MALE_VOICE_ID").map_or(ai::Voice::Male, ai::Voice::Custom))
             .provider("eleven")
             .await
             .expect("ElevenLabs male TTS failed");
@@ -9331,6 +9354,154 @@ fn config_reports_which_modalities_each_provider_supports() {
     assert_eq!(supported("media"), [Text, Image, Audio, Transcription]);
     assert_eq!(supported("mixed"), [Text]);
     assert_eq!(supported("missing"), []);
+}
+
+#[cfg(feature = "database-sqlite")]
+#[tokio::test]
+async fn a_disconnect_keeps_finished_tools_and_answers_interrupted_calls() -> Result<()> {
+    use laravel::db;
+
+    mod tables {
+        laravel::ai::tables!();
+    }
+
+    let app = Application::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_envs([("DATABASE_URL", "sqlite::memory:"), ("DB_MAX_CONNECTIONS", "1")])
+        .create();
+
+    app.scope(async || {
+        db::transaction(async |tx| tables::migrate(tx).await).await?;
+        let _fake = ai::fake().script::<AnonymousAgent>([Reply::calls(vec![
+            ("slow".into(), json!({})),
+            ("ping".into(), json!({})),
+        ])]);
+        let slow = Tool::dynamic("slow", "Wait.", json!({ "type": "object" }), |_, _| {
+            std::future::pending()
+        });
+        let mut stream = ai::prompt("Check both services")
+            .for_user(("users", 1))
+            .tool(slow)
+            .tool(ping_tool())
+            .tool_call_concurrency(2)
+            .stream();
+        let messages = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while let Some(event) = stream.next().await {
+                if let Event::ToolResult { result, .. } = event.unwrap() {
+                    assert_eq!(result.name, "ping");
+                    break;
+                }
+            }
+            drop(stream);
+
+            loop {
+                let rows: Vec<String> = db::table("agent_conversation_messages")
+                    .order_by("id")
+                    .pluck("payload")
+                    .await
+                    .unwrap();
+                if rows.len() == 3 {
+                    break rows;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the tool step was not saved");
+        let assistant: Message = serde_json::from_str(&messages[1]).unwrap();
+        let tools: Message = serde_json::from_str(&messages[2]).unwrap();
+        let calls: Vec<_> = assistant.tool_calls().collect();
+        let results: Vec<_> = tools.tool_results_iter().collect();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(results.len(), 2);
+        assert_eq!(results[0].id, calls[0].id);
+        assert!(results[0].failed);
+        assert_eq!(results[1].id, calls[1].id);
+        assert_eq!(results[1].output.as_text(), "pong");
+        Ok(())
+    })
+    .await
+}
+
+#[cfg(feature = "database-sqlite")]
+#[tokio::test]
+async fn a_disconnect_keeps_a_paused_sub_agent_awaiting_approval() -> Result<()> {
+    use laravel::db;
+
+    mod tables {
+        laravel::ai::tables!();
+    }
+
+    let app = Application::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_envs([("DATABASE_URL", "sqlite::memory:"), ("DB_MAX_CONNECTIONS", "1")])
+        .create();
+
+    app.scope(async || {
+        db::transaction(async |tx| tables::migrate(tx).await).await?;
+        let _fake = ai::fake()
+            .script::<AnonymousAgent>([Reply::calls(vec![
+                ("billing".into(), json!({ "prompt": "Refund order 42" })),
+                ("slow".into(), json!({})),
+            ])])
+            .script::<RefundAgent>([Reply::call(
+                "issue_refund",
+                json!({ "order_id": 42, "amount_cents": 12_000 }),
+            )]);
+        let slow_started = Arc::new(tokio::sync::Notify::new());
+        let started = Arc::clone(&slow_started);
+        let slow = Tool::dynamic("slow", "Wait.", json!({ "type": "object" }), move |_, _| {
+            started.notify_one();
+            std::future::pending()
+        });
+        let billing = ai::tools::agent("billing", "Handle refunds.", || RefundAgent {
+            threshold_cents: 0,
+            refunded: Arc::default(),
+        });
+        // Tools run one at a time, so billing has paused by the time the slow tool starts...
+        let mut stream = ai::prompt("Refund order 42")
+            .for_user(("users", 1))
+            .tool(billing)
+            .tool(slow)
+            .tool_call_concurrency(1)
+            .stream();
+        let rows = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            tokio::select! {
+                () = slow_started.notified() => {}
+                () = async { while stream.next().await.is_some() {} } => panic!("the stream finished early"),
+            }
+            drop(stream);
+
+            loop {
+                let rows: Vec<(String, String)> = db::table("agent_conversation_messages")
+                    .select(["payload", "status"])
+                    .order_by("id")
+                    .get()
+                    .await
+                    .unwrap();
+                if rows.len() == 3 {
+                    break rows;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the tool step was not saved");
+
+        let assistant: Message = serde_json::from_str(&rows[1].0).unwrap();
+        let tools: Message = serde_json::from_str(&rows[2].0).unwrap();
+        let calls: Vec<_> = assistant.tool_calls().collect();
+        let results: Vec<_> = tools.tool_results_iter().collect();
+        assert_eq!(rows[1].1, "awaiting_approval");
+        assert!(assistant.content.iter().any(
+            |part| matches!(part, ai::ContentPart::AgentPause { tool_call_id, .. } if *tool_call_id == calls[0].id)
+        ));
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].id, calls[1].id);
+        assert!(results[0].failed);
+        Ok(())
+    })
+    .await
 }
 
 #[tokio::test]
