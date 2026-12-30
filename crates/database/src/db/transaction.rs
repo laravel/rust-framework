@@ -497,7 +497,8 @@ fn rejected_by_database(driver: Driver, error: &Error, committing: bool) -> bool
 }
 
 /// MySQL commits the whole transaction on statements such as `TRUNCATE`, so its savepoints no longer
-/// exist to release. After an error that rolled the transaction back, the commit stops before this.
+/// exist to release or roll back to. After an error that rolled the transaction back, Laravel stops
+/// before this.
 fn savepoint_already_committed(driver: Driver, error: &DatabaseError) -> bool {
     matches!(driver, Driver::MySql | Driver::MariaDb)
         && error
@@ -855,7 +856,7 @@ impl Locked {
             .await
             .map(|_| ())
             .or_else(|error| {
-                if command == Lifecycle::Commit && savepoint_already_committed(driver, &error) {
+                if savepoint_already_committed(driver, &error) {
                     Ok(())
                 } else {
                     Err(Error::from(error))

@@ -1370,6 +1370,14 @@ async fn mysql_can_truncate_related_tables_inside_a_transaction() -> laravel::Re
             .await?;
         let checks = db.query("SELECT @@foreign_key_checks").scalar::<i64>().await?;
         assert_eq!(checks, Some(1), "foreign key checks are on again");
+
+        let failed = db
+            .transaction(async |_| {
+                db.table("posts").truncate().await?;
+                Err::<(), _>(laravel::Error::msg("the import failed"))
+            })
+            .await;
+        assert_eq!(failed.unwrap_err().to_string(), "the import failed");
         Ok(())
     })
     .await?;
