@@ -109,6 +109,7 @@ const GRAPH: &[(&str, &[&str])] = &[
     ("laravel-rust-macros", &["laravel-rust-macro-support"]),
     ("laravel-rust-database-macros", &["laravel-rust-macro-support"]),
     ("laravel-rust-http-macros", &["laravel-rust-macro-support"]),
+    ("laravel-rust-mcp-macros", &["laravel-rust-macro-support"]),
     (
         "laravel-rust-model-macros",
         &["laravel-rust-inflector", "laravel-rust-macro-support"],
@@ -170,6 +171,15 @@ const GRAPH: &[(&str, &[&str])] = &[
             "laravel-rust-database",
             "laravel-rust-http",
             "laravel-rust-macros",
+        ],
+    ),
+    (
+        "laravel-rust-mcp",
+        &[
+            "laravel-rust-console",
+            "laravel-rust-core",
+            "laravel-rust-http",
+            "laravel-rust-mcp-macros",
         ],
     ),
     (
@@ -253,6 +263,7 @@ const GRAPH: &[(&str, &[&str])] = &[
             "laravel-rust-http",
             "laravel-rust-http-macros",
             "laravel-rust-macros",
+            "laravel-rust-mcp",
             "laravel-rust-model-macros",
             "laravel-rust-notifications",
             "laravel-rust-oauth",
@@ -326,6 +337,7 @@ const FRAMEWORK_ONLY_MEMBERS: &[(&str, usize)] = &[
     ("feature", 0),
     ("http", 17),
     ("inflector", 0),
+    ("mcp", 0),
     ("notifications", 0),
     ("oauth", 0),
     ("queue", 3),
