@@ -35,7 +35,9 @@ jobs:
           cache-on-failure: true
 
       - name: Clippy
-        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+        run: |
+          cargo clippy --workspace --all-targets --all-features -- -D warnings
+          cargo clippy --all-features --test browser -- -D warnings
 
   minimal-features:
     name: Minimal features
@@ -275,6 +277,43 @@ jobs:
         run: |
           cargo test --all-features --test http -- --include-ignored \
             --skip storage_laravel_cloud::
+
+  test-browser:
+    name: Tests (Browser, ${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      - name: Install Chrome headless shell
+        shell: bash
+        run: npx --yes @puppeteer/browsers@3.3.3 install chrome-headless-shell@159.0.8154.112 --path ~/.laravel/browsers
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: all-features-root
+          cache-on-failure: true
+
+      - name: Test browser suite
+        run: cargo test --all-features --test browser
+
+      - name: Upload failure screenshots
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: browser-screenshots-${{ matrix.os }}
+          path: ~/.laravel/browser-tests/screenshots
+          include-hidden-files: true
+          if-no-files-found: ignore
 
   test-queue:
     name: Tests (Queue)

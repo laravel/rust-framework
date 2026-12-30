@@ -40,6 +40,13 @@ name = "validation"
 path = "tests/suite_validation.rs"
 
 [[test]]
+name = "browser"
+path = "tests/suite_browser.rs"
+# Browser tests need Chrome headless shell, so `cargo test` skips them. CI runs
+# them with `cargo test --test browser`.
+test = false
+
+[[test]]
 name = "panic_locations"
 path = "tests/panic_locations.rs"
 
@@ -178,6 +185,7 @@ inventory.workspace = true
 jiff.workspace = true
 laravel-vite-rust.workspace = true
 log.workspace = true
+md-5.workspace = true
 minijinja = { workspace = true, optional = true }
 opentelemetry = { workspace = true, optional = true }
 opentelemetry-otlp = { workspace = true, optional = true }
@@ -194,6 +202,7 @@ shlex.workspace = true
 subtle.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
+tokio-rustls.workspace = true
 tower.workspace = true
 tracing.workspace = true
 tracing-appender.workspace = true

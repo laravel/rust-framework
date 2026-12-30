@@ -34,6 +34,16 @@
 - [Time travel](#time-travel)
 - [Testing without requests](#testing-without-requests)
 - [Testing console commands](#testing-console-commands)
+- [Browser testing](#browser-testing)
+    - [Installation](#browser-installation)
+    - [Visiting pages](#visiting-pages)
+    - [Finding elements](#finding-elements)
+    - [Waiting](#waiting)
+    - [Interacting with the page](#interacting-with-the-page)
+    - [Reading the page](#reading-the-page)
+    - [Browser assertions](#browser-assertions)
+    - [Failures and debugging](#failures-and-debugging)
+    - [Running browser tests](#running-browser-tests)
 
 <a name="introduction"></a>
 ## Introduction
@@ -52,6 +62,8 @@ async fn the_application_returns_a_successful_response(app: Application) {
 In this test, `app.get("/")` dispatches a `GET` request through your full middleware, routing, and error-handling pipeline, and `assert_ok()` verifies a `200` status code. Writing feature tests like this exercises your routes, middleware, and handlers together as real browser requests hit them.
 
 `laravel::testing::prelude` imports everything from the [prelude](prelude.md) along with the test client traits on `Application` and the `json!` macro for building JSON payloads and assertions.
+
+To test pages in a real browser, with their JavaScript, forms, and redirects, check out [browser testing](#browser-testing).
 
 <a name="unit-and-application-tests"></a>
 ## Writing tests
@@ -1078,3 +1090,674 @@ async fn newsletters_can_be_sent(app: Application) {
 Status messages like `console.success` write to stderr, so verify them with `assert_error_output_contains`. Verify stdout output (from `line` and tables) with `assert_output_contains`. You may also assert absence with `assert_output_missing`, `assert_error_output_missing`, and `assert_no_output`.
 
 To simulate interactive user input, chain `expects_question`, `expects_confirmation`, or other `expects_` helpers before awaiting the command. To learn more, check out [Testing commands](console.md#testing-commands) in the console guide.
+
+<a name="browser-testing"></a>
+## Browser testing
+
+[HTTP tests](#making-requests) check the responses your application sends, but they don't run any of the JavaScript on your pages. To test what your users see and do, like filling in a login form or opening a menu, write a browser test. It opens your application in a real Chrome browser, uses the page as a person would, and checks what the page shows.
+
+For example, this test creates a user, logs in through the form at `/login`, and checks that the user reaches their dashboard:
+
+```rust
+use app::models::User;
+use laravel::testing::prelude::*;
+
+#[laravel::test]
+async fn users_can_log_in(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+
+    app.visit("/login")
+        .fill("email", &user.email)
+        .fill("password", "password")
+        .press("Log in")
+        .assert_path_is("/dashboard")
+        .assert_see("Welcome back")
+        .await;
+
+    Ok(())
+}
+```
+
+Browser tests take longer to run than HTTP tests, so keep HTTP tests for most of your routes and write browser tests for the pages that depend on JavaScript and for your most important flows (signing up or checking out, for example).
+
+<a name="browser-installation"></a>
+### Installation
+
+Browser tests need [Chrome headless shell](https://developer.chrome.com/blog/chrome-headless-shell), a build of Chrome that runs without a window. Install the version that Laravel is tested with:
+
+```shell
+npx @puppeteer/browsers@3.3.3 install chrome-headless-shell@159.0.8154.112 --path ~/.laravel/browsers
+```
+
+In PowerShell, write `$HOME` instead of `~`. Only this command needs Node. Your tests run without it.
+
+Newer versions of Chrome headless shell work too. If it's missing or too old, your browser tests fail with a message that includes this command.
+
+On Linux, a new machine or container may not have the system libraries that Chrome needs. To install them on Debian or Ubuntu, run the command again as root with `--install-deps`:
+
+```shell
+sudo npx @puppeteer/browsers@3.3.3 install chrome-headless-shell@159.0.8154.112 --path ~/.laravel/browsers --install-deps
+```
+
+Laravel uses the newest headless shell in `~/.laravel/browsers/chrome-headless-shell`. If yours is installed somewhere else, set the `BROWSER_EXECUTABLE_PATH` environment variable to its path when you run your tests:
+
+```shell
+BROWSER_EXECUTABLE_PATH=/opt/chrome-headless-shell/chrome-headless-shell cargo test
+```
+
+To start Chrome with more arguments, list them in the `BROWSER_ARGS` environment variable, separated by spaces:
+
+```shell
+BROWSER_ARGS="--force-prefers-reduced-motion --force-device-scale-factor=2" cargo test
+```
+
+<a name="visiting-pages"></a>
+### Visiting pages
+
+To open a page, call `visit` with its path, chain the steps you'd like to run, and await the whole chain. Laravel opens the page in the browser at your `APP_URL` and runs the steps in order:
+
+```rust
+app.visit("/").assert_see("Welcome").await;
+```
+
+Awaiting the chain returns the page, so you may store it in a variable and continue from where the last step ended:
+
+```rust
+let page = app.visit("/").assert_see("Welcome").await;
+
+page.click("About").assert_path_is("/about").await;
+```
+
+To go to another URL in the same browser, as if the user had typed it in the address bar, use `navigate`:
+
+```rust
+page.navigate("/contact").assert_see("Contact us").await;
+```
+
+To run the same steps on several pages, visit each one in a loop. For example, this checks that no page has a broken image, a JavaScript error, or a console message:
+
+```rust
+for path in ["/", "/about", "/contact"] {
+    app.visit(path).assert_no_smoke().await;
+}
+```
+
+Each page opens as a new visitor. If one fails, the test stops there, and the failure shows the page's URL.
+
+The browser's requests reach the same application your test runs in. You may create models with factories, use [fakes](#fakes), [swap services](#swapping-services), and [travel through time](#time-travel) as you do in your other tests, and the pages you visit will reflect it. This includes the rows your test creates when you use [`refresh_database`](#refreshing-the-database), even though they're never committed.
+
+Pages see the same settings on every machine: the `UTC` time zone, the `en-US` language, and the light color scheme. A visit may choose its own, along with a [device](#browser-devices), a [location](#browser-location), and more. Make these choices right after `visit`, before the first step.
+
+> [!NOTE]
+> Your test answers every request to `APP_URL`, over `http` and `https`, so you don't need to start a server or install a certificate. If your JavaScript contains your application's full URL, use the same host and port in `APP_URL`. Requests to other servers, like Vite or a CDN, reach the real ones.
+
+<a name="browser-domains"></a>
+#### Domains and subdomains
+
+Your test also answers on every subdomain of your `APP_URL`, and on the domains of your [domain routes](routing.md#domain-routing). To open one, pass its URL to `visit` or `navigate`. You may leave out the scheme. For example, when your `APP_URL` is `http://app.localhost`, this test opens two tenants' dashboards:
+
+```rust
+app.visit("acme.app.localhost/dashboard")
+    .assert_host_is("acme.app.localhost")
+    .assert_see("Acme")
+    .navigate("globex.app.localhost/dashboard")
+    .assert_see("Globex")
+    .await;
+```
+
+To open every path of a visit on another host, choose it with `host`. The visit keeps the scheme and port of your `APP_URL`, and the host may be any that your application should answer on:
+
+```rust
+app.visit("/dashboard")
+    .host("acme.app.localhost")
+    .assert_see("Acme")
+    .navigate("/settings")
+    .assert_see("Acme's settings")
+    .await;
+```
+
+Each host has its own cookies, as in production, so a user logged in on one subdomain is a guest on the next. To share the login between your subdomains, set [`SESSION_DOMAIN`](session.md#configuration).
+
+> [!NOTE]
+> Browsers limit service workers, the clipboard, the user's location, and some other features to secure pages. They work when your `APP_URL` starts with `https`, or when its host is `localhost` or ends in `.localhost`.
+
+<a name="browser-acting-as-a-user"></a>
+#### Acting as a user
+
+Most pages behind a login don't need a test that fills in the login form again. To start a visit as a logged-in user, call `acting_as` right after `visit`:
+
+```rust
+let user = User::factory().create().await?;
+
+app.visit("/dashboard")
+    .acting_as(&user)
+    .assert_see("Welcome back")
+    .await;
+```
+
+The user stays logged in as the browser moves between the pages of a host. If the test logs out (by pressing your "Log out" button, for example), the next page sees a guest.
+
+<a name="several-people-at-once"></a>
+#### Several people at once
+
+Some features involve more than one person, like a chat where a message from one user appears on another user's screen. Each call to `visit` opens a separate browser session, with its own cookies, storage, and tabs, so you may keep a page open for each person:
+
+```rust
+let taylor = User::factory().create().await?;
+let abigail = User::factory().create().await?;
+
+let taylors_page = app.visit("/chat").acting_as(&taylor).await;
+let abigails_page = app.visit("/chat").acting_as(&abigail).await;
+
+taylors_page.fill("body", "Hi Abigail").press("Send").await;
+abigails_page.assert_see("Hi Abigail").await;
+```
+
+Because a second `visit` is a new person, it doesn't keep the first person's login or cart. To continue as the same person, call `navigate` on the page you already have.
+
+The clipboard is the one thing that visits share, as windows on one computer do. It may still hold what an earlier test copied, so copy something before you paste. When you [watch a test in a window](#failures-and-debugging), it uses your own computer's clipboard.
+
+<a name="browser-cookies"></a>
+#### Cookies
+
+To set a cookie before the page opens, like a theme the user chose earlier, pass its plain-text value to `cookie`. Laravel handles cookie encryption for you, so your handler reads the same value:
+
+```rust
+app.visit("/").cookie("theme", "dark").assert_see("Dark mode").await;
+```
+
+The browser sends the cookie to the host you visit. If your application sets `SESSION_DOMAIN`, the browser sends it to that domain and its subdomains, like the cookies your application sets itself.
+
+<a name="browser-devices"></a>
+#### Devices
+
+To visit a page on a phone, a tablet, or a larger screen, pass a `Device` to `on`. The page gets the device's screen size and pixel ratio. On phones and tablets, it also gets touch and the layout of a mobile browser:
+
+```rust
+use laravel::testing::Device;
+
+app.visit("/").on(Device::IPhone15).assert_see("Menu").await;
+```
+
+You may choose from these devices:
+
+| Device | Screen |
+| --- | --- |
+| `Device::Desktop` | 1728 × 1117 |
+| `Device::Mobile` | 375 × 812 |
+| `Device::IPhone15` | 393 × 852 |
+| `Device::IPhoneSe` | 375 × 667 |
+| `Device::IPadPro` | 1024 × 1366 |
+| `Device::IPadMini` | 744 × 1133 |
+| `Device::Pixel8` | 412 × 915 |
+| `Device::GalaxyS24Ultra` | 412 × 891 |
+
+The browser keeps its own user agent. If your application detects phones by it, choose one with [`user_agent`](#browser-locale) too.
+
+<a name="browser-dark-mode"></a>
+#### Dark mode
+
+Pages open in light mode. To visit a page in dark mode, call `in_dark_mode`, and your `prefers-color-scheme: dark` styles apply from the first load:
+
+```rust
+app.visit("/").in_dark_mode().assert_see("Switch to light mode").await;
+```
+
+The tabs that the visit opens are dark too.
+
+<a name="browser-locale"></a>
+#### Language, time zone, and user agent
+
+To see a page as someone in another country does, choose the browser's language with `locale` and its time zone with `timezone`:
+
+```rust
+app.visit("/events/1")
+    .locale("pt-BR")
+    .timezone("America/Sao_Paulo")
+    .assert_see("Bem-vindo")
+    .await;
+```
+
+The browser sends the language in the `Accept-Language` header, and JavaScript formats dates and numbers for it. These methods change only the browser, so your application's own locale and time zone stay the same.
+
+To visit a page as another browser or a bot, pass its user agent to `user_agent`:
+
+```rust
+app.visit("/").user_agent("Googlebot/2.1").assert_dont_see("Install our app").await;
+```
+
+<a name="browser-location"></a>
+#### Location
+
+To test a page that asks for the user's location, like a list of the nearest stores, pass a latitude and a longitude to `geolocation`. The browser shares the position without asking the user:
+
+```rust
+app.visit("/stores").geolocation(38.7223, -9.1393).assert_see("Lisbon").await;
+```
+
+Without `geolocation`, the browser denies the location, so you may test that case too.
+
+To visit a page as someone in a city does, pass a `City` to `from`. It sets the city's position, time zone, and language:
+
+```rust
+use laravel::testing::City;
+
+app.visit("/stores").from(City::Tokyo).assert_see("渋谷").await;
+```
+
+You may choose `Amsterdam`, `Berlin`, `Chicago`, `Houston`, `London`, `LosAngeles`, `Miami`, `NewYork`, `Paris`, `SanFrancisco`, `Sydney`, `Tokyo`, or `Toronto`. To change one of the city's settings, set it after `from` (call `locale` for another language, for example).
+
+<a name="finding-elements"></a>
+### Finding elements
+
+Steps like `click` and `fill` need to know which element to use. You may name an element by its `id`, its `name`, its text, a test attribute, or a CSS selector:
+
+```rust
+page.fill("email", "taylor@laravel.com") // The field with name="email"
+    .click("@save")                      // The element with data-test="save"
+    .press("Publish")                    // The button labeled "Publish"
+    .assert_see_in(".alert", "Saved")    // The element with the "alert" class
+    .await;
+```
+
+Laravel decides what a string means by checking these rules in order:
+
+1. A string that contains CSS punctuation, like `#total`, `.alert`, or `input[type=email]`, is a CSS selector.
+2. A string that starts with `@`, like `@save`, finds elements whose `data-test` or `data-testid` attribute has that name.
+3. Any other string finds elements with that `id`. If there are none, Laravel looks for elements with that `name`, and then for elements whose text is exactly that string, with or without its hidden parts. For steps and assertions that use a field, the text of a `<label>` stands for its field, so `fill("Email", "taylor@laravel.com")` fills the field labeled "Email", even if a heading above it says "Email" too. When you also pass a value, as with `radio`, use the group's `name` instead of its text. Attribute assertions check the `<label>` itself.
+
+Text changes more often than the rest of a page, so for an element without an `id` or a `name`, consider adding a `data-test` attribute and finding it with `@`.
+
+When several elements match, a step uses the first one it can: `click`, for example, uses the first one that's visible and enabled. An assertion about a field, like `assert_value`, checks the first visible one, or the first one if they're all hidden. If a button's label also appears elsewhere on the page (in a heading, for example), use `press` instead of `click`, because `press` prefers buttons and links over other elements.
+
+> [!NOTE]
+> A tag name on its own, like `h1`, has no CSS punctuation, so Laravel looks for an `id`, a `name`, or text that says "h1". To find the tag, write `:is(h1)` or a longer selector like `main > h1`. Laravel also reads text with CSS punctuation, like `Total: 42`, as a selector, so find that element by its `id` or a `data-test` attribute instead.
+
+<a name="waiting"></a>
+### Waiting
+
+Pages often change a moment after the user does something. A cart, for example, updates once its request finishes. You don't need to add a sleep to your test, because each step waits up to 5 seconds for its element to appear, and each assertion waits up to 5 seconds to pass:
+
+```rust
+let page = app.visit("/cart").await;
+
+page.click("Add to cart").assert_see_in("#cart", "1 item").await;
+page.click("Checkout").assert_path_is("/checkout").await;
+```
+
+When a click or a key press takes the browser to another page, Laravel also waits for that page and its scripts before it runs the next step. Steps like `click` and `press` run only once, so a slow page never receives the same click twice.
+
+An assertion that something is missing passes right away, even when a request is about to add it. To check the page after its requests finish, use `wait_for_network_idle` first:
+
+```rust
+page.click("Refresh").wait_for_network_idle().assert_dont_see("Failed").await;
+```
+
+Assertions outside the page, like `app.assert_database_has` or a fake's `assert_sent`, check once and don't wait. When a click saves with JavaScript, the request may still be running when the click returns, so `assert_not_sent` or `assert_database_missing` could pass too early. First wait for the page to show that the request finished:
+
+```rust
+let mail = mail::fake();
+
+page.click("Invite").assert_see("Invitation sent").await;
+
+mail.assert_sent::<Invitation>();
+```
+
+<a name="interacting-with-the-page"></a>
+### Interacting with the page
+
+You may chain as many steps as a flow needs. This test fills in a form that has a text field, a select box, a checkbox, and a file input, then submits it:
+
+```rust
+app.visit("/posts/create")
+    .fill("title", "Hello World")
+    .select("category", "News")
+    .check("featured")
+    .attach("cover", "tests/fixtures/cover.png")
+    .press("Publish")
+    .assert_see("Post created!")
+    .await;
+```
+
+These steps fill in forms:
+
+| Method | What it does |
+| --- | --- |
+| `fill(field, value)`, `type_in(field, value)` | Replaces the field's value, including the value of a date, time, color, or range input |
+| `type_in_slowly(field, value)` | Types the value one key at a time after the field's current value, for fields that react to each key, like a search box |
+| `type_in_every(field, value, delay)` | Types like `type_in_slowly`, with your own delay between the keys, like `250.milliseconds()`, instead of 100 milliseconds |
+| `append(field, value)` | Adds to the end of the field's value, and keeps the formatting of a rich text editor |
+| `clear(field)` | Empties the field |
+| `select(field, option)` | Selects an option by its value or label, or several with a list like `["admin", "editor"]` |
+| `check(field)`, `uncheck(field)` | Checks or unchecks a checkbox, or one of a group with a pair like `("roles[]", "admin")` |
+| `radio(field, value)` | Selects the radio button with the given value |
+| `attach(field, path)` | Chooses a file, relative to your application's base path, or several with a list like `["one.jpg", "two.jpg"]` |
+| `submit()` | Clicks the page's first submit button |
+
+Steps that type, along with `value` and `assert_value`, also work on elements with the `contenteditable` attribute, like a rich text editor. The value of one is the text the user sees, with a blank line between paragraphs.
+
+These steps use the mouse and the keyboard:
+
+| Method | What it does |
+| --- | --- |
+| `click(selector)`, `right_click(selector)` | Clicks the element with the left or right mouse button |
+| `middle_click(selector)` | Clicks the element with the middle mouse button, which opens a link in a new tab |
+| `double_click(selector)` | Clicks the element twice in a row |
+| `click_at(selector, x, y)` | Clicks a position in the element, in pixels from its top left corner, like a point on a map |
+| `press(button)` | Clicks a button or link, usually by its label |
+| `hover(selector)` | Moves the mouse over the element |
+| `drag(from, to)` | Drags one element onto another |
+| `keys(selector, keys)` | Focuses the element and presses a key like `"Enter"`, a chord like `"Control+a"`, or several with a list like `["ArrowDown", "Enter"]` |
+| `with_key_down(key, steps)` | Holds a key like `"Shift"` while other steps run |
+
+To hold a key during a click, like Shift to select every file between two others, use `with_key_down`:
+
+```rust
+app.visit("/files")
+    .click("first.txt")
+    .with_key_down("Shift", |page| page.click("last.txt"))
+    .assert_see("5 files selected")
+    .await;
+```
+
+On macOS, a click while `"Control"` is held opens the context menu, so the page gets a `contextmenu` event and no `click`.
+
+These steps control the browser:
+
+| Method | What it does |
+| --- | --- |
+| `navigate(url)` | Opens another URL |
+| `back()`, `forward()`, `refresh()` | Moves through the browser's history, or reloads the page. `back` on the first page and `forward` on the last one do nothing |
+| `resize(width, height)` | Resizes the page and the tabs that open later |
+| `execute(script)` | Runs JavaScript on the page and ignores its value |
+| `offline()`, `online()` | Disconnects the visit's tabs and their workers from the network, or connects them again |
+| `wait(duration)` | Waits for a length of time, like `2.seconds()` |
+| `wait_for_network_idle()` | Waits until the page has sent and received nothing for 500 milliseconds, and fails after 5 seconds |
+
+<a name="dialogs"></a>
+#### Dialogs
+
+If your page asks for confirmation with JavaScript's `confirm`, the dialog blocks the page until your test answers it. Use `assert_dialog_opened` to check the dialog's message, then `accept_dialog` to press OK or `dismiss_dialog` to press Cancel:
+
+```rust
+app.visit("/posts")
+    .press("Delete")
+    .assert_dialog_opened("Delete this post?")
+    .accept_dialog()
+    .assert_see("Post deleted.")
+    .await;
+```
+
+To answer a `prompt`, which asks the user to type some text, pass the text to `accept_prompt`:
+
+```rust
+app.visit("/posts")
+    .press("Rename")
+    .accept_prompt("New title")
+    .assert_see("New title")
+    .await;
+```
+
+While a dialog is open, any step that needs the page fails right away with a message that names the dialog.
+
+Moving to a field can open a dialog too, because the field that your test leaves may ask to confirm a change. The step ends when the dialog opens, and goes on once your test answers it:
+
+```rust
+app.visit("/settings")
+    .type_in_slowly("email", "taylor@laravel.com")
+    .fill("name", "Taylor")
+    .assert_dialog_opened("Change your email address?")
+    .accept_dialog()
+    .assert_value("name", "Taylor")
+    .await;
+```
+
+An `alert` closes by itself, so you don't need to answer it, and `assert_dialog_opened` doesn't detect it.
+
+<a name="tabs"></a>
+#### Tabs
+
+When a click opens a new tab or window, as a link with `target="_blank"` does, the steps that follow run in the new tab. To return to an earlier tab, call `switch_to_tab` with its position. Tabs count from 0 in the order they opened:
+
+```rust
+app.visit("/invoices")
+    .click("Print preview")
+    .assert_path_is("/invoices/print")
+    .assert_tab_count(2)
+    .switch_to_tab(0)
+    .assert_path_is("/invoices")
+    .await;
+```
+
+If the new tab closes itself, the next step runs in the tab that the browser returns to, which is usually the one that opened it.
+
+<a name="reading-the-page"></a>
+### Reading the page
+
+If no assertion fits what you'd like to check, read a value from the page and use Rust's own assertions. Run and await the steps that lead to the value first, then read it:
+
+```rust
+let page = app.visit("/cart").await;
+
+page.click("Add to cart").assert_see_in("#cart", "1 item").await;
+
+let total = page.text("#total").await;
+
+assert_eq!(total, "$20.00");
+```
+
+The page has a method for each kind of value:
+
+```rust
+let total = page.text("#total").await;
+let quantity = page.value("quantity").await;
+let link = page.attribute("a.checkout", "href").await; // An `Option<String>`
+let url = page.url().await;
+let html = page.content().await;
+```
+
+`text`, `value`, and `attribute` wait up to 5 seconds for their element to appear. They don't wait for its value to change, which is why the first example asserts that the cart has an item before it reads the total.
+
+To read something only JavaScript can see, like a value in the browser's local storage, use `script`. It converts the script's value into the type you ask for, which may be a `String`, a `bool`, a `Vec<String>`, or your own struct that derives `Deserialize`:
+
+```rust
+let theme: String = page.script("localStorage.getItem('theme')").await;
+```
+
+When you want a script's effect and not its value, use the `execute` step instead:
+
+```rust
+page.execute("window.scrollTo(0, 0)").click("Load more").await;
+```
+
+<a name="browser-assertions"></a>
+### Browser assertions
+
+You may chain assertions between any other steps. The first one that fails stops the test.
+
+<a name="browser-content-assertions"></a>
+#### Content assertions
+
+Check the text, title, and HTML of the page. The `assert_see` and `assert_dont_see` assertions ignore letter case and extra whitespace, while the link, title, and HTML assertions are case-sensitive. `assert_see` finds only visible text, and doesn't look inside fields:
+
+```rust
+app.visit("/posts")
+    .assert_title("Posts")
+    .assert_see("Hello World")
+    .assert_dont_see("Draft Post")
+    .assert_see_in("#sidebar", "Categories")
+    .await;
+```
+
+| Method | Asserts |
+| --- | --- |
+| `assert_see(text)`, `assert_dont_see(text)` | That the page shows the text, or doesn't |
+| `assert_see_in(selector, text)`, `assert_dont_see_in(selector, text)` | That an element shows the text, or that no matching element contains it |
+| `assert_see_anything_in(selector)`, `assert_see_nothing_in(selector)` | That an element shows some text, or none |
+| `assert_see_link(link)`, `assert_dont_see_link(link)` | That the page has a link with the text, or doesn't |
+| `assert_title(title)`, `assert_title_contains(text)` | The page's exact title, or a part of it |
+| `assert_source_has(code)`, `assert_source_missing(code)` | That the page's HTML contains the code, or doesn't |
+| `assert_source_in_has(selector, code)`, `assert_source_in_missing(selector, code)` | That the HTML inside an element contains the code, or doesn't |
+
+<a name="element-assertions"></a>
+#### Element assertions
+
+Check which elements are on the page and what attributes they have:
+
+```rust
+app.visit("/posts")
+    .assert_count(".post", 3)
+    .assert_missing("#menu")
+    .click("@open-menu")
+    .assert_visible("#menu")
+    .assert_aria_attribute("@open-menu", "expanded", "true")
+    .await;
+```
+
+| Method | Asserts |
+| --- | --- |
+| `assert_visible(selector)`, `assert_missing(selector)` | That an element is visible, or that none is, whether it's hidden or not on the page at all |
+| `assert_present(selector)`, `assert_not_present(selector)` | That an element is on the page, even if it's hidden, or that none is |
+| `assert_count(selector, count)` | That exactly `count` elements match |
+| `assert_focused(selector)`, `assert_not_focused(selector)` | That an element has the focus, or doesn't |
+| `assert_no_broken_images()` | That every image on the page loads, including lazy ones out of view |
+| `assert_attribute(selector, attribute, value)`, `assert_attribute_missing(selector, attribute)` | An attribute's exact value, or that the element doesn't have the attribute |
+| `assert_attribute_contains(selector, attribute, value)`, `assert_attribute_doesnt_contain(selector, attribute, value)` | That an attribute contains the value, or doesn't |
+| `assert_aria_attribute(selector, attribute, value)`, `assert_data_attribute(selector, attribute, value)` | The exact value of an `aria-` or `data-` attribute, named without its prefix |
+
+To check something the page keeps only in JavaScript, use `assert_script`, which compares the value of an expression with the one you expect. Numbers compare by value, so `2` equals `2.0`:
+
+```rust
+page.assert_script("window.cart.items.length", 2).await;
+```
+
+<a name="form-assertions"></a>
+#### Form assertions
+
+Check the state of a form's fields and buttons. For example, an edit form should start with the saved values:
+
+```rust
+app.visit("/posts/hello-world/edit")
+    .assert_value("title", "Hello World")
+    .assert_selected("category", "news")
+    .assert_checked("featured")
+    .assert_button_enabled("Save")
+    .await;
+```
+
+| Method | Asserts |
+| --- | --- |
+| `assert_value(field, value)`, `assert_value_is_not(field, value)` | That the field has the value, or doesn't |
+| `assert_selected(field, value)`, `assert_not_selected(field, value)` | That a select box has the option with the value selected, or doesn't |
+| `assert_checked(field)`, `assert_not_checked(field)`, `assert_indeterminate(field)` | That a checkbox is checked, unchecked, or indeterminate, or one of a group with a pair like `("roles[]", "admin")` |
+| `assert_radio_selected(field, value)`, `assert_radio_not_selected(field)` | That the radio button with the value is selected, or that none in the group is. To check that only one isn't, pass a pair like `("size", "large")` |
+| `assert_enabled(field)`, `assert_disabled(field)` | That a field is enabled, or disabled |
+| `assert_button_enabled(button)`, `assert_button_disabled(button)` | That a button is enabled, or disabled |
+
+<a name="url-assertions"></a>
+#### URL assertions
+
+Check where the browser ended up after a link, a form, or a redirect. When part of a path changes from one test to the next, as an ID does, write `*` in its place, or use `assert_route` with the route's handler and parameters:
+
+```rust
+page.assert_path_is("/users/*/edit").await;
+
+page.assert_route(users::edit, user.id).await;
+```
+
+| Method | Asserts |
+| --- | --- |
+| `assert_path_is(path)`, `assert_path_is_not(path)` | That the page has the path, or doesn't |
+| `assert_path_begins_with(path)`, `assert_path_ends_with(path)`, `assert_path_contains(path)` | A part of the page's path |
+| `assert_route(handler, params)` | That the page's path is the path of a handler's route |
+| `assert_url_is(url)` | The page's URL, without its query string and fragment |
+| `assert_query_string_has(name, value)` | That the query string has the parameter set to the value. When the parameter repeats, any of its values may match |
+| `assert_query_string_present(name)`, `assert_query_string_missing(name)` | That the query string has the parameter with any value, or doesn't have it |
+| `assert_fragment_is(fragment)`, `assert_fragment_is_not(fragment)`, `assert_fragment_begins_with(fragment)` | The part of the URL after `#` |
+| `assert_scheme_is(scheme)`, `assert_host_is(host)`, `assert_port_is(port)` | The URL's scheme, host, or port. Each has an `_is_not` form, like `assert_host_is_not` |
+
+You may use `*` in any `_is` assertion that takes text. The `_is_not` assertions compare the exact value.
+
+Write paths and fragments as readable text, like `/café`. The URL, path, and fragment assertions percent-encode it as browsers do, so it matches `/caf%C3%A9`.
+
+<a name="console-assertions"></a>
+#### Console assertions
+
+A page can look right while its JavaScript fails. To catch those errors, end the test with `assert_no_javascript_errors`, which fails if any page of the visit threw an error that nothing caught. Use `assert_no_console_logs` to check that nothing was written to the browser's console either. That includes the browser's own errors, like a script that failed to load:
+
+```rust
+app.visit("/")
+    .assert_see("Welcome")
+    .assert_no_javascript_errors()
+    .assert_no_console_logs()
+    .await;
+```
+
+These two assertions check only what has happened so far and don't wait, so place them after an assertion that waits for the page to finish its work.
+
+To make both checks at once, and to check that every image on the page loads, use `assert_no_smoke`:
+
+```rust
+app.visit("/").assert_see("Welcome").assert_no_smoke().await;
+```
+
+<a name="failures-and-debugging"></a>
+### Failures and debugging
+
+When a step fails, the test's output shows which step it was, why it failed, and what the page looked like at that moment, including the path of a screenshot. For example, if the login test above used the wrong password, it would fail with this output:
+
+```text
+the browser step `assert_path_is("/dashboard")` failed: expected the path to be `/dashboard`, but it's `/login`
+
+Page: http://localhost:8000/login (Log in)
+Screenshot: /home/taylor/.laravel/browser-tests/screenshots/b3923eb4faf2fecebcc060e63c7e307b/auth--users_can_log_in.png
+
+at tests/auth.rs:12:10
+```
+
+The output also includes any messages in the browser's console, any JavaScript errors, and any errors your application reported while it served the page. If a page uses `vite` before you've built your assets, and Vite isn't running, the output names the missing manifest and tells you to run `npm run build`.
+
+Each project keeps its screenshots in its own directory. When you run a test again, Laravel removes the screenshot of its last run as the test opens its first page. When a test fails, Laravel also removes the project's screenshots that are more than a week old, such as those of tests you've since renamed.
+
+When your application fails with a server error, the browser shows the error page your users would see, even if `APP_DEBUG` is on.
+
+If the output isn't enough, you may watch the test run in a browser window. Set `BROWSER_HEADED` to show the window, and `BROWSER_PAUSE_ON_FAILURE` to keep it open after a failure until you press Enter:
+
+```shell
+BROWSER_HEADED=true BROWSER_PAUSE_ON_FAILURE=true cargo test users_can_log_in
+```
+
+Chrome headless shell can't show a window, so `BROWSER_HEADED` needs the full version of Chrome. To install it, run:
+
+```shell
+npx @puppeteer/browsers@3.3.3 install chrome@159.0.8154.112 --path ~/.laravel/browsers
+```
+
+> [!WARNING]
+> Remember to await every chain. If a test forgets an `.await`, its steps never run, so Laravel fails the test and names the first step that didn't run.
+
+<a name="running-browser-tests"></a>
+### Running browser tests
+
+Browser tests run with `cargo test`, alongside your other tests. Laravel runs one browser test at a time for each CPU core, up to 8. To run fewer (on a CI server with little memory, for example), set `BROWSER_MAX_SESSIONS`:
+
+```shell
+BROWSER_MAX_SESSIONS=2 cargo test
+```
+
+If your pages use `vite`, run `npm run build` before your tests. While `npm run dev` is running, they use Vite's development server instead.
+
+If you'd like `cargo test` to stay fast, or to work on machines without Chrome, you may keep your browser tests out of it. Place them in `tests/browser.rs`, and add a test target with `test = false` to your `Cargo.toml`:
+
+```toml
+[[test]]
+name = "browser"
+path = "tests/browser.rs"
+test = false
+```
+
+Then run your browser tests by name:
+
+```shell
+cargo test --test browser
+```
