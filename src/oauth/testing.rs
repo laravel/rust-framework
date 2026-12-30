@@ -41,6 +41,7 @@ pub fn authorize<'a>(client: impl Into<AuthorizingClient<'a>>) -> PendingAuthori
         secret: None,
         scopes: Vec::new(),
         resource: None,
+        form: String::new(),
         verifier: crate::str::random(64),
     }
 }
@@ -81,6 +82,7 @@ pub struct PendingAuthorization {
     secret: Option<String>,
     scopes: Vec<String>,
     resource: Option<String>,
+    form: String,
     verifier: String,
 }
 
@@ -101,6 +103,18 @@ impl PendingAuthorization {
     /// Return the user to this URI instead of the client's first one.
     pub fn redirect_uri(mut self, uri: impl Into<String>) -> Self {
         self.redirect_uri = Some(uri.into());
+        self
+    }
+
+    /// Fill in the approval page's form, for the function that
+    /// [`OAuthConfig::approving`](super::OAuthConfig::approving) registers.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `fields` can't be serialized as a form.
+    #[track_caller]
+    pub fn form(mut self, fields: impl serde::Serialize) -> Self {
+        self.form = serde_urlencoded::to_string(fields).expect("the form should serialize");
         self
     }
 
@@ -143,7 +157,12 @@ impl PendingAuthorization {
     ///
     /// Fails with the server's response when it refuses the request or the exchange.
     pub async fn approve<U: Authenticatable>(&self, app: &Application, user: &U) -> Result<IssuedTokens> {
-        let response = app.post(self.at("/oauth/authorize/approve")).acting_as(user).await;
+        let response = app
+            .post(self.at("/oauth/authorize/approve"))
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body(self.form.clone())
+            .acting_as(user)
+            .await;
         let code = response
             .header("location")
             .and_then(|location| Url::parse(location).ok())

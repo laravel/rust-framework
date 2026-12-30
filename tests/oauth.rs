@@ -1294,6 +1294,92 @@ async fn an_application_can_show_its_own_page_and_change_the_api_prefix() -> lar
 }
 
 #[tokio::test]
+async fn an_application_saves_what_the_user_chose_on_the_page() -> laravel::Result<()> {
+    #[laravel::input]
+    #[validate(authenticated)]
+    struct ApproveApp {
+        #[validate(required, max_value(2))]
+        team_id: i64,
+    }
+
+    async fn save_team(
+        grant: Grant,
+        Authenticated(user): Authenticated<User>,
+        form: Valid<ApproveApp>,
+    ) -> laravel::Result<()> {
+        laravel::db::table("app_teams")
+            .upsert(
+                [laravel::db::values! { grant_id: &grant.id, team_id: form.team_id }],
+                ["grant_id"],
+                ["team_id"],
+            )
+            .await?;
+        // Only after the write, so a refusal has something to undo...
+        if form.team_id != user.id {
+            laravel::validation::invalid!(team_id => "You aren't in this team.");
+        }
+
+        Ok(())
+    }
+
+    let (app, taylor, _) = start(configure().with_services(|app| {
+        app.oauth().approving(save_team);
+    }))
+    .await?;
+    app.scope(async || {
+        laravel::db::default_connection()?
+            .schema()
+            .create("app_teams", |table| {
+                table
+                    .string("grant_id")
+                    .length(26)
+                    .primary()
+                    .references("oauth_grants")
+                    .cascade_on_delete();
+                table.big_integer("team_id");
+            })
+            .await?;
+        let team = async || laravel::db::table("app_teams").value::<i64>("team_id").await;
+        let grants = async || laravel::db::table("oauth_grants").count().await;
+        let _claude = oauth::fake().client(CLAUDE, claude());
+        let request = oauth::authorize(CLAUDE).scopes(["orders:read"]);
+        let submit = async |form: &[(&str, &str)]| {
+            let page = app.get(request.url()).acting_as(&taylor).await;
+            app.post(request.url().replace("authorize?", "authorize/approve?"))
+                .form(form)
+                .with_cookies_from(&page)
+                .header("referer", format!("https://acme.test{}", request.url()))
+                .acting_as(&taylor)
+                .await
+        };
+
+        for wrong in ["", "3", "2"] {
+            submit(&[("team_id", wrong)])
+                .await
+                .assert_redirect_to(request.url())
+                .assert_invalid(&["team_id"]);
+            assert_eq!((grants().await?, team().await?), (0, None), "{wrong}");
+        }
+
+        request.clone().form([("team_id", 1)]).approve(&app, &taylor).await?;
+        assert_eq!(team().await?, Some(1));
+        laravel::db::table("app_teams")
+            .update(laravel::db::values! { team_id: 2 })
+            .await?;
+        assert!(request.approve(&app, &taylor).await.is_err());
+        assert_eq!(team().await?, Some(2));
+        request.clone().form([("team_id", 1)]).approve(&app, &taylor).await?;
+        assert_eq!(team().await?, Some(1));
+
+        Grant::of(&taylor).await?[0].revoke().await?;
+        assert_eq!(team().await?, None);
+
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
 async fn the_approval_page_speaks_the_applications_language() -> laravel::Result<()> {
     let root = support::TempDir::with_files(
         "oauth-lang",

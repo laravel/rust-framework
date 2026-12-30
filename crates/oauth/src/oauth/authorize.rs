@@ -6,6 +6,7 @@ use http::{HeaderValue, header};
 use serde::Serialize;
 use url::{Url, form_urlencoded};
 
+use super::approving::{Approving, Extracted};
 use super::client::{self, Client, Registration};
 use super::events::{ClientRegistered, GrantCreated};
 use super::grant::Record;
@@ -266,8 +267,9 @@ impl Authorization {
         Ok(grant.is_some_and(|grant| self.scopes.iter().all(|scope| grant.scopes.contains(scope))))
     }
 
-    /// Record the user's approval, and return where to send the user with the code.
-    async fn approve(self, server: &Server, user_id: &str) -> Result<String> {
+    /// Record the user's approval, and return where to send the user with the code. When the user
+    /// submitted the page, `approving` is the application's function for it.
+    async fn approve(self, server: &Server, user_id: &str, approving: Option<Extracted>) -> Result<String> {
         let registers = self.client.registration == Registration::MetadataDocument
             && Client::find(&self.client.id).await?.is_none();
         let challenge = Challenge {
@@ -283,6 +285,10 @@ impl Authorization {
             }
             let (grant, created) = Record::approve(user_id, &self.client.id, &self.resource, &self.scopes).await?;
             let code = token::issue_code(&grant, &self.scopes, &challenge).await?;
+            let grant = grant.into_grant(self.client.clone(), server);
+            if let Some(approving) = approving {
+                approving(grant.clone()).await?;
+            }
 
             Ok((grant, created, code))
         })
@@ -295,16 +301,10 @@ impl Authorization {
             &[("code", &code)],
         );
         if registers {
-            emit(ClientRegistered {
-                client: self.client.clone(),
-            })
-            .await;
+            emit(ClientRegistered { client: self.client }).await;
         }
         if created {
-            emit(GrantCreated {
-                grant: grant.into_grant(self.client, server),
-            })
-            .await;
+            emit(GrantCreated { grant }).await;
         }
 
         Ok(url)
@@ -412,7 +412,7 @@ impl Middleware for Authorize {
     async fn handle(&self, mut request: Request, next: Next) -> Result<Response> {
         // An Inertia login returns here in the background, which can't show another page or site...
         if request.header("x-inertia").is_some() {
-            return Ok(leave_for(&request, request.full_url()));
+            return Ok(leave_for(true, request.full_url()));
         }
         let server = Server::current()?;
         server.warn_about_origin();
@@ -425,7 +425,7 @@ impl Middleware for Authorize {
         };
         if authorization.is_approved(&user_id).await? {
             return Ok(Response::new(Redirect::to(
-                authorization.approve(&server, &user_id).await?,
+                authorization.approve(&server, &user_id, None).await?,
             )));
         }
 
@@ -446,8 +446,8 @@ impl Middleware for Authorize {
 
 /// A redirect to another site. An Inertia visit can't follow one, so it gets a `409` that makes
 /// Inertia load the page in full.
-fn leave_for(request: &Request, url: String) -> Response {
-    Response::new(if request.header("x-inertia").is_some() {
+fn leave_for(inertia: bool, url: String) -> Response {
+    Response::new(if inertia {
         Redirect::to(url.clone())
             .status(409)
             .with_header("x-inertia-location", url)
@@ -456,21 +456,33 @@ fn leave_for(request: &Request, url: String) -> Response {
     })
 }
 
-pub(super) async fn approve(request: Request) -> Result<Response> {
+pub(super) async fn approve(request: Request, approving: Option<Approving>) -> Result<Response> {
     let server = Server::current()?;
     let user_id = logged_in(&request).await?;
+    let inertia = request.header("x-inertia").is_some();
     let url = match Authorization::parse(&server, request.uri().query().unwrap_or_default()).await? {
-        Ok(authorization) => authorization.approve(&server, &user_id).await?,
+        Ok(authorization) => {
+            // The form is checked before the transaction, which locks the grant...
+            let approving = match approving {
+                Some(approving) => match approving(request.into_http()).await {
+                    Ok(extracted) => Some(extracted),
+                    Err(rejection) => return Ok(Response::from_http(rejection)),
+                },
+                None => None,
+            };
+            authorization.approve(&server, &user_id, approving).await?
+        }
         Err(Problem::Redirect(url)) => url,
         Err(Problem::Page(message)) => return Err(abort_with(400, message)),
     };
 
-    Ok(leave_for(&request, url))
+    Ok(leave_for(inertia, url))
 }
 
 pub(super) async fn deny(request: Request) -> Result<Response> {
     let server = Server::current()?;
     logged_in(&request).await?;
+    let inertia = request.header("x-inertia").is_some();
     let url = match Authorization::parse(&server, request.uri().query().unwrap_or_default()).await? {
         Ok(authorization) => return_to(
             &server,
@@ -485,5 +497,5 @@ pub(super) async fn deny(request: Request) -> Result<Response> {
         Err(Problem::Page(message)) => return Err(abort_with(400, message)),
     };
 
-    Ok(leave_for(&request, url))
+    Ok(leave_for(inertia, url))
 }
