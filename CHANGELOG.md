@@ -2,6 +2,10 @@
 
 ## [Unreleased](https://github.com/laravel/rust-framework/compare/v0.7.0...0.x)
 
+### OAuth server
+
+Enable the `oauth` feature and call `app.oauth()` to let [other apps act for your users](docs/oauth.md) with their approval. Apps such as Claude register themselves, users approve them on a page you can replace, and `Authenticate` and `RequireScopes` accept their tokens. Use `Grant` to list and disconnect a user's apps.
+
 ## [v0.7.0](https://github.com/laravel/rust-framework/compare/v0.6.0...v0.7.0) - 2026-12-26
 
 Before you upgrade, read the [upgrade guide](docs/upgrade.md#v0-7-0). If your environment sets `ASSET_URL`, your pages now load their assets from it.

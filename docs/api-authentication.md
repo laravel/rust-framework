@@ -24,6 +24,8 @@ Laravel provides built-in personal access tokens and cookie-based session authen
 
 Inspired by GitHub's personal access tokens, Laravel lets each user generate multiple API tokens for their account from an account settings screen without the complexity of OAuth. You may grant each token specific scopes that restrict what it can do, and revoke individual tokens at any time. Tokens are stored hashed in a single database table and authenticate incoming requests through the `Authorization: Bearer` header.
 
+If other people's apps should ask your users for access, use Laravel's [OAuth server](oauth.md). Its tokens work on the same routes.
+
 > [!NOTE]
 > You are not required to use Laravel's built-in personal access tokens. If you prefer your own API token format, key header, or signed credential scheme, you may register a custom [request guard](authentication.md#request-guards) to authenticate incoming API requests however your application requires.
 

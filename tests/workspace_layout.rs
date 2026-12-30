@@ -206,6 +206,17 @@ const GRAPH: &[(&str, &[&str])] = &[
         ],
     ),
     (
+        "laravel-rust-oauth",
+        &[
+            "laravel-rust-cache",
+            "laravel-rust-client",
+            "laravel-rust-console",
+            "laravel-rust-core",
+            "laravel-rust-database",
+            "laravel-rust-http",
+        ],
+    ),
+    (
         "laravel-rust-schedule",
         &[
             "laravel-rust-cache",
@@ -244,6 +255,7 @@ const GRAPH: &[(&str, &[&str])] = &[
             "laravel-rust-macros",
             "laravel-rust-model-macros",
             "laravel-rust-notifications",
+            "laravel-rust-oauth",
             "laravel-rust-queue",
             "laravel-rust-queue-macros",
             "laravel-rust-redis",
@@ -315,6 +327,7 @@ const FRAMEWORK_ONLY_MEMBERS: &[(&str, usize)] = &[
     ("http", 17),
     ("inflector", 0),
     ("notifications", 0),
+    ("oauth", 0),
     ("queue", 3),
     ("redis", 0),
     ("schedule", 0),

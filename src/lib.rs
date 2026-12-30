@@ -63,6 +63,7 @@
 //! | `ses` | The `ses` mail transport |
 //! | `opentelemetry` | Trace export over OTLP, configured by the `OTEL_*` variables |
 //! | `reverb` | The `reverb:start` command, which runs a Reverb server for local development, configured in `laravel::reverb` |
+//! | `oauth` | An OAuth 2.1 server, in `laravel::oauth`, so other apps can act for your users. It needs a database driver feature too |
 //! | `search` | Full-text search over models, in `laravel::search`. It needs a database driver feature too |
 //!
 //! Enabling `database` without a driver feature is a compile error, so enable a driver feature
@@ -102,6 +103,8 @@ pub mod mail;
 pub mod model;
 pub mod notification;
 pub mod numeric;
+#[cfg(feature = "oauth")]
+pub mod oauth;
 pub mod pagination;
 pub mod prelude;
 pub mod process;

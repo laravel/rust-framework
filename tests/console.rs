@@ -471,6 +471,9 @@ async fn listings_sort_commands_under_their_first_namespace_and_hide_private_com
         "migrate",
         "migrate:fresh",
         "migrate:status",
+        "oauth",
+        "oauth:client",
+        "oauth:prune",
         "queue",
         "queue:clear",
         "queue:continue",
@@ -532,6 +535,7 @@ async fn listings_sort_commands_under_their_first_namespace_and_hide_private_com
             ]
             .contains(name)
     });
+    expected.retain(|name| cfg!(feature = "oauth") || !name.starts_with("oauth"));
     expected.retain(|name| cfg!(feature = "search") || !name.starts_with("search"));
     expected.retain(|name| cfg!(feature = "reverb") || !name.starts_with("reverb"));
 
