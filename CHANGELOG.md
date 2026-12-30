@@ -2,6 +2,10 @@
 
 ## [Unreleased](https://github.com/laravel/rust-framework/compare/v0.7.0...0.x)
 
+### Added
+
+* [Error monitoring on Laravel Cloud](docs/errors.md#reporting-errors) shows which job failed, with its name, ID, connection, queue, and attempt. [#1437](https://github.com/laravel/rust-framework/pull/1437)
+
 ## [v0.7.0](https://github.com/laravel/rust-framework/compare/v0.6.0...v0.7.0) - 2026-12-26
 
 Before you upgrade, read the [upgrade guide](docs/upgrade.md#v0-7-0). If your environment sets `ASSET_URL`, your pages now load their assets from it.

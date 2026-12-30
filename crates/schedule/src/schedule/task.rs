@@ -3,6 +3,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use jiff::civil::{self, Time};
@@ -18,6 +19,7 @@ use crate::Result;
 use crate::config::Config;
 use crate::console::{Commands, CommandsInternals as _, Console, ConsoleInternals as _, Invoke};
 use crate::container::{Callback, CallbackResult, Requirement};
+use crate::context::execution::{Execution, ScheduledTask};
 use crate::context::{Context, Internals};
 use crate::errors::panic;
 use crate::event::{Event, Listener};
@@ -477,6 +479,29 @@ impl Task {
         }
     }
 
+    pub(super) fn execution(&self, commands: &Commands, redacts: &[String]) -> ScheduledTask {
+        let name = match &self.action {
+            Action::Command(command) => {
+                let arguments = std::iter::once(command.into()).chain(self.arguments.iter().cloned());
+                commands
+                    .redacted_line(arguments.collect(), redacts)
+                    .unwrap_or_else(|| command.clone())
+            }
+            _ => self.description.clone(),
+        };
+
+        ScheduledTask {
+            cloud_trace_id: crate::str::uuid7().to_string(),
+            started_at: crate::clock::system_timestamp(),
+            name,
+            cron: self.fields.join(" "),
+            repeat_seconds: self.repeat_seconds,
+            without_overlapping: self.overlap_expiration.is_some(),
+            on_one_runner: self.on_one_runner,
+            command_reported: AtomicBool::new(false),
+        }
+    }
+
     pub(super) fn command_line(&self) -> Option<String> {
         let mut command = match &self.action {
             Action::Call(_) | Action::Job(_) => return None,
@@ -613,7 +638,12 @@ impl Task {
                 result.exit_code = code;
                 if code != Some(0) {
                     let error = crate::Error::from(ProcessExited(code));
-                    Context::expect("scheduled process failure").report_rendered(&error);
+                    let execution = Execution::enclosing();
+                    let reported = matches!(execution.as_deref(), Some(Execution::ScheduledTask(task)) if task.command_reported.load(Ordering::Relaxed));
+                    // The error that the command reported may explain its status, but never a signal...
+                    if code.is_none() || !reported {
+                        Context::expect("scheduled process failure").report_rendered(&error);
+                    }
                     result.error = Some(error);
                 }
             }
@@ -667,6 +697,17 @@ impl Task {
             .stdin(Stdio::null())
             .envs(crate::foundation::telemetry::trace_env(&tracing::Span::current()))
             .kill_on_drop(true);
+        let execution = Execution::enclosing();
+        let monitored = match execution.as_deref() {
+            Some(Execution::ScheduledTask(task)) => {
+                let reported = tempfile::NamedTempFile::new()
+                    .ok()
+                    .map(tempfile::NamedTempFile::into_temp_path);
+                command.envs(task.env(reported.as_deref()));
+                reported.map(|reported| (task, reported))
+            }
+            _ => None,
+        };
         if let Some((path, mode)) = &self.output {
             let file = output_file(&base_path.join(path), *mode).await?.into_std().await;
             command.stderr(file.try_clone()?).stdout(file);
@@ -684,6 +725,11 @@ impl Task {
         let status = command.status().await.map_err(|error| {
             crate::Error::from(error).context(format!("failed to start `{}`", self.command_line().unwrap_or_default()))
         })?;
+        if let Some((task, reported)) = monitored
+            && reported.metadata().is_ok_and(|file| file.len() > 0)
+        {
+            task.mark_command_reported();
+        }
         Ok(status.code())
     }
 

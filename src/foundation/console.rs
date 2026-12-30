@@ -10,6 +10,7 @@ use super::{Application, LoggingError, shutdown_signal, telemetry};
 use crate::config::dotenv;
 use crate::console::markup::clean;
 use crate::console::{CommandsInternals as _, Console, ConsoleInternals as _};
+use crate::context::execution::{Execution, ScheduledTask};
 use crate::context::{App, Context, Internals};
 use crate::errors::panic;
 
@@ -117,6 +118,7 @@ impl Application {
     ) -> u8 {
         let started = std::time::Instant::now();
         let context = Context::new(Arc::clone(&self.shared), None);
+        ScheduledTask::continue_in(&context);
         context
             .clone()
             .run_work(async {
@@ -183,6 +185,9 @@ impl Application {
         }
 
         self.shared.reporter.report_for_console(error);
+        if let Some(Execution::ScheduledTask(task)) = Execution::enclosing().as_deref() {
+            task.mark_command_reported();
+        }
         console.error(clean(&format!("{error:#}")));
         1
     }
@@ -1897,7 +1902,7 @@ mod tests {
         let event: serde_json::Value = serde_json::from_str(&line).unwrap();
         assert_eq!(event["message"], "no metrics");
         assert_eq!(event["execution_type"], "command");
-        assert_eq!(event["execution_context"]["command"], "app orders:watch");
+        assert_eq!(event["execution_context"]["command"], "orders:watch");
     }
 
     #[tokio::test]

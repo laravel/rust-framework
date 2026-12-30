@@ -9,9 +9,9 @@ use futures_util::future::BoxFuture;
 use indexmap::IndexMap;
 use tracing::Instrument;
 
+use crate::context::execution::{self, Execution};
 use crate::context::{Context, Internals};
 use crate::error::Result;
-use crate::errors::cloud::{self, Execution};
 use crate::errors::panic::catch_quietly;
 use crate::time::{Span, ToSpan};
 
@@ -273,9 +273,19 @@ fn record(context: &Context, root: &clap::Command, matches: &clap::ArgMatches) {
     if let Some(monitoring) = &config.cloud.error_monitoring
         && let Some(name) = matches.subcommand_name()
     {
-        let line = arguments::command_line(root, matches, &monitoring.redact_command_input_fields);
-        let execution = Execution::command(config, name.to_owned(), line);
-        let _ = context.local::<cloud::Running>().0.set(Arc::new(execution));
+        let id = config.cloud.command_uuid.as_deref();
+        let id = id.and_then(|id| id.strip_prefix("comm-").unwrap_or(id).parse().ok());
+
+        // Changes nothing for a scheduled command, whose context already runs the task...
+        let _ = context
+            .local::<execution::Running>()
+            .0
+            .set(Arc::new(Execution::Command {
+                cloud_trace_id: id.unwrap_or_else(crate::str::uuid7).to_string(),
+                started_at: crate::clock::system_timestamp(),
+                name: name.to_owned(),
+                line: arguments::command_line(root, matches, &monitoring.redact_command_input_fields),
+            }));
     }
 }
 
@@ -547,6 +557,9 @@ pub trait CommandsInternals {
     /// [`run`](Self::run) never records it.
     fn record(&self, program: OsString, arguments: Vec<OsString>);
 
+    /// `None` when `arguments` don't parse, since nothing then says which values are secrets.
+    fn redacted_line(&self, arguments: Vec<OsString>, redacts: &[String]) -> Option<String>;
+
     /// Parse `arguments` and execute the matched command.
     ///
     /// # Errors
@@ -622,6 +635,13 @@ impl CommandsInternals for Commands {
         if let Ok(matches) = root.try_get_matches_from_mut(std::iter::once(program).chain(arguments)) {
             record(&Context::expect("console command execution"), &root, &matches);
         }
+    }
+
+    fn redacted_line(&self, arguments: Vec<OsString>, redacts: &[String]) -> Option<String> {
+        let mut root = arguments::with_local_verbosity(self.definition()).no_binary_name(true);
+        let matches = root.try_get_matches_from_mut(arguments).ok()?;
+
+        Some(arguments::command_line(&root, &matches, redacts))
     }
 
     async fn run(&self, program: OsString, arguments: Vec<OsString>, console: &mut Console) -> Result<u8> {

@@ -20,6 +20,7 @@ use crate::console::markup::clean;
 use crate::console::theme::elapsed;
 use crate::console::{Commands, Console, ConsoleInternals as _, Invoke, clap, trap_stop};
 use crate::container::Inject;
+use crate::context::execution::{self, Execution};
 use crate::context::{Context, Internals};
 use crate::errors::panic;
 use crate::event;
@@ -331,6 +332,14 @@ impl Invocation {
         };
 
         let attempt_context = self.context.of_application();
+        if let Some(monitoring) = &attempt_context.config().cloud.error_monitoring {
+            let commands = attempt_context.part::<Commands>();
+            let execution = task.execution(commands, &monitoring.redact_command_input_fields);
+            let _ = attempt_context
+                .local::<execution::Running>()
+                .0
+                .set(Arc::new(Execution::ScheduledTask(execution)));
+        }
         attempt_context
             .clone()
             .run_work(async {

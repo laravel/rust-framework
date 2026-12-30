@@ -1,6 +1,8 @@
 //! `laravel::context`, which the `laravel-rust` package documents.
 
 mod body;
+#[doc(hidden)]
+pub mod execution;
 mod finish;
 mod locals;
 mod once;
@@ -65,6 +67,8 @@ struct State {
     app: Arc<App>,
     cold: OnceLock<Box<ColdState>>,
     request: Option<RequestState>,
+    /// The state of the context that this one was made from with [`Internals::fresh`].
+    parent: Option<Arc<Self>>,
     finish: Finish,
 }
 
@@ -521,14 +525,19 @@ impl RequestState {
 }
 
 impl Context {
-    fn from_parts(app: Arc<App>, request: Option<RequestState>, finish: Finish) -> Self {
+    fn from_parts(app: Arc<App>, request: Option<RequestState>, parent: Option<Arc<State>>, finish: Finish) -> Self {
+        Self::from_state(Arc::new(State {
+            app,
+            cold: OnceLock::new(),
+            request,
+            parent,
+            finish,
+        }))
+    }
+
+    fn from_state(state: Arc<State>) -> Self {
         Self {
-            state: Arc::new(State {
-                app,
-                cold: OnceLock::new(),
-                request,
-                finish,
-            }),
+            state,
             finish: None,
             building: None,
             locale: None,
@@ -706,9 +715,13 @@ pub trait Internals: Sized {
     fn set_locale(&self, locale: String);
 
     /// A new context for the same application, in this context's database transaction, so a job
-    /// run now with `dispatch_sync` sees its caller's rows.
+    /// run now with `dispatch_sync` sees its caller's rows. This context is its [`parent`](Self::parent).
     #[must_use]
     fn fresh(&self) -> Self;
+
+    /// The context that this one was made from with [`fresh`](Self::fresh), such as the worker's for
+    /// a queued job, or the caller's for a job run with `dispatch_sync`.
+    fn parent(&self) -> Option<Self>;
 
     /// A new context of the same application, outside any request, as `Application::scope` makes.
     /// The scheduler runs each task in one.
@@ -823,11 +836,11 @@ pub trait Internals: Sized {
 
 impl Internals for Context {
     fn new(app: Arc<App>, request: Option<RequestState>) -> Self {
-        Self::from_parts(app, request, Finish::open())
+        Self::from_parts(app, request, None, Finish::open())
     }
 
     fn unowned(app: Arc<App>) -> Self {
-        Self::from_parts(app, None, Finish::unowned())
+        Self::from_parts(app, None, None, Finish::unowned())
     }
 
     fn with_own_finish(mut self) -> Self {
@@ -879,8 +892,17 @@ impl Internals for Context {
         Self {
             #[cfg(feature = "database")]
             transaction: self.transaction.clone(),
-            ..Self::new(Arc::clone(&self.state.app), None)
+            ..Self::from_parts(
+                Arc::clone(&self.state.app),
+                None,
+                Some(Arc::clone(&self.state)),
+                Finish::open(),
+            )
         }
+    }
+
+    fn parent(&self) -> Option<Self> {
+        self.state.parent.clone().map(Self::from_state)
     }
 
     fn of_application(&self) -> Self {

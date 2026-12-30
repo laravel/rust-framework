@@ -14,6 +14,7 @@ use super::fake::Dispatched;
 use super::job::__Registration;
 use super::queueable::{MissingModels, Undecodable};
 use super::{Attempt, JobId};
+use crate::context::execution::Execution;
 use crate::context::{Context, Internals, Values};
 use crate::errors::panic;
 use crate::{Error, Result};
@@ -74,6 +75,9 @@ pub struct Payload {
     #[cfg(feature = "opentelemetry")]
     #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
     pub(crate) trace: std::collections::HashMap<String, String>,
+    /// The Laravel Cloud trace ID of the request, command, or job that dispatched the job.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) cloud_trace_id: Option<String>,
     /// The job's models as they were dispatched, which a queue fake's assertions read.
     #[serde(skip)]
     pub(crate) dispatched: Dispatched,
@@ -130,6 +134,7 @@ impl Payload {
             batch: None,
             #[cfg(feature = "opentelemetry")]
             trace: crate::foundation::telemetry::job_trace(&tracing::Span::current()),
+            cloud_trace_id: Execution::enclosing().and_then(|execution| execution.cloud_trace_id().map(str::to_owned)),
             dispatched: job.dispatched,
         }
     }
