@@ -104,7 +104,7 @@ pub async fn show(
 }
 ```
 
-For a route like `/projects/{project}`, [route model binding](models.md#route-model-binding) finds the project or returns a `404` response. If the route binds a different column, such as `/projects/{project:slug}`, Laravel uses that column's type in the OpenAPI document as well. Once the policy allows the user to view the project, `ProjectResource::from` copies its `id` and `name`, leaving internal columns out of the response.
+For a route like `/projects/{project}`, [route model binding](models.md#route-model-binding) finds the project or returns a `404` response. If the route binds a different column, such as `/projects/{project:slug}`, Laravel uses that column's type in the OpenAPI document as well.
 
 <a name="computed-fields"></a>
 #### Computed fields
