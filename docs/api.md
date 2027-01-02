@@ -449,17 +449,22 @@ When you run `laravel api:docs` or `laravel api:export`, Laravel inspects your r
 <a name="describing-an-endpoint"></a>
 ### Describing an endpoint
 
-Laravel groups endpoints by their handler module. For example, `projects::store` appears under **Projects** with the operation ID `createProject`. Many client generators use this ID as a method name, so if you plan to move the handler or publish an SDK, you may give the operation a permanent ID and group with `id` and `tag`.
+By default, Laravel groups endpoints in your OpenAPI specification by their handler module and generates an operation ID from the handler name. For example, `projects::store` appears under the **Projects** group with the operation ID `createProject`. Because client and SDK generators often use the operation ID as a method name, you may set a permanent `id` and `tag` on `#[laravel::endpoint]` so refactoring a handler won't break generated clients:
 
-Laravel infers the successful response status and schema from your handler's return type (`200` for `Json<T>`, `201` for `Created<T>`, and `204` for `NoContent`) and automatically documents framework errors such as `404` for a missing model.
+```rust
+#[laravel::endpoint(id = "createProject", tag = "Projects")]
+pub async fn store(
+    Authenticated(user): Authenticated<User>,
+    Valid(input): Valid<NewProject>,
+) -> laravel::Result<Created<ProjectResource>> {
+    // ...
+}
+```
 
-To document additional status codes your handler may return, such as a `409 Conflict` when a project name is already taken, add `response(...)` to the attribute:
+Laravel infers the successful response status and schema from your handler's return type (`200` for `Json<T>`, `201` for `Created<T>`, and `204` for `NoContent`) and automatically documents framework errors such as `404` for a missing model. To document additional status codes your handler may return, such as a `409 Conflict` when a project name is already taken, add `response(...)` to the attribute:
 
 ```rust
 #[laravel::endpoint(
-    id = "createProject",
-    tag = "Projects",
-    example = json!({ "name": "Atlas" }),
     response(
         409,
         ProjectConflict,
@@ -476,7 +481,19 @@ pub async fn store(
 
 You may omit the response type to supply a description alone. If you build a response manually or return `Json<Value>`, you may also specify an explicit success response, such as `response(200, ProjectResource, "The requested project.")`, which replaces the response Laravel would otherwise infer from the return type.
 
-When you provide an `example`, Laravel validates it against the handler's request body type during export, so `api:export` fails if you rename a field or change its type without updating the example.
+To include a sample request body in your API reference, pass `example` to `#[laravel::endpoint]`:
+
+```rust
+#[laravel::endpoint(example = json!({ "name": "Atlas" }))]
+pub async fn store(
+    Authenticated(user): Authenticated<User>,
+    Valid(input): Valid<NewProject>,
+) -> laravel::Result<Created<ProjectResource>> {
+    // ...
+}
+```
+
+Laravel validates `example` against your handler's request body type when exporting, so `laravel api:export` fails if you rename a field or change its type without updating the example.
 
 <a name="describing-your-data"></a>
 ### Describing your data
