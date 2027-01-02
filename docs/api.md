@@ -385,7 +385,7 @@ Sometimes a user is allowed to view a parent resource, but only certain users sh
 ```rust
 use laravel::pagination::Paginator;
 
-use crate::policies::BillingPolicy;
+use crate::policies::InvoicePolicy;
 
 /// List projects
 #[laravel::endpoint(response(403, "You can't view invoices for this team."))]
@@ -394,7 +394,7 @@ pub async fn index(
     query: ApiQuery<ProjectResource>,
 ) -> laravel::Result<Json<Paginator<ProjectResource>>> {
     if query.includes(ProjectResource::invoices) {
-        user.authorize(BillingPolicy::view, ()).await?;
+        user.authorize(InvoicePolicy::view_any, ()).await?;
     }
 
     let query = query.constrain(
@@ -413,8 +413,6 @@ pub async fn index(
 ```
 
 While `filter` limits which projects appear in the response, `constrain` applies only to the invoices Laravel loads for those projects, so a project with only draft invoices still appears with an empty `invoices` array when requested.
-
-Remember that `#[include]` doesn't enforce authorization on its own. If another endpoint accepts `ApiQuery` or `ApiIncludes` for the same resource, apply the same authorization checks and constraints there too, or use a separate resource without the `invoices` field.
 
 <a name="custom-query-parameters"></a>
 ### Custom query parameters
