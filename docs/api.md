@@ -305,7 +305,7 @@ pub struct ProjectResource {
 }
 ```
 
-When a client requests `/api/projects?include=invoices`, Laravel eager loads the invoices for the page of projects together. Here's one project from the response:
+Once a relationship is marked with `#[include]`, clients can request it using the `include` query parameter, such as `/api/projects?include=invoices`. Laravel eager loads the invoices for the entire page of projects together and includes them in the response:
 
 ```json
 {
