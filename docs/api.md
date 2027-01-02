@@ -284,7 +284,7 @@ let projects = Project::query()
 <a name="including-relationships"></a>
 ### Including relationships
 
-Most clients won't need a list of invoices every time they request a project. To let a client ask for them when it does, define an `InvoiceResource` and add an `#[include]` field named after the project's `invoices` [relationship](model-relationships.md):
+Sometimes API consumers need related records alongside a resource without making a second HTTP request. For example, suppose your `Project` model defines an `invoices` [relationship](model-relationships.md) and clients occasionally want a project's invoices included in the response. Define an `InvoiceResource` and add an `#[include]` field matching the relationship's name on `ProjectResource`:
 
 ```rust
 use crate::models::Invoice;
