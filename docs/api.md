@@ -219,7 +219,7 @@ On `GET` endpoints that return resources, you may let clients filter, sort, and 
 <a name="filtering-and-sorting"></a>
 ### Filtering and sorting
 
-Suppose your dashboard shows all of a team's projects, but your mobile app only needs the active ones. Rather than write a second endpoint, let clients ask for projects by status and choose the order they appear in. Once you've added a `status` column to `Project`, mark the fields clients may filter and sort on `ProjectResource`:
+Often, API consumers need to filter records by a specific attribute or sort the results in a particular order. Rather than writing separate endpoints for each view, mark the fields clients may filter and sort on `ProjectResource`:
 
 ```rust
 #[laravel::resource(model = Project)]
