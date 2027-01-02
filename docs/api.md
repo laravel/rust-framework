@@ -529,21 +529,21 @@ pub enum Status {
 <a name="exporting-an-openapi-document"></a>
 ### Exporting an OpenAPI document
 
-Laravel uses your application's name and URL for the reference by default. To give the API a different name or point the explorer at a sandbox where developers can try requests, set these values in `.env`:
+When you're ready to publish your API documentation or feed your specification into a client SDK generator, run the `api:export` command to write a self-contained OpenAPI 3.1 document to disk:
+
+```shell
+laravel api:export --output docs/openapi.json
+```
+
+The exported file includes all of your `#[laravel::endpoint]` routes along with every request, response, and resource schema they reference.
+
+By default, Laravel uses your application's `APP_NAME` and `APP_URL` as the API's title and server URL. To customize the title, version, or server URL (for example, to point interactive playgrounds at a sandbox environment), set these environment variables in `.env`, omitting the `/api` prefix from `API_SERVER` since your routes already include it:
 
 ```ini
 API_TITLE="Projects API"
 API_VERSION=1.0.0
 API_SERVER=https://sandbox.example.com
 ```
-
-Omit the `/api` prefix from `API_SERVER` because your routes already include it. To generate an OpenAPI 3.1 document, run the `api:export` command from your application directory:
-
-```shell
-laravel api:export --output docs/openapi.json
-```
-
-Laravel writes a single file with the schemas it references. You can give the file to a client generator or commit it alongside your documentation. If two handlers use the same operation ID, the export fails so you can give each one a distinct name.
 
 <a name="publishing-with-mintlify"></a>
 ### Publishing with Mintlify
