@@ -380,7 +380,7 @@ Because `ApiIncludes` accepts only `include`, Laravel documents only the `includ
 <a name="authorizing-includes"></a>
 ### Authorizing includes
 
-Sometimes a user is allowed to view a parent resource, but only certain users should be able to include a sensitive relationship, or only a subset of those related records should be returned. For example, if everyone on a team may list projects but only billing managers may view finalized invoices, check `query.includes` to authorize the include and use `query.constrain` to exclude draft invoices before the relationship is loaded:
+Sometimes a user is allowed to view a parent resource, but only certain users should be able to include a sensitive relationship, or only a subset of those related records should be returned. Use `query.includes` to check whether the client requested a relationship so you can authorize it, and `query.constrain` to filter the related records before they are loaded. For example, if everyone on a team may list projects but only billing managers may view finalized invoices:
 
 ```rust
 use laravel::pagination::Paginator;
