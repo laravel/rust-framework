@@ -380,7 +380,7 @@ Because `ApiIncludes` accepts only `include`, Laravel documents only the `includ
 <a name="authorizing-includes"></a>
 ### Authorizing includes
 
-Suppose everyone on the team may list projects, but only the people who manage billing may view invoices. Even then, they should only see invoices you've issued. Check the user's permission when the client asks for invoices, then use `constrain` to leave drafts out of the response:
+Sometimes a user is allowed to view a parent resource, but only certain users should be able to include a sensitive relationship, or only a subset of those related records should be returned. For example, if everyone on a team may list projects but only billing managers may view finalized invoices, check `query.includes` to authorize the include and use `query.constrain` to exclude draft invoices before the relationship is loaded:
 
 ```rust
 use laravel::pagination::Paginator;
