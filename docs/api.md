@@ -235,7 +235,7 @@ pub struct ProjectResource {
 }
 ```
 
-Next, take an `ApiQuery<ProjectResource>` argument in the `index` handler. Start with the projects the user may see, then apply the client's choices to that query:
+Next, accept an `ApiQuery<ProjectResource>` argument in your `index` handler. Scope your base query to the projects the user is allowed to see, then pass the `ApiQuery` to `apply` so Laravel adds the client's requested filters, sorting, and eager-loaded relationships to the query:
 
 ```rust
 use laravel::pagination::Paginator;
