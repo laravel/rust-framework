@@ -22,7 +22,9 @@
 
 When building an API, you often need a transformation layer between your models and the JSON responses returned to clients. For example, a client listing their projects might need each project's name and outstanding invoices, without seeing the internal notes your team keeps on the account.
 
-Laravel's API resources let you choose the exact fields to return and the relationships a client may request, filter, or sort by. Once you're ready to share your endpoints, Laravel can also generate an [OpenAPI](https://www.openapis.org/) 3.1 document from your routes, resources, and validation rules so documentation sites and client generators know how to call your API.
+Laravel's API resources let you choose the exact fields to return and the relationships a client may request, filter, or sort by. Once you're ready to share your endpoints, Laravel inspects your routes, resources, and validation rules to generate an [OpenAPI](https://www.openapis.org/) 3.1 document automatically.
+
+You can preview that specification locally with an interactive explorer, or export it and publish polished, interactive API documentation on services like [Mintlify](https://www.mintlify.com/), [Scalar](https://scalar.com/), and [ReadMe](https://readme.com/). Because the specification is generated directly from your Rust types and validation rules, your API reference, request playgrounds, and generated client SDKs stay in sync as your application evolves.
 
 <a name="your-first-endpoint"></a>
 ## Your first endpoint
