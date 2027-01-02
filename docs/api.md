@@ -16,7 +16,6 @@
     - [Describing an endpoint](#describing-an-endpoint)
     - [Describing your data](#describing-your-data)
     - [Exporting an OpenAPI document](#exporting-an-openapi-document)
-- [Testing](#testing)
 
 <a name="introduction"></a>
 ## Introduction
@@ -542,26 +541,4 @@ By default, Laravel uses your application's `APP_NAME` and `APP_URL` as the API'
 API_TITLE="Projects API"
 API_VERSION=1.0.0
 API_SERVER=https://sandbox.example.com
-```
-
-<a name="testing"></a>
-## Testing
-
-Use `assert_exact_json` in your feature tests to verify the exact JSON payload an endpoint returns and ensure no extra fields are exposed. You may also inspect the generated OpenAPI specification in memory with `laravel::api::document()`:
-
-```rust
-use laravel::testing::prelude::*;
-
-#[laravel::test]
-async fn clients_can_discover_the_supported_currencies(app: Application) {
-    app.get("/api/currencies")
-        .await
-        .assert_ok()
-        .assert_exact_json(json!(["USD", "EUR"]));
-
-    let spec = laravel::api::document().unwrap();
-    let endpoint = &spec["paths"]["/api/currencies"]["get"];
-
-    assert_eq!(endpoint["summary"], "List supported currencies");
-}
 ```
