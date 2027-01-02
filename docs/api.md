@@ -196,9 +196,9 @@ pub fn routes(route: &mut Router) {
 }
 ```
 
-When a client omits the bearer token or sends an invalid one, `Authenticate` returns a `401` response. If you also enable `stateful_api()` for a [single-page app](api-authentication.md#single-page-apps), Laravel lists both bearer tokens and the session cookie as alternatives. Attaching `RequireScopes::all` or `RequireScopes::any` adds a `403` response and notes the required scopes in the endpoint's description.
+When a client omits the bearer token or sends an invalid one, `Authenticate` returns a `401` response. Attaching `RequireScopes::all` or `RequireScopes::any` adds a `403` response and notes the required scopes in the endpoint's description.
 
-If you use a custom [request guard](authentication.md#request-guards) with `Authenticate::via`, annotate its `RequestGuard` implementation with `#[laravel::security(bearer)]` so the API explorer sends the token in the `Authorization` header:
+If you use a custom [request guard](authentication.md#request-guards) with `Authenticate::via`, annotate its `RequestGuard` implementation with `#[laravel::security(bearer)]` so Laravel documents the `Authorization: Bearer` security scheme in your OpenAPI specification:
 
 ```rust
 use laravel::auth::RequestGuard;
