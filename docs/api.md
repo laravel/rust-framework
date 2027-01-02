@@ -73,6 +73,8 @@ The `#[laravel::endpoint]` attribute only adds a handler's routes to your OpenAP
 
 Resources define the exact JSON shape your endpoints return and document each field in your OpenAPI specification. By listing only the fields you want to expose, you can add columns to your models later without accidentally leaking internal data to API clients.
 
+You may keep resources shared across multiple endpoints in a `src/http/resources/` directory (for example, `src/http/resources/project.rs`), or define a resource directly alongside the handlers that use it in `src/http/handlers/`.
+
 <a name="model-resources"></a>
 ### Model resources
 
