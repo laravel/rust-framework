@@ -155,7 +155,7 @@ pub async fn store(
 }
 ```
 
-If the client sends malformed JSON, Laravel returns a `400` response; if the JSON is valid but `name` is missing, empty, or longer than 80 characters, Laravel returns a `422` response with the validation errors. Those same validation rules are reflected in your OpenAPI schema so clients know `name` is required and capped at 80 characters, and updating the rule automatically updates the schema the next time you export.
+Laravel reflects your validation rules in the generated OpenAPI schema automatically, so clients can see that `name` is required and limited to 80 characters.
 
 <a name="custom-resources"></a>
 ### Custom resources
