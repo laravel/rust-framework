@@ -46,6 +46,11 @@ pub(crate) fn expand(resource: Resource, mut item: ItemStruct) -> syn::Result<To
 
     for field in &mut fields.named {
         let options = Options::take(field)?;
+        if options.omit_if_none {
+            field
+                .attrs
+                .push(parse_quote!(#[serde(skip_serializing_if = "::core::option::Option::is_none")]));
+        }
         let Some(model) = &resource.model else {
             if options.include.is_some() || options.filterable || options.sortable || options.from.is_some() {
                 return Err(syn::Error::new_spanned(
@@ -82,6 +87,7 @@ pub(crate) fn expand(resource: Resource, mut item: ItemStruct) -> syn::Result<To
 struct Options {
     filterable: bool,
     sortable: bool,
+    omit_if_none: bool,
     include: Option<Attribute>,
     from: Option<Expr>,
 }
@@ -90,6 +96,7 @@ impl Options {
     fn take(field: &mut Field) -> syn::Result<Self> {
         let mut options = Self::default();
         let mut from_attr = None;
+        let mut omit_attr = None;
         for attr in std::mem::take(&mut field.attrs) {
             if attr.path().is_ident("include") {
                 if options.include.is_some() {
@@ -102,12 +109,33 @@ impl Options {
                 }
                 options.from = Some(attr.parse_args::<Expr>()?);
                 from_attr = Some(attr);
+            } else if attr.path().is_ident("omit_if_none") {
+                attr.meta.require_path_only()?;
+                if options.omit_if_none {
+                    return Err(syn::Error::new_spanned(attr, "duplicate `#[omit_if_none]`"));
+                }
+                options.omit_if_none = true;
+                omit_attr = Some(attr);
             } else if attr.path().is_ident("filterable") || attr.path().is_ident("sortable") {
                 attr.meta.require_path_only()?;
                 options.filterable |= attr.path().is_ident("filterable");
                 options.sortable |= attr.path().is_ident("sortable");
             } else {
                 field.attrs.push(attr);
+            }
+        }
+        if let Some(attr) = &omit_attr {
+            if options.include.is_some() {
+                return Err(syn::Error::new_spanned(
+                    attr,
+                    "`#[include]` fields are already omitted when not requested",
+                ));
+            }
+            if option_inner(&field.ty).is_none() {
+                return Err(syn::Error::new_spanned(
+                    attr,
+                    "`#[omit_if_none]` requires an `Option<T>` field",
+                ));
             }
         }
         if let Some(attr) = from_attr

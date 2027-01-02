@@ -721,3 +721,80 @@ async fn computed_fields_and_unknown_route_binding_columns_behave_as_declared() 
 
     Ok(())
 }
+
+#[tokio::test]
+async fn omit_if_none_hides_missing_fields_from_json_and_marks_them_optional_in_openapi() -> laravel::Result<()> {
+    #[laravel::resource(model = Project)]
+    struct ConditionalProject {
+        id: u64,
+        display_name: String,
+        #[omit_if_none]
+        #[from(|project| matches!(project.status, Status::Active).then(|| "live".to_owned()))]
+        badge: Option<String>,
+        #[omit_if_none]
+        #[from(|_| None)]
+        internal_notes: Option<String>,
+    }
+
+    #[laravel::resource]
+    struct Summary {
+        count: u32,
+        #[omit_if_none]
+        warning: Option<String>,
+    }
+
+    let app = app(ConnectionConfig::new("sqlite::memory:"));
+    app.scope(async || {
+        seed().await?;
+        let active = Project::find_or_fail(3).await?;
+        let mut resource = ConditionalProject::from(active);
+        assert_eq!(
+            json!(resource),
+            json!({"id": 3, "display_name": "Atlas", "badge": "live"})
+        );
+
+        resource.internal_notes = Some("vip".into());
+        assert_eq!(
+            json!(resource),
+            json!({"id": 3, "display_name": "Atlas", "badge": "live", "internal_notes": "vip"})
+        );
+
+        let archived = Project::find_or_fail(4).await?;
+        assert_eq!(
+            json!(ConditionalProject::from(archived)),
+            json!({"id": 4, "display_name": "Archive"})
+        );
+
+        assert_eq!(
+            json!(Summary {
+                count: 2,
+                warning: None
+            }),
+            json!({"count": 2})
+        );
+        assert_eq!(
+            json!(Summary {
+                count: 2,
+                warning: Some("overdue".into()),
+            }),
+            json!({"count": 2, "warning": "overdue"})
+        );
+
+        let mut schemas = Schemas::default();
+        let output = schemas.output::<ConditionalProject>()?;
+        let resolved = schemas.resolve(&output)?;
+        assert_eq!(resolved["required"], json!(["id", "display_name"]));
+        assert!(resolved["properties"].get("badge").is_some());
+        assert!(resolved["properties"].get("internal_notes").is_some());
+
+        let summary_output = schemas.output::<Summary>()?;
+        let summary_resolved = schemas.resolve(&summary_output)?;
+        assert_eq!(summary_resolved["required"], json!(["count"]));
+        assert!(summary_resolved["properties"].get("warning").is_some());
+
+        Ok::<_, laravel::Error>(())
+    })
+    .await?;
+
+    Ok(())
+}

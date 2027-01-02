@@ -5,8 +5,8 @@
 - [Defining resources](#defining-resources)
     - [Model resources](#model-resources)
     - [Custom resources](#custom-resources)
-- [Creating resources](#creating-resources)
 - [Authenticating requests](#authenticating-requests)
+- [Creating resources](#creating-resources)
 - [Querying resources](#querying-resources)
     - [Filtering and sorting](#filtering-and-sorting)
     - [Including relationships](#including-relationships)
@@ -122,6 +122,37 @@ pub struct ProjectResource {
 
 Laravel computes each `#[from(...)]` field before copying the remaining columns, so you can read fields from the model even when the resource also returns them directly. Because computed fields aren't database columns, you can't combine `#[from(...)]` with `#[filterable]`, `#[sortable]`, or `#[include]`.
 
+<a name="conditional-fields"></a>
+#### Conditional fields
+
+Sometimes you may want to omit a field from the JSON response entirely when it has no value or when only certain users should see it. Mark an `Option<T>` field with `#[omit_if_none]` so Laravel drops the key whenever its value is `None` (and marks the property as optional in your OpenAPI specification):
+
+```rust
+#[laravel::resource(model = Project)]
+pub struct ProjectResource {
+    pub id: i64,
+    pub name: String,
+    #[omit_if_none]
+    pub archived_at: Option<Timestamp>,
+    #[omit_if_none]
+    #[from(|_| None)]
+    pub internal_notes: Option<String>,
+}
+```
+
+For fields that depend on the authenticated user, default the field to `None` with `#[from(|_| None)]` and populate it in your handler when the condition holds:
+
+```rust
+let notes = project.internal_notes.clone();
+let mut resource = ProjectResource::from(project);
+
+resource.internal_notes = user.is_admin().then_some(notes);
+
+Ok(Json(resource))
+```
+
+`#[omit_if_none]` works on custom `#[laravel::resource]` structs as well.
+
 <a name="custom-resources"></a>
 ### Custom resources
 
@@ -137,40 +168,6 @@ pub struct Balance {
 ```
 
 You can now return `Json(Balance { unpaid_invoices: 2, amount: 12500 })` from a handler. Laravel serializes the struct as a JSON object and includes each field's doc comment in your API reference.
-
-<a name="creating-resources"></a>
-## Creating resources
-
-When accepting incoming data to create a new record, define a [validated input](validation.md) for the fields the client sends and return the created resource wrapped in `Created` so Laravel responds with a `201 Created` status:
-
-```rust
-use laravel::http::Created;
-use laravel::model::create;
-use serde_json::json;
-
-#[laravel::input(fills = Project)]
-#[validate(authenticated)]
-pub struct NewProject {
-    /// The project name shown on the dashboard.
-    #[validate(required, max_length(80))]
-    pub name: String,
-}
-
-/// Create a project
-///
-/// The project belongs to your current team.
-#[laravel::endpoint(example = json!({ "name": "Atlas" }))]
-pub async fn store(
-    Authenticated(user): Authenticated<User>,
-    Valid(input): Valid<NewProject>,
-) -> laravel::Result<Created<ProjectResource>> {
-    let project = create!(Project { team_id: user.team_id, ..input }).await?;
-
-    Ok(Created(ProjectResource::from(project)))
-}
-```
-
-Laravel validates incoming requests against your `#[laravel::input]` struct automatically and returns any validation errors as JSON. Those same validation rules are reflected in the generated OpenAPI schema so clients can see that `name` is required and limited to 80 characters.
 
 <a name="authenticating-requests"></a>
 ## Authenticating requests
@@ -209,6 +206,40 @@ impl RequestGuard for ApiTokens {
 ```
 
 If your guard reads an API key from a custom header instead, use `#[laravel::security(api_key, header = "X-API-Key")]`. The attribute only describes how clients send a credential; attach the guard with `Authenticate::via::<ApiTokens>()` to require it on your routes. If you accept [more than one guard](authentication.md#fallback-guards), annotate each one and Laravel will list them as alternatives in the reference.
+
+<a name="creating-resources"></a>
+## Creating resources
+
+When accepting incoming data to create a new record, define a [validated input](validation.md) for the fields the client sends and return the created resource wrapped in `Created` so Laravel responds with a `201 Created` status:
+
+```rust
+use laravel::http::Created;
+use laravel::model::create;
+use serde_json::json;
+
+#[laravel::input(fills = Project)]
+#[validate(authenticated)]
+pub struct NewProject {
+    /// The project name shown on the dashboard.
+    #[validate(required, max_length(80))]
+    pub name: String,
+}
+
+/// Create a project
+///
+/// The project belongs to your current team.
+#[laravel::endpoint(example = json!({ "name": "Atlas" }))]
+pub async fn store(
+    Authenticated(user): Authenticated<User>,
+    Valid(input): Valid<NewProject>,
+) -> laravel::Result<Created<ProjectResource>> {
+    let project = create!(Project { team_id: user.team_id, ..input }).await?;
+
+    Ok(Created(ProjectResource::from(project)))
+}
+```
+
+Laravel validates incoming requests against your `#[laravel::input]` struct automatically and returns any validation errors as JSON. Those same validation rules are reflected in the generated OpenAPI schema so clients can see that `name` is required and limited to 80 characters.
 
 <a name="querying-resources"></a>
 ## Querying resources
