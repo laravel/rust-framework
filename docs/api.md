@@ -449,7 +449,14 @@ When you run `laravel api:docs` or `laravel api:export`, Laravel inspects your r
 <a name="describing-an-endpoint"></a>
 ### Describing an endpoint
 
-By default, Laravel groups endpoints in your OpenAPI specification by their handler module and generates an operation ID from the handler name. For example, `projects::store` appears under the **Projects** group with the operation ID `createProject`. Because client and SDK generators often use the operation ID as a method name, you may set a permanent `id` and `tag` on `#[laravel::endpoint]` so refactoring a handler won't break generated clients:
+The `#[laravel::endpoint]` attribute accepts optional parameters to customize how an endpoint appears in your generated OpenAPI specification.
+
+<a name="operation-ids-and-tags"></a>
+#### Operation IDs and tags
+
+In OpenAPI, every endpoint has a unique identifier called an `operationId` (such as `createProject`) and a tag that groups related endpoints in your reference sidebar (such as **Projects**). SDK generators use the operation ID as the method name in generated clients, and documentation sites use it for endpoint permalinks.
+
+By default, Laravel derives both from your handler module and function name, so `projects::store` appears under **Projects** with the operation ID `createProject`. To pin them so renaming or moving a handler later won't break generated SDKs or documentation links, set `id` and `tag` explicitly:
 
 ```rust
 #[laravel::endpoint(id = "createProject", tag = "Projects")]
@@ -460,6 +467,9 @@ pub async fn store(
     // ...
 }
 ```
+
+<a name="custom-responses"></a>
+#### Custom responses
 
 Laravel infers the successful response status and schema from your handler's return type (`200` for `Json<T>`, `201` for `Created<T>`, and `204` for `NoContent`) and automatically documents framework errors such as `404` for a missing model. To document additional status codes your handler may return, such as a `409 Conflict` when a project name is already taken, add `response(...)` to the attribute:
 
@@ -480,6 +490,9 @@ pub async fn store(
 ```
 
 You may omit the response type to supply a description alone. If you build a response manually or return `Json<Value>`, you may also specify an explicit success response, such as `response(200, ProjectResource, "The requested project.")`, which replaces the response Laravel would otherwise infer from the return type.
+
+<a name="request-examples"></a>
+#### Request examples
 
 To include a sample request body in your API reference, pass `example` to `#[laravel::endpoint]`:
 
