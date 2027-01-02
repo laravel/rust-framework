@@ -20,9 +20,9 @@
 <a name="introduction"></a>
 ## Introduction
 
-When you build an API, you get to decide which parts of your application you share with other developers. For example, a client who lists their projects might need each project's name and its outstanding invoices. They probably don't need the notes your team keeps about the account.
+When building an API, you often need a transformation layer between your models and the JSON responses returned to clients. For example, a client listing their projects might need each project's name and outstanding invoices, without seeing the internal notes your team keeps on the account.
 
-Laravel's resources let you choose the fields to return and the relationships a client may request. Once you're ready to share an endpoint, Laravel can also describe it in an [OpenAPI](https://www.openapis.org/) document. Documentation sites and client generators use this file to show developers how to call your API and what to expect in return.
+Laravel's API resources let you choose the exact fields to return and the relationships a client may request, filter, or sort by. Once you're ready to share your endpoints, Laravel can also generate an [OpenAPI](https://www.openapis.org/) 3.1 document from your routes, resources, and validation rules so documentation sites and client generators know how to call your API.
 
 <a name="your-first-endpoint"></a>
 ## Your first endpoint
@@ -53,17 +53,17 @@ pub fn routes(route: &mut Router) {
 }
 ```
 
-To try your endpoint, start your application as usual. Then, in another terminal, run the `api:docs` command to open the reference in [Scalar](https://scalar.com/):
+To try your endpoint, start your application as usual, then run `api:docs` in another terminal to open the interactive reference in [Scalar](https://scalar.com/):
 
 ```shell
-cargo run -- api:docs
+laravel api:docs
 ```
 
 The `api:docs` command runs a separate local server (requiring `APP_ENV=local`) rather than adding a documentation route to your application, so restart the command whenever you change an endpoint to see the updated reference.
 
-Laravel uses the first paragraph of the handler's doc comment as the page title and the remaining paragraphs as the description, while the route supplies the HTTP method and URL and the return type (`Json<Vec<String>>`) tells clients to expect an array of strings.
+Laravel uses the first paragraph of the handler's doc comment as the endpoint's summary and any following paragraphs as its description. The route supplies the HTTP method and path, while the return type (`Json<Vec<String>>`) tells clients to expect an array of strings.
 
-The `#[laravel::endpoint]` attribute only adds a handler's routes to the documentation. You may leave it off routes you don't want to publish. To prevent a client from calling a route, use [authentication](#authenticating-requests) and [authorization](authorization.md).
+The `#[laravel::endpoint]` attribute only adds a handler's routes to your OpenAPI documentation, so you may omit it on internal routes you don't want to publish. To control who may call a route, use [authentication](#authenticating-requests) and [authorization](authorization.md).
 
 <a name="writing-resources"></a>
 ## Writing resources
@@ -158,7 +158,7 @@ pub async fn store(
 }
 ```
 
-If the client sends malformed JSON, Laravel returns a `400` response. If the JSON is valid but the name is missing, empty, or longer than 80 characters, Laravel returns a `422` response with the validation errors. The same rules tell clients that `name` is required and how long it may be. If you raise the limit, change the rule and export the document again.
+If the client sends malformed JSON, Laravel returns a `400` response; if the JSON is valid but `name` is missing, empty, or longer than 80 characters, Laravel returns a `422` response with the validation errors. Those same validation rules are reflected in your OpenAPI schema so clients know `name` is required and capped at 80 characters, and updating the rule automatically updates the schema the next time you export.
 
 <a name="authenticating-requests"></a>
 ## Authenticating requests
@@ -196,14 +196,12 @@ impl RequestGuard for ApiTokens {
 }
 ```
 
-If your guard reads an API key from a custom header instead, use `#[laravel::security(api_key, header = "X-API-Key")]`. The attribute only describes how clients send a credential; attach the guard with `Authenticate::via::<ApiTokens>()` to require it on your routes. If you accept [more than one guard](authentication.md#fallback-guards), annotate each one and Laravel will list them as alternatives in the reference. When you use `.optional()`, remember that a handler asking for `Authenticated<User>` still requires a user.
+If your guard reads an API key from a custom header instead, use `#[laravel::security(api_key, header = "X-API-Key")]`. The attribute only describes how clients send a credential; attach the guard with `Authenticate::via::<ApiTokens>()` to require it on your routes. If you accept [more than one guard](authentication.md#fallback-guards), annotate each one and Laravel will list them as alternatives in the reference.
 
 <a name="listing-resources"></a>
 ## Listing resources
 
-For a few custom parameters, such as the dates on a report, use a [query string input](requests.md#query-string-input). Laravel documents each field of `Query<T>` as a separate parameter. If a client sends an invalid value for a field with a default, Laravel uses the default. If a required field is missing or invalid, Laravel returns a `400` response.
-
-When clients want to search and sort a list of models, you may let them choose from the fields on your resource instead.
+When returning a list of models, you may let clients filter, sort, and include relationships directly from the fields defined on your resource using `ApiQuery<T>`. For custom parameters that don't map to resource fields, such as a date range on a report, use a [query string input](requests.md#query-string-input) (`Query<T>`) instead, and Laravel will document each field as a separate query parameter.
 
 <a name="filtering-and-sorting"></a>
 ### Filtering and sorting
@@ -295,6 +293,9 @@ Clients may request several direct relationships by separating their names with 
 
 By default, Laravel allows up to 100 invoices per project. You may set a smaller limit with `#[include(limit = 10)]`. If any project on the page exceeds the limit, Laravel returns a `400` response for the whole page rather than sending a partial list. For a long invoice history, give invoices their own paginated route.
 
+<a name="loading-includes-on-a-single-model"></a>
+#### Loading includes on a single model
+
 When a `show` endpoint already receives a bound model, clients may still want to request related records with `?include=invoices`. Take an `ApiIncludes<ProjectResource>` argument instead of `ApiQuery<ProjectResource>`, then call `load` to fetch only the requested relationships onto that model:
 
 ```rust
@@ -357,10 +358,12 @@ The `#[include]` attribute doesn't check permissions. If another endpoint accept
 <a name="documenting-your-api"></a>
 ## Documenting your API
 
+Laravel inspects your routes, resources, and validated inputs to build an OpenAPI 3.1 specification automatically. You may customize how individual endpoints and data types appear, export the specification to a file, or publish it alongside handwritten guides.
+
 <a name="describing-an-endpoint"></a>
 ### Describing an endpoint
 
-Laravel groups endpoints by their handler module. For example, `projects::store` appears under **Projects** with the operation ID `createProject`. Many client generators use this ID as a method name. If you plan to move the handler or publish an SDK, you may give the operation a permanent ID and group with `id` and `tag`.
+Laravel groups endpoints by their handler module. For example, `projects::store` appears under **Projects** with the operation ID `createProject`. Many client generators use this ID as a method name, so if you plan to move the handler or publish an SDK, you may give the operation a permanent ID and group with `id` and `tag`.
 
 The return type describes the successful response. For example, `Json<T>` returns `200`, `Created<T>` returns `201`, and `NoContent` returns `204` without a body. Laravel also documents errors that may occur before it calls your handler, such as the `404` for a missing model.
 
@@ -420,10 +423,10 @@ API_VERSION=1.0.0
 API_SERVER=https://sandbox.example.com
 ```
 
-Omit the `/api` prefix from `API_SERVER` because your routes already include it. To generate an OpenAPI 3.1 document, run the following command from your application directory:
+Omit the `/api` prefix from `API_SERVER` because your routes already include it. To generate an OpenAPI 3.1 document, run the `api:export` command from your application directory:
 
 ```shell
-cargo run -- api:export --output docs/openapi.json
+laravel api:export --output docs/openapi.json
 ```
 
 Laravel writes a single file with the schemas it references. You can give the file to a client generator or commit it alongside your documentation. If two handlers use the same operation ID, the export fails so you can give each one a distinct name.
