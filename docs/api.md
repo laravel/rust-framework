@@ -155,7 +155,7 @@ pub async fn store(
 }
 ```
 
-Laravel reflects your validation rules in the generated OpenAPI schema automatically, so clients can see that `name` is required and limited to 80 characters.
+Laravel validates incoming requests against your `#[laravel::input]` struct automatically and returns any validation errors as JSON. Those same validation rules are reflected in the generated OpenAPI schema so clients can see that `name` is required and limited to 80 characters.
 
 <a name="custom-resources"></a>
 ### Custom resources
