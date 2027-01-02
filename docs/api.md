@@ -318,11 +318,41 @@ When a client requests `/api/projects?include=invoices`, Laravel eager loads the
 }
 ```
 
-A project with no invoices has an empty `invoices` array. If the client doesn't request invoices, Laravel omits the field altogether, even if you loaded the invoices for some other reason. For a single related record, use its resource type instead of a `Vec`. If the relationship is nullable, use `Option<OwnerResource>` so a requested but missing owner appears as `null`.
+If the client doesn't request `invoices`, Laravel omits the field from the JSON response altogether. When a project has no invoices and the client requests them, Laravel returns an empty `invoices` array. Clients may request multiple relationships at once by separating their names with commas, such as `?include=owner,invoices`.
 
-Clients may request several direct relationships by separating their names with commas, such as `?include=owner,invoices`, when both fields allow it.
+<a name="single-and-nullable-relationships"></a>
+#### Single and nullable relationships
 
-By default, Laravel allows up to 100 invoices per project. You may set a smaller limit with `#[include(limit = 10)]`. If any project on the page exceeds the limit, Laravel returns a `400` response for the whole page rather than sending a partial list. For a long invoice history, give invoices their own paginated route.
+For `BelongsTo` or `HasOne` relationships that return a single related model, use the related resource type directly instead of a `Vec`. If the relationship is nullable (for example, a project whose `owner` may be unassigned), wrap the resource in `Option` so a missing record serializes as `null` when requested:
+
+```rust
+#[laravel::resource(model = Project)]
+pub struct ProjectResource {
+    pub id: i64,
+    pub name: String,
+    #[include]
+    pub team: TeamResource,
+    #[include]
+    pub owner: Option<UserResource>,
+}
+```
+
+<a name="limiting-included-records"></a>
+#### Limiting included records
+
+By default, Laravel allows up to 100 related records per parent model when including a `HasMany` or `ManyToMany` relationship. To lower that cap, pass `limit` to the `#[include]` attribute:
+
+```rust
+#[laravel::resource(model = Project)]
+pub struct ProjectResource {
+    pub id: i64,
+    pub name: String,
+    #[include(limit = 10)]
+    pub invoices: Vec<InvoiceResource>,
+}
+```
+
+If any parent model on the page has more related records than the limit allows, Laravel returns a `400` response instead of returning a silently truncated list. For relationships that can grow large, expose them on their own paginated endpoint instead.
 
 <a name="loading-includes-on-a-single-model"></a>
 #### Loading includes on a single model
