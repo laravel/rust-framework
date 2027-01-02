@@ -24,7 +24,7 @@
 
 When building an API, you often need a transformation layer between your models and the JSON responses returned to clients. For example, a client listing their projects might need each project's name and outstanding invoices, without seeing the internal notes your team keeps on the account.
 
-Laravel's API resources let you choose the exact fields to return and the relationships a client may request, filter, or sort by. Once you're ready to share your endpoints, Laravel inspects your routes, resources, and validation rules to generate an [OpenAPI](https://www.openapis.org/) 3.1 document automatically.
+Laravel's API resources let you choose the exact fields to return and the relationships a client may request, filter, or sort by. Once you're ready to share your endpoints, you can generate an [OpenAPI](https://www.openapis.org/) 3.1 document directly from your routes, resources, and validation rules using `laravel api:export`.
 
 You can preview that specification locally with an interactive explorer, or export it and publish polished, interactive API documentation on services like [Mintlify](https://www.mintlify.com/), [Scalar](https://scalar.com/), and [ReadMe](https://readme.com/). Because the specification is generated directly from your Rust types and validation rules, your API reference, request playgrounds, and generated client SDKs stay in sync as your application evolves.
 
@@ -444,7 +444,7 @@ pub async fn summary(
 <a name="documenting-your-api"></a>
 ## Documenting your API
 
-Laravel inspects your routes, resources, and validated inputs to build an OpenAPI 3.1 specification automatically. You may customize how individual endpoints and data types appear, export the specification to a file, or publish it alongside handwritten guides.
+When you run `laravel api:docs` or `laravel api:export`, Laravel inspects your routes, resources, and validated inputs to build an OpenAPI 3.1 specification. You may also customize how individual endpoints and data types appear, export the specification to a file, or publish it alongside handwritten guides.
 
 <a name="describing-an-endpoint"></a>
 ### Describing an endpoint
