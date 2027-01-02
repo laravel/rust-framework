@@ -7,10 +7,10 @@
     - [Creating a record](#creating-a-record)
     - [Custom resources](#custom-resources)
 - [Authenticating requests](#authenticating-requests)
-- [Listing resources](#listing-resources)
+- [Querying resources](#querying-resources)
     - [Filtering and sorting](#filtering-and-sorting)
     - [Including relationships](#including-relationships)
-    - [Authorizing an include](#authorizing-an-include)
+    - [Authorizing includes](#authorizing-includes)
 - [Documenting your API](#documenting-your-api)
     - [Describing an endpoint](#describing-an-endpoint)
     - [Describing your data](#describing-your-data)
@@ -211,8 +211,8 @@ impl RequestGuard for ApiTokens {
 
 If your guard reads an API key from a custom header instead, use `#[laravel::security(api_key, header = "X-API-Key")]`. The attribute only describes how clients send a credential; attach the guard with `Authenticate::via::<ApiTokens>()` to require it on your routes. If you accept [more than one guard](authentication.md#fallback-guards), annotate each one and Laravel will list them as alternatives in the reference.
 
-<a name="listing-resources"></a>
-## Listing resources
+<a name="querying-resources"></a>
+## Querying resources
 
 When returning a list of models, you may let clients filter, sort, and include relationships directly from the fields defined on your resource using `ApiQuery<T>`. For custom parameters that don't map to resource fields, such as a date range on a report, use a [query string input](requests.md#query-string-input) (`Query<T>`) instead, and Laravel will document each field as a separate query parameter.
 
@@ -329,8 +329,8 @@ pub async fn show(
 
 Because `ApiIncludes` accepts only `include`, Laravel documents only the `include` parameter on `/projects/{project}` and rejects `filter` or `sort` parameters with a `400` response. When the client leaves `include` out, `load` runs no extra queries.
 
-<a name="authorizing-an-include"></a>
-### Authorizing an include
+<a name="authorizing-includes"></a>
+### Authorizing includes
 
 Suppose everyone on the team may list projects, but only the people who manage billing may view invoices. Even then, they should only see invoices you've issued. Check the user's permission when the client asks for invoices, then use `constrain` to leave drafts out of the response:
 
@@ -366,7 +366,7 @@ pub async fn index(
 
 While `filter` limits which projects appear in the response, `constrain` applies only to the invoices Laravel loads for those projects, so a project with only draft invoices still appears with an empty `invoices` array when requested.
 
-The `#[include]` attribute doesn't check permissions. If another endpoint accepts `ApiQuery` or `ApiIncludes` for the same resource, call `includes` and `constrain` there too, or use a resource without the `invoices` field.
+Remember that `#[include]` doesn't enforce authorization on its own. If another endpoint accepts `ApiQuery` or `ApiIncludes` for the same resource, apply the same authorization checks and constraints there too, or use a separate resource without the `invoices` field.
 
 <a name="documenting-your-api"></a>
 ## Documenting your API
@@ -378,9 +378,9 @@ Laravel inspects your routes, resources, and validated inputs to build an OpenAP
 
 Laravel groups endpoints by their handler module. For example, `projects::store` appears under **Projects** with the operation ID `createProject`. Many client generators use this ID as a method name, so if you plan to move the handler or publish an SDK, you may give the operation a permanent ID and group with `id` and `tag`.
 
-The return type describes the successful response. For example, `Json<T>` returns `200`, `Created<T>` returns `201`, and `NoContent` returns `204` without a body. Laravel also documents errors that may occur before it calls your handler, such as the `404` for a missing model.
+Laravel infers the successful response status and schema from your handler's return type (`200` for `Json<T>`, `201` for `Created<T>`, and `204` for `NoContent`) and automatically documents framework errors such as `404` for a missing model.
 
-To document a decision your handler makes, add a `response` to the attribute. For example, if `store` rejects a duplicate name and returns a `ProjectConflict` resource, describe the conflict alongside the example request:
+To document additional status codes your handler may return, such as a `409 Conflict` when a project name is already taken, add `response(...)` to the attribute:
 
 ```rust
 #[laravel::endpoint(
@@ -401,14 +401,14 @@ pub async fn store(
 }
 ```
 
-You may omit the response type to supply a description alone. If you build a response by hand or return `Json<Value>`, specify the successful response too, as in `response(200, ProjectResource, "The requested project.")`. An explicit success response replaces the response Laravel would infer from your handler's return type, and these descriptions never change what your handler actually returns.
+You may omit the response type to supply a description alone. If you build a response manually or return `Json<Value>`, you may also specify an explicit success response, such as `response(200, ProjectResource, "The requested project.")`, which replaces the response Laravel would otherwise infer from the return type.
 
-When you add an `example`, Laravel checks it against the handler's request body type during export. If you rename a field or change its type without updating the example, `api:export` fails rather than publishing a stale example.
+When you provide an `example`, Laravel validates it against the handler's request body type during export, so `api:export` fails if you rename a field or change its type without updating the example.
 
 <a name="describing-your-data"></a>
 ### Describing your data
 
-Laravel describes the fields on `#[laravel::input]`, `#[laravel::query]`, and `#[laravel::resource]` structs for you. If you already have a type that serializes to JSON, derive `ApiSchema` to include it in an endpoint. For example, a client should be able to see the status values it may send, spelled as they appear in JSON:
+Laravel automatically generates schemas for `#[laravel::input]`, `#[laravel::query]`, and `#[laravel::resource]` structs. For other types that serialize to JSON, such as a shared enum, derive `ApiSchema` so they appear in your OpenAPI specification:
 
 ```rust
 use laravel::ApiSchema;
@@ -422,8 +422,6 @@ pub enum Status {
     Archived,
 }
 ```
-
-An input and a response may have different shapes even when they share a Rust type. For example, a field with a default may be omitted from the request but always appear in a response, so Laravel describes each direction separately. Rules that depend on the current user or a database lookup still run when a request arrives; explain those requirements in the field's doc comment.
 
 <a name="exporting-an-openapi-document"></a>
 ### Exporting an OpenAPI document
@@ -447,7 +445,7 @@ Laravel writes a single file with the schemas it references. You can give the fi
 <a name="publishing-with-mintlify"></a>
 ### Publishing with Mintlify
 
-A developer making their first request needs to know where to get a token. You can write those instructions yourself and let [Mintlify](https://www.mintlify.com/docs/api-playground/organize-endpoints) generate the reference for each endpoint. In your Mintlify project, put `openapi.json` beside `docs.json` and write the guide in `api/authentication.mdx`. Then, add both to the navigation in `docs.json`:
+You can combine handwritten guides, such as authentication instructions, with your generated OpenAPI reference in [Mintlify](https://www.mintlify.com/docs/api-playground/organize-endpoints). Place your exported `openapi.json` beside `docs.json`, write your guides in MDX, and reference both in `docs.json`:
 
 ```json
 {
@@ -460,12 +458,12 @@ A developer making their first request needs to know where to get a token. You c
 }
 ```
 
-As you add endpoints, export `openapi.json` again. Your guide and navigation stay as you wrote them.
+Whenever you add or update endpoints, re-run `laravel api:export` to refresh `openapi.json` without touching your guides or navigation.
 
 <a name="testing"></a>
 ## Testing
 
-When you publish an API, the fields you leave out matter as much as the ones you return. Use `assert_exact_json` to catch a change that exposes an extra field. You can also inspect the document Laravel builds for your test application without writing it to disk:
+Use `assert_exact_json` in your feature tests to verify the exact JSON payload an endpoint returns and ensure no extra fields are exposed. You may also inspect the generated OpenAPI specification in memory with `laravel::api::document()`:
 
 ```rust
 use laravel::testing::prelude::*;
