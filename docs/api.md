@@ -87,7 +87,9 @@ use crate::policies::ProjectPolicy;
 
 #[laravel::resource(model = Project)]
 pub struct ProjectResource {
+    /// The project's unique identifier.
     pub id: i64,
+    /// The project name shown on the dashboard.
     pub name: String,
 }
 
@@ -103,7 +105,7 @@ pub async fn show(
 }
 ```
 
-For a route like `/projects/{project}`, [route model binding](models.md#route-model-binding) finds the project or returns a `404` response. If the route binds a different column, such as `/projects/{project:slug}`, Laravel uses that column's type in the OpenAPI document as well.
+For a route like `/projects/{project}`, [route model binding](models.md#route-model-binding) finds the project or returns a `404` response. If the route binds a different column, such as `/projects/{project:slug}`, Laravel uses that column's type in the OpenAPI document as well. Any `///` doc comments you add to resource fields are included as field descriptions in your generated OpenAPI schema.
 
 <a name="computed-fields"></a>
 #### Computed fields
@@ -120,7 +122,7 @@ pub struct ProjectResource {
 }
 ```
 
-Laravel computes each `#[from(...)]` field before copying the remaining columns, so you can read fields from the model even when the resource also returns them directly. Because computed fields aren't database columns, you can't combine `#[from(...)]` with `#[filterable]`, `#[sortable]`, or `#[include]`.
+Laravel computes each `#[from(...)]` field before copying the remaining columns, so you can read fields from the model even when the resource also returns them directly. Because computed fields aren't database columns, you can't combine `#[from(...)]` with `#[filterable]`, `#[sortable]`, or `#[includable]`.
 
 <a name="conditional-fields"></a>
 #### Conditional fields
@@ -140,7 +142,7 @@ pub struct ProjectResource {
 }
 ```
 
-For fields that depend on the authenticated user, default the field to `None` with `#[from(|_| None)]` and populate it in your handler when the condition holds:
+For fields that should only be revealed to certain users, `#[from(|_| None)]` tells `ProjectResource::from` to always initialize the field to `None` instead of copying it from the model. That way it stays omitted by default until your handler explicitly populates it:
 
 ```rust
 let notes = project.internal_notes.clone();
@@ -313,7 +315,7 @@ let projects = Project::query()
 <a name="including-relationships"></a>
 ### Including relationships
 
-Sometimes API consumers need related records alongside a resource without making a second HTTP request. For example, suppose your `Project` model defines an `invoices` [relationship](model-relationships.md) and clients occasionally want a project's invoices included in the response. Define an `InvoiceResource` and add an `#[include]` field matching the relationship's name on `ProjectResource`:
+Sometimes API consumers need related records alongside a resource without making a second HTTP request. For example, suppose your `Project` model defines an `invoices` [relationship](model-relationships.md) and clients occasionally want a project's invoices included in the response. Define an `InvoiceResource` and add an `#[includable]` field matching the relationship's name on `ProjectResource`:
 
 ```rust
 use crate::models::Invoice;
@@ -331,12 +333,13 @@ pub struct ProjectResource {
     pub name: String,
     #[filterable]
     pub status: String,
-    #[include]
+    /// Issued invoices belonging to this project.
+    #[includable]
     pub invoices: Vec<InvoiceResource>,
 }
 ```
 
-Once a relationship is marked with `#[include]`, clients can request it using the `include` query parameter, such as `/api/projects?include=invoices`. Laravel eager loads the invoices for the entire page of projects together and includes them in the response:
+Once a relationship is marked with `#[includable]`, clients can request it using the `include` query parameter, such as `/api/projects?include=invoices`. Laravel eager loads the invoices for the entire page of projects together and includes them in the response:
 
 ```json
 {
@@ -359,9 +362,9 @@ For `BelongsTo` or `HasOne` relationships that return a single related model, us
 pub struct ProjectResource {
     pub id: i64,
     pub name: String,
-    #[include]
+    #[includable]
     pub team: TeamResource,
-    #[include]
+    #[includable]
     pub owner: Option<UserResource>,
 }
 ```
@@ -369,14 +372,14 @@ pub struct ProjectResource {
 <a name="limiting-included-records"></a>
 #### Limiting included records
 
-By default, Laravel allows up to 100 related records per parent model when including a `HasMany` or `ManyToMany` relationship. To lower that cap, pass `limit` to the `#[include]` attribute:
+By default, Laravel allows up to 100 related records per parent model when including a `HasMany` or `ManyToMany` relationship. To lower that cap, pass `limit` to the `#[includable]` attribute:
 
 ```rust
 #[laravel::resource(model = Project)]
 pub struct ProjectResource {
     pub id: i64,
     pub name: String,
-    #[include(limit = 10)]
+    #[includable(limit = 10)]
     pub invoices: Vec<InvoiceResource>,
 }
 ```

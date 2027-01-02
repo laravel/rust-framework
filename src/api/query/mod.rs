@@ -12,7 +12,7 @@ use crate::validation::InputValue;
 /// A model's public fields and the queries its resource accepts.
 ///
 /// `#[laravel::resource(model = Project)]` implements this trait and `From<Project>`.
-/// Converting a model with `From` omits every `#[include]` field, even if the model has
+/// Converting a model with `From` omits every `#[includable]` field, even if the model has
 /// already loaded the relationship. Only [`ApiQuery`] and [`ApiIncludes`] request those fields.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` isn't a model resource",
@@ -39,7 +39,7 @@ pub trait Resource: From<Self::Model> + 'static {
     fn __project(model: Self::Model, requested: impl Fn(&str) -> bool) -> Self;
 }
 
-/// A relationship declared by `#[include]`, such as `ProjectResource::invoices`.
+/// A relationship declared by `#[includable]`, such as `ProjectResource::invoices`.
 pub struct Include<R: Resource> {
     pub(super) name: &'static str,
     load: Load<R::Model>,
@@ -75,7 +75,7 @@ impl<R: Resource> fmt::Debug for Include<R> {
 ///
 /// For example, `?filter[active]=true&sort=-name&include=posts` requests active users
 /// by descending name, with each user's posts. Use `#[filterable]`, `#[sortable]`, and
-/// `#[include]` on the resource fields to accept these parameters. Names follow Serde's
+/// `#[includable]` on the resource fields to accept these parameters. Names follow Serde's
 /// output names. An unknown name, nested path, duplicate parameter, or invalid value
 /// returns `400 Bad Request` before the handler runs.
 ///
@@ -112,7 +112,7 @@ impl<R: Resource> fmt::Debug for Include<R> {
 ///     name: String,
 ///     #[filterable]
 ///     active: bool,
-///     #[include(limit = 10)]
+///     #[includable(limit = 10)]
 ///     posts: Vec<PostResource>,
 /// }
 ///
@@ -124,12 +124,12 @@ impl<R: Resource> fmt::Debug for Include<R> {
 /// }
 /// ```
 ///
-/// An `#[include]` field gains an outer `Option` that Serde omits when the client leaves
+/// An `#[includable]` field gains an outer `Option` that Serde omits when the client leaves
 /// the relationship out. Declare an optional relationship as `Option<OwnerResource>`:
 /// a requested relationship without an owner serializes as `null`. A requested collection
 /// with no matches serializes as `[]`.
 ///
-/// A collection may contain up to 100 rows per parent by default. Set `#[include(limit = 10)]`
+/// A collection may contain up to 100 rows per parent by default. Set `#[includable(limit = 10)]`
 /// to change that limit. Laravel uses the database's `row_number()` window function to bound
 /// each eager load. If any parent exceeds the limit, the whole query returns `400 Bad Request`.
 #[derive(Debug)]
@@ -147,7 +147,7 @@ struct Requested<R: Resource> {
 
 impl<R: Resource> ApiQuery<R> {
     /// Whether the client requested this relationship. Check permissions here before
-    /// applying the query. `#[include]` does not authorize the request.
+    /// applying the query. `#[includable]` does not authorize the request.
     #[must_use]
     pub fn includes(&self, relation: &Include<R>) -> bool {
         has_include(&self.includes, relation)
@@ -198,7 +198,7 @@ impl<R: Resource> ApiQuery<R> {
 /// struct ProjectResource {
 ///     id: i64,
 ///     name: String,
-///     #[include]
+///     #[includable]
 ///     invoices: Vec<InvoiceResource>,
 /// }
 ///
@@ -214,7 +214,7 @@ pub struct ApiIncludes<R: Resource> {
 
 impl<R: Resource> ApiIncludes<R> {
     /// Whether the client requested this relationship. Check permissions here before
-    /// calling [`load`](Self::load). `#[include]` does not authorize the request.
+    /// calling [`load`](Self::load). `#[includable]` does not authorize the request.
     #[must_use]
     pub fn includes(&self, relation: &Include<R>) -> bool {
         has_include(&self.includes, relation)

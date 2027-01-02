@@ -55,7 +55,7 @@ struct OwnerResource {
 #[laravel::resource(model = Invoice)]
 struct InvoiceResource {
     id: i64,
-    #[include]
+    #[includable]
     project: ProjectSummary,
 }
 
@@ -76,9 +76,9 @@ struct ProjectResource {
     display_name: String,
     #[filterable]
     status: Status,
-    #[include]
+    #[includable]
     owner: Option<OwnerResource>,
-    #[include(limit = 2)]
+    #[includable(limit = 2)]
     #[serde(rename = "bills")]
     invoices: Vec<InvoiceResource>,
 }
@@ -453,7 +453,7 @@ async fn the_reference_uses_the_public_names_for_queries_and_paginated_results()
     #[laravel::resource(model = Category)]
     struct CategoryResource {
         id: i64,
-        #[include]
+        #[includable]
         children: Vec<CategoryResource>,
     }
 

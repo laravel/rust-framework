@@ -287,7 +287,7 @@ pub use laravel_rust_http_macros::input;
 /// `#[laravel::resource(model = Project)]` also implements `From<Project>` for the resource.
 /// Each field takes the value of the model field with the same Rust name, or a computed value
 /// when annotated with `#[from(|project| ...)]` (evaluated before direct fields are moved).
-/// `From` omits every `#[include]` field. Use [`ApiQuery`](api::ApiQuery) to accept filters,
+/// `From` omits every `#[includable]` field. Use [`ApiQuery`](api::ApiQuery) to accept filters,
 /// sorting, and includes on a collection query, or [`ApiIncludes`](api::ApiIncludes) to load
 /// requested includes onto a single model.
 pub use laravel_rust_http_macros::api_resource as resource;

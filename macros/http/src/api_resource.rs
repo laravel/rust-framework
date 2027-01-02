@@ -98,9 +98,9 @@ impl Options {
         let mut from_attr = None;
         let mut omit_attr = None;
         for attr in std::mem::take(&mut field.attrs) {
-            if attr.path().is_ident("include") {
+            if attr.path().is_ident("includable") {
                 if options.include.is_some() {
-                    return Err(syn::Error::new_spanned(attr, "duplicate `#[include]`"));
+                    return Err(syn::Error::new_spanned(attr, "duplicate `#[includable]`"));
                 }
                 options.include = Some(attr);
             } else if attr.path().is_ident("from") {
@@ -128,7 +128,7 @@ impl Options {
             if options.include.is_some() {
                 return Err(syn::Error::new_spanned(
                     attr,
-                    "`#[include]` fields are already omitted when not requested",
+                    "`#[includable]` fields are already omitted when not requested",
                 ));
             }
             if option_inner(&field.ty).is_none() {
@@ -333,7 +333,7 @@ fn include_limit(attr: &Attribute, collection: bool) -> syn::Result<u32> {
     let mut limit = None;
     attr.parse_nested_meta(|meta| {
         if !collection || !meta.path.is_ident("limit") || limit.is_some() {
-            return Err(meta.error("only a collection accepts `#[include(limit = 10)]`"));
+            return Err(meta.error("only a collection accepts `#[includable(limit = 10)]`"));
         }
         let value = meta.value()?.parse::<LitInt>()?;
         let count = value.base10_parse::<u32>()?;
@@ -344,5 +344,5 @@ fn include_limit(attr: &Attribute, collection: bool) -> syn::Result<u32> {
         Ok(())
     })?;
 
-    limit.ok_or_else(|| syn::Error::new_spanned(attr, "expected `#[include]` or `#[include(limit = 10)]`"))
+    limit.ok_or_else(|| syn::Error::new_spanned(attr, "expected `#[includable]` or `#[includable(limit = 10)]`"))
 }
