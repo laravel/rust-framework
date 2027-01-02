@@ -271,28 +271,13 @@ GET /api/projects?sort=name
 GET /api/projects?sort=-name
 ```
 
-In the example above, `paginate` returns a [`Paginator`](pagination.md#converting-results-to-json) with the matching resources under `data`, the total count, and pagination links. Depending on your endpoint, you may also use `simple_paginate`, `cursor_paginate`, or `get`:
+In the example above, `paginate` returns a [`Paginator`](pagination.md#converting-results-to-json) with the matching resources under `data`, the total count, and pagination links. You may also call `simple_paginate`, `cursor_paginate`, or `get` depending on how your endpoint should return results:
 
 ```rust
-// Simple pagination without a total count...
-let projects = Project::query()
-    .filter(Project::team_id.eq(user.team_id))
-    .apply(query)
-    .simple_paginate(25)
-    .await?;
-
-// Cursor pagination using a `cursor` query parameter...
 let projects = Project::query()
     .filter(Project::team_id.eq(user.team_id))
     .apply(query)
     .cursor_paginate(25)
-    .await?;
-
-// Return all matching resources without pagination...
-let projects: Vec<ProjectResource> = Project::query()
-    .filter(Project::team_id.eq(user.team_id))
-    .apply(query)
-    .get()
     .await?;
 ```
 
