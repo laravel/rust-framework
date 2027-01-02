@@ -59,6 +59,49 @@ pub trait Middleware: Send + Sync + 'static {
     /// Returning an error skips the rest of the stack, and the error handler renders the
     /// error as the response.
     fn handle(&self, request: Request, next: Next) -> impl Future<Output = Result<Response>> + Send;
+
+    /// The authentication this middleware declares when Laravel builds the route table.
+    #[doc(hidden)]
+    fn __security(&self) -> Option<SecurityRequirement> {
+        None
+    }
+
+    #[doc(hidden)]
+    fn __scopes(&self) -> Option<ScopeRequirement> {
+        None
+    }
+}
+
+/// The credentials one authentication middleware accepts, in the order it tries them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SecurityRequirement {
+    pub alternatives: Vec<SecurityScheme>,
+    /// Whether a guest may continue when none of the guards authenticate the request.
+    pub optional: bool,
+}
+
+/// Token scopes required by a middleware such as [`RequireScopes`](crate::auth::RequireScopes).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ScopeRequirement {
+    All(Vec<String>),
+    Any(Vec<String>),
+}
+
+/// How the client sends a credential to a guard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SecurityScheme {
+    Bearer {
+        name: &'static str,
+    },
+    ApiKey {
+        name: &'static str,
+        header: &'static str,
+    },
+    /// The application's default authentication guard (session cookies, personal access tokens, or both).
+    Default,
+    Session,
+    /// The guard's type name for diagnostics when the guard has no description.
+    Unknown(&'static str),
 }
 
 /// Extract one of a middleware function's leading arguments from the request, as a handler's
@@ -164,6 +207,14 @@ impl fmt::Debug for Next {
 trait Chained: Send + Sync {
     fn call(&self, request: Request, next: Next) -> BoxFuture<'static, axum::response::Response>;
 
+    fn security(&self) -> Option<SecurityRequirement> {
+        None
+    }
+
+    fn scopes(&self) -> Option<ScopeRequirement> {
+        None
+    }
+
     /// Fast synchronous step used by [`ChainService`] for built-in global middleware to avoid
     /// per-middleware `BoxFuture` allocations and `Request::from_http` round-trips.
     fn try_sync(&self, request: axum::extract::Request, _can_skip_empty: bool) -> SyncStep {
@@ -238,6 +289,14 @@ impl AfterHooks {
 struct Erased<M>(Arc<M>);
 
 impl<M: Middleware> Chained for Erased<M> {
+    fn security(&self) -> Option<SecurityRequirement> {
+        self.0.__security()
+    }
+
+    fn scopes(&self) -> Option<ScopeRequirement> {
+        self.0.__scopes()
+    }
+
     fn call(&self, request: Request, next: Next) -> BoxFuture<'static, axum::response::Response> {
         let middleware = Arc::clone(&self.0);
         Box::pin(async move {
@@ -709,6 +768,24 @@ impl MiddlewareGroup {
     /// in the order they run.
     pub fn names(&self) -> impl ExactSizeIterator<Item = &'static str> {
         self.entries.iter().map(|entry| entry.name)
+    }
+
+    pub(crate) fn type_ids(&self) -> impl Iterator<Item = TypeId> + '_ {
+        self.entries.iter().flat_map(|entry| entry.ids.iter().copied())
+    }
+
+    pub(crate) fn security(&self) -> impl Iterator<Item = SecurityRequirement> {
+        self.entries.iter().filter_map(|entry| match &entry.router {
+            ApplyToRouter::Middleware(middleware) => middleware.security(),
+            ApplyToRouter::Layer(_) => None,
+        })
+    }
+
+    pub(crate) fn scopes(&self) -> impl Iterator<Item = ScopeRequirement> {
+        self.entries.iter().filter_map(|entry| match &entry.router {
+            ApplyToRouter::Middleware(middleware) => middleware.scopes(),
+            ApplyToRouter::Layer(_) => None,
+        })
     }
 
     /// Whether the group is empty.

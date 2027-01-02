@@ -586,7 +586,9 @@ Changing a password logs the user out of every other session and "remember me" c
 
 For most mobile apps and integrations, [personal access tokens](api-authentication.md) are all you need. If your application already issues its own credentials, you may implement `RequestGuard` on a [service](container.md). Its `user` method inspects the incoming `Request` and returns the matching user, or `None` if the request cannot be authenticated.
 
-Store a hash of each API token rather than the plaintext token so a database leak does not expose live credentials. Suppose your `users` table has an `api_token` column holding a SHA-256 hash computed with the [`sha2`](https://docs.rs/sha2) and [`hex`](https://docs.rs/hex) crates, installed with `cargo add sha2 hex`. This guard, in `src/http/guards.rs`, reads the bearer token from the `Authorization: Bearer` header:
+Store a hash of each API token rather than the plaintext token so a database leak does not expose live credentials. Suppose your `users` table has an `api_token` column holding a SHA-256 hash computed with the [`sha2`](https://docs.rs/sha2) and [`hex`](https://docs.rs/hex) crates, installed with `cargo add sha2 hex`.
+
+This guard, in `src/http/guards.rs`, reads a bearer token from the `Authorization` header. The `#[laravel::security]` attribute describes how clients should send the token in your [published API reference](api.md#authenticating-requests), while the guard itself still validates it:
 
 ```rust
 use laravel::auth::RequestGuard;
@@ -599,6 +601,7 @@ use crate::models::User;
 #[singleton]
 pub struct ApiTokens;
 
+#[laravel::security(bearer, name = "apiToken")]
 impl RequestGuard for ApiTokens {
     type User = User;
 
@@ -613,6 +616,8 @@ impl RequestGuard for ApiTokens {
     }
 }
 ```
+
+If your guard reads an API key from a custom header instead, use `#[laravel::security(api_key, header = "X-API-Key")]` with the name of that header.
 
 To protect routes with the guard, use `Authenticate::via`, which runs the guard for each request:
 

@@ -2,6 +2,16 @@
 
 ## [Unreleased](https://github.com/laravel/rust-framework/compare/v0.7.0...0.x)
 
+### Building APIs
+
+Define [API resources](docs/api.md) with `#[laravel::resource]` to choose which fields your clients receive, including computed fields with `#[from(...)]`. `ApiQuery` lets clients filter, sort, paginate (with `paginate`, `simple_paginate`, or `cursor_paginate`), and request related records on a scoped query, while `ApiIncludes` loads requested relationships onto a single bound model.
+
+Add `#[laravel::endpoint]` to a handler to include its routes in an OpenAPI 3.1 document. Laravel describes personal access tokens, token scopes, request guards, validated inputs, custom route-binding columns, and typed responses, and checks `example` bodies against the request type during export. Preview the reference locally with `api:docs` or run `api:export` to publish it with your own guides.
+
+### Unsigned route keys
+
+On PostgreSQL and SQLite, route model binding now returns `404` instead of `500` when an unsigned ID exceeds the database's signed 64-bit range.
+
 ## [v0.7.0](https://github.com/laravel/rust-framework/compare/v0.6.0...v0.7.0) - 2026-12-26
 
 Before you upgrade, read the [upgrade guide](docs/upgrade.md#v0-7-0). If your environment sets `ASSET_URL`, your pages now load their assets from it.

@@ -605,6 +605,10 @@ pub trait RequestGuard: Send + Sync + 'static {
     /// The users this guard authenticates.
     type User: Authenticatable;
 
+    /// How clients send credentials, from `#[laravel::security]`.
+    #[doc(hidden)]
+    const __SECURITY: Option<__private::SecurityScheme> = None;
+
     /// The user the request authenticates as, or `None` when it doesn't authenticate anyone.
     ///
     /// Attach verified credential data (such as an API key record or claims) to
@@ -792,6 +796,19 @@ impl fmt::Debug for Registry {
 pub(crate) const SESSION_KEY: &str = "_auth.web";
 
 impl Registry {
+    /// Whether personal access tokens are enabled on this application.
+    #[must_use]
+    pub fn has_tokens(&self) -> bool {
+        #[cfg(feature = "database")]
+        {
+            self.tokens.is_some()
+        }
+        #[cfg(not(feature = "database"))]
+        {
+            false
+        }
+    }
+
     async fn of(request: &Request) -> Result<Arc<Self>> {
         services(&request.parts().extensions)?.resolve::<Self>().await
     }
@@ -1066,6 +1083,7 @@ impl<P: UserProvider> Provider<P::User> for P {
 pub mod __private {
     use super::RememberToken;
     use crate::hash::PasswordHash;
+    pub use crate::http::SecurityScheme;
 
     /// What `#[derive(Authenticatable)]` knows about a user's fields beyond the trait, which
     /// [`model::Users`](crate::model::Users) needs to find and update the user.

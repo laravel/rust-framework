@@ -68,6 +68,13 @@ fn names(scopes: impl IntoIterator<Item = impl AsRef<str>>) -> impl Iterator<Ite
 }
 
 impl Middleware for RequireScopes {
+    fn __scopes(&self) -> Option<crate::http::ScopeRequirement> {
+        Some(match &self.0 {
+            Requirement::All(scopes) => crate::http::ScopeRequirement::All(scopes.clone()),
+            Requirement::Any(scopes) => crate::http::ScopeRequirement::Any(scopes.clone()),
+        })
+    }
+
     async fn handle(&self, request: Request, next: Next) -> Result<Response> {
         let (Requirement::All(required) | Requirement::Any(required)) = &self.0;
         let (scopes, custom_guard) = match request.extension::<super::ErasedRequestUser>() {

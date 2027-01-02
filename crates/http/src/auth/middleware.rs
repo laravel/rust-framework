@@ -11,7 +11,10 @@ use super::{Auth, AuthCache, Authenticatable, INTENDED, Registry, RequestGuard, 
 use crate::context::{Context, Internals};
 use crate::cookie::EncryptCookies;
 use crate::error::{Error, ErrorInternals as _, Result};
-use crate::http::{ChainLayer, Middleware, MiddlewareConfig, MiddlewareGroup, Next, Redirect, Request, Response};
+use crate::http::{
+    ChainLayer, Middleware, MiddlewareConfig, MiddlewareGroup, Next, Redirect, Request, Response, SecurityRequirement,
+    SecurityScheme,
+};
 use crate::routing::url::route_to;
 use crate::session::{PreventRequestForgery, StartSession};
 
@@ -91,6 +94,13 @@ impl Middleware for StatefulApi {
 pub struct Authenticate;
 
 impl Middleware for Authenticate {
+    fn __security(&self) -> Option<SecurityRequirement> {
+        Some(SecurityRequirement {
+            alternatives: vec![SecurityScheme::Default],
+            optional: false,
+        })
+    }
+
     async fn handle(&self, request: Request, next: Next) -> Result<Response> {
         let registry = Registry::of(&request).await?;
 
@@ -235,7 +245,12 @@ type TryGuard<U> = fn(&mut Request) -> BoxFuture<'_, Result<Option<U>>>;
 #[derive(Clone)]
 struct FallbackGuard<U> {
     name: &'static str,
+    scheme: SecurityScheme,
     authenticate: TryGuard<U>,
+}
+
+fn scheme<G: RequestGuard>() -> SecurityScheme {
+    G::__SECURITY.unwrap_or(SecurityScheme::Unknown(std::any::type_name::<G>()))
 }
 
 /// Lets through requests that a [`RequestGuard`] authenticates. See [`Authenticate::via`].
@@ -319,6 +334,7 @@ impl<G: RequestGuard> AuthenticateVia<G> {
     pub fn or<G2: RequestGuard<User = G::User>>(mut self) -> Self {
         self.fallbacks.push(FallbackGuard {
             name: std::any::type_name::<G2>(),
+            scheme: scheme::<G2>(),
             authenticate: |request| Box::pin(run_guard::<G2>(request)),
         });
         self
@@ -439,6 +455,18 @@ impl<G: RequestGuard> fmt::Debug for AuthenticateVia<G> {
 }
 
 impl<G: RequestGuard> Middleware for AuthenticateVia<G> {
+    fn __security(&self) -> Option<SecurityRequirement> {
+        let alternatives = std::iter::once(scheme::<G>())
+            .chain(self.fallbacks.iter().map(|fallback| fallback.scheme))
+            .chain(self.session.then_some(SecurityScheme::Session))
+            .collect();
+
+        Some(SecurityRequirement {
+            alternatives,
+            optional: self.optional,
+        })
+    }
+
     async fn handle(&self, mut request: Request, next: Next) -> Result<Response> {
         if self.session {
             if request.extension::<crate::session::Session>().is_none() {
