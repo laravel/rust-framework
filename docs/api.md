@@ -214,7 +214,7 @@ If your guard reads an API key from a custom header instead, use `#[laravel::sec
 <a name="querying-resources"></a>
 ## Querying resources
 
-When returning a list of models, you may let clients filter, sort, and include relationships directly from the fields defined on your resource using `ApiQuery<T>`. For custom parameters that don't map to resource fields, such as a date range on a report, use a [query string input](requests.md#query-string-input) (`Query<T>`) instead, and Laravel will document each field as a separate query parameter.
+On `GET` endpoints that return resources, you may let clients filter, sort, and include related records directly from the fields defined on your resource using `ApiQuery<T>`. For custom query parameters that don't map to resource fields, such as a date range on a report, use a [query string input](requests.md#query-string-input) (`Query<T>`) instead, and Laravel will document each field as a separate query parameter.
 
 <a name="filtering-and-sorting"></a>
 ### Filtering and sorting
