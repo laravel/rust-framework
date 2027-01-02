@@ -126,7 +126,7 @@ Laravel computes each `#[from(...)]` field before copying the remaining columns,
 <a name="creating-a-record"></a>
 ### Creating a record
 
-Clients don't always send the same fields they receive. When creating a project, the client supplies a name, the application chooses the team, and the database assigns the ID. Describe the client's part with a [validated input](validation.md) and return the new project with a `201 Created` status:
+When accepting incoming data to create a new record, define a [validated input](validation.md) for the fields the client sends and return the created resource wrapped in `Created` so Laravel responds with a `201 Created` status:
 
 ```rust
 use laravel::http::Created;
