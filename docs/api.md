@@ -2,10 +2,10 @@
 
 - [Introduction](#introduction)
 - [Your first endpoint](#your-first-endpoint)
-- [Writing resources](#writing-resources)
+- [Defining resources](#defining-resources)
     - [Model resources](#model-resources)
-    - [Creating a record](#creating-a-record)
     - [Custom resources](#custom-resources)
+- [Creating resources](#creating-resources)
 - [Authenticating requests](#authenticating-requests)
 - [Querying resources](#querying-resources)
     - [Filtering and sorting](#filtering-and-sorting)
@@ -67,8 +67,8 @@ Laravel uses the first paragraph of the handler's doc comment as the endpoint's 
 
 The `#[laravel::endpoint]` attribute only adds a handler's routes to your OpenAPI documentation, so you may omit it on internal routes you don't want to publish. To control who may call a route, use [authentication](#authenticating-requests) and [authorization](authorization.md).
 
-<a name="writing-resources"></a>
-## Writing resources
+<a name="defining-resources"></a>
+## Defining resources
 
 Resources define the exact JSON shape your endpoints return and document each field in your OpenAPI specification. By listing only the fields you want to expose, you can add columns to your models later without accidentally leaking internal data to API clients.
 
@@ -122,8 +122,24 @@ pub struct ProjectResource {
 
 Laravel computes each `#[from(...)]` field before copying the remaining columns, so you can read fields from the model even when the resource also returns them directly. Because computed fields aren't database columns, you can't combine `#[from(...)]` with `#[filterable]`, `#[sortable]`, or `#[include]`.
 
-<a name="creating-a-record"></a>
-### Creating a record
+<a name="custom-resources"></a>
+### Custom resources
+
+When an endpoint returns JSON that doesn't map directly to a database table, such as an account summary showing how many invoices a client has left to pay and how much they owe, omit `model = ...` and define a plain `#[laravel::resource]` struct:
+
+```rust
+#[laravel::resource]
+pub struct Balance {
+    pub unpaid_invoices: u32,
+    /// The outstanding balance in cents.
+    pub amount: i64,
+}
+```
+
+You can now return `Json(Balance { unpaid_invoices: 2, amount: 12500 })` from a handler. Laravel serializes the struct as a JSON object and includes each field's doc comment in your API reference.
+
+<a name="creating-resources"></a>
+## Creating resources
 
 When accepting incoming data to create a new record, define a [validated input](validation.md) for the fields the client sends and return the created resource wrapped in `Created` so Laravel responds with a `201 Created` status:
 
@@ -155,22 +171,6 @@ pub async fn store(
 ```
 
 Laravel validates incoming requests against your `#[laravel::input]` struct automatically and returns any validation errors as JSON. Those same validation rules are reflected in the generated OpenAPI schema so clients can see that `name` is required and limited to 80 characters.
-
-<a name="custom-resources"></a>
-### Custom resources
-
-When an endpoint returns JSON that doesn't map directly to a database table, such as an account summary showing how many invoices a client has left to pay and how much they owe, omit `model = ...` and define a plain `#[laravel::resource]` struct:
-
-```rust
-#[laravel::resource]
-pub struct Balance {
-    pub unpaid_invoices: u32,
-    /// The outstanding balance in cents.
-    pub amount: i64,
-}
-```
-
-You can now return `Json(Balance { unpaid_invoices: 2, amount: 12500 })` from a handler. Laravel serializes the struct as a JSON object and includes each field's doc comment in your API reference.
 
 <a name="authenticating-requests"></a>
 ## Authenticating requests
