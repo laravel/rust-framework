@@ -11,6 +11,7 @@
     - [Filtering and sorting](#filtering-and-sorting)
     - [Including relationships](#including-relationships)
     - [Authorizing includes](#authorizing-includes)
+    - [Custom query parameters](#custom-query-parameters)
 - [Documenting your API](#documenting-your-api)
     - [Describing an endpoint](#describing-an-endpoint)
     - [Describing your data](#describing-your-data)
@@ -214,7 +215,9 @@ If your guard reads an API key from a custom header instead, use `#[laravel::sec
 <a name="querying-resources"></a>
 ## Querying resources
 
-On `GET` endpoints that return resources, you may let clients filter, sort, and include related records directly from the fields defined on your resource using `ApiQuery<T>`. For custom query parameters that don't map to resource fields, such as a date range on a report, use a [query string input](requests.md#query-string-input) (`Query<T>`) instead, and Laravel will document each field as a separate query parameter.
+When exposing collections of records over an API, clients rarely want every row in the same order every time. One integration might only need active projects sorted alphabetically, while another wants recent projects along with their invoices.
+
+Rather than hand-coding query-string parsing and allow-lists on every `GET` endpoint, Laravel lets you declare which fields on a resource may be filtered, sorted, or included, then accept `ApiQuery<T>` in your handler. Laravel validates the incoming query parameters, applies them to your model query, and documents every allowed filter, sort, and include in your OpenAPI specification automatically.
 
 <a name="filtering-and-sorting"></a>
 ### Filtering and sorting
@@ -367,6 +370,33 @@ pub async fn index(
 While `filter` limits which projects appear in the response, `constrain` applies only to the invoices Laravel loads for those projects, so a project with only draft invoices still appears with an empty `invoices` array when requested.
 
 Remember that `#[include]` doesn't enforce authorization on its own. If another endpoint accepts `ApiQuery` or `ApiIncludes` for the same resource, apply the same authorization checks and constraints there too, or use a separate resource without the `invoices` field.
+
+<a name="custom-query-parameters"></a>
+### Custom query parameters
+
+For query parameters that don't map directly to fields on a resource, such as a date range on a billing report, define a [query string input](requests.md#query-string-input) with `#[laravel::query]` and accept `Query<T>` in your handler. Laravel documents each field as a separate query parameter in your OpenAPI specification along with its type and doc comment:
+
+```rust
+use laravel::prelude::*;
+use laravel::time::civil::Date;
+
+#[laravel::query]
+pub struct ReportFilters {
+    /// Include activity on or after this date.
+    pub from: Date,
+    /// Include activity on or before this date.
+    pub to: Date,
+}
+
+/// Get a billing summary
+#[laravel::endpoint]
+pub async fn summary(
+    Authenticated(user): Authenticated<User>,
+    Query(filters): Query<ReportFilters>,
+) -> laravel::Result<Json<Balance>> {
+    // ...
+}
+```
 
 <a name="documenting-your-api"></a>
 ## Documenting your API
