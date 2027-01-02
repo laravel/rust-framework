@@ -16,7 +16,6 @@
     - [Describing an endpoint](#describing-an-endpoint)
     - [Describing your data](#describing-your-data)
     - [Exporting an OpenAPI document](#exporting-an-openapi-document)
-    - [Publishing with Mintlify](#publishing-with-mintlify)
 - [Testing](#testing)
 
 <a name="introduction"></a>
@@ -544,24 +543,6 @@ API_TITLE="Projects API"
 API_VERSION=1.0.0
 API_SERVER=https://sandbox.example.com
 ```
-
-<a name="publishing-with-mintlify"></a>
-### Publishing with Mintlify
-
-You can combine handwritten guides, such as authentication instructions, with your generated OpenAPI reference in [Mintlify](https://www.mintlify.com/docs/api-playground/organize-endpoints). Place your exported `openapi.json` beside `docs.json`, write your guides in MDX, and reference both in `docs.json`:
-
-```json
-{
-    "navigation": {
-        "groups": [
-            { "group": "Getting started", "pages": ["api/authentication"] },
-            { "group": "API reference", "openapi": "openapi.json" }
-        ]
-    }
-}
-```
-
-Whenever you add or update endpoints, re-run `laravel api:export` to refresh `openapi.json` without touching your guides or navigation.
 
 <a name="testing"></a>
 ## Testing
