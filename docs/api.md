@@ -256,13 +256,20 @@ pub async fn index(
 }
 ```
 
-Now a client can request the second page of active projects, in reverse alphabetical order:
+Now clients can filter by `status`, sort by `name`, and paginate the results:
 
 ```http
 GET /api/projects?filter[status]=active&sort=-name&page=2
 ```
 
-Filters match by exact value, and `sort` accepts a single field name with an optional leading `-` for descending order.
+Each `filter[field]=value` parameter returns only rows whose column equals that exact value (for example, `filter[status]=active` matches projects where `status` is `"active"`).
+
+The `sort` parameter orders the results by a single `#[sortable]` field. Pass the field name on its own for ascending order, or prefix it with `-` for descending order:
+
+```http
+GET /api/projects?sort=name
+GET /api/projects?sort=-name
+```
 
 In the example above, `paginate` returns a [`Paginator`](pagination.md#converting-results-to-json) with the matching resources under `data`, the total count, and pagination links. Depending on your endpoint, you may also use `simple_paginate`, `cursor_paginate`, or `get`:
 
