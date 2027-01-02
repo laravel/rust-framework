@@ -262,9 +262,32 @@ Now a client can request the second page of active projects, in reverse alphabet
 GET /api/projects?filter[status]=active&sort=-name&page=2
 ```
 
-Each filter looks for an exact match, and clients may sort by one field at a time (omitting the leading `-` for ascending order). The model's primary key breaks ties, and sending an unknown filter or sort field returns a `400` response.
+Filters match by exact value, and `sort` accepts a single field name with an optional leading `-` for descending order.
 
-The [paginator](pagination.md#converting-results-to-json) includes the matching resources under `data`, alongside the total number of matches and links to the other pages. You may also call `simple_paginate` to return a `SimplePaginator<ProjectResource>` without a total count, or `cursor_paginate` to return a `CursorPaginator<ProjectResource>` that uses a `cursor` query parameter instead of `page`. For a short list that doesn't need pagination, call `get()` instead and return `Json<Vec<ProjectResource>>`. When you only need the first matching resource, call `first()` or `first_or_fail()`.
+In the example above, `paginate` returns a [`Paginator`](pagination.md#converting-results-to-json) with the matching resources under `data`, the total count, and pagination links. Depending on your endpoint, you may also use `simple_paginate`, `cursor_paginate`, or `get`:
+
+```rust
+// Simple pagination without a total count...
+let projects = Project::query()
+    .filter(Project::team_id.eq(user.team_id))
+    .apply(query)
+    .simple_paginate(25)
+    .await?;
+
+// Cursor pagination using a `cursor` query parameter...
+let projects = Project::query()
+    .filter(Project::team_id.eq(user.team_id))
+    .apply(query)
+    .cursor_paginate(25)
+    .await?;
+
+// Return all matching resources without pagination...
+let projects: Vec<ProjectResource> = Project::query()
+    .filter(Project::team_id.eq(user.team_id))
+    .apply(query)
+    .get()
+    .await?;
+```
 
 <a name="including-relationships"></a>
 ### Including relationships
