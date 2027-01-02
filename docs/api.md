@@ -3,8 +3,9 @@
 - [Introduction](#introduction)
 - [Your first endpoint](#your-first-endpoint)
 - [Writing resources](#writing-resources)
-    - [Returning a model](#returning-a-model)
+    - [Model resources](#model-resources)
     - [Creating a record](#creating-a-record)
+    - [Custom resources](#custom-resources)
 - [Authenticating requests](#authenticating-requests)
 - [Listing resources](#listing-resources)
     - [Filtering and sorting](#filtering-and-sorting)
@@ -70,23 +71,12 @@ The `#[laravel::endpoint]` attribute only adds a handler's routes to your OpenAP
 <a name="writing-resources"></a>
 ## Writing resources
 
-Often, the JSON you want to return doesn't come straight from a database table. For example, you may want to tell a client how many invoices they have left to pay and how much they owe. Define a resource with the fields you'd like to return:
+Resources define the exact JSON shape your endpoints return and document each field in your OpenAPI specification. By listing only the fields you want to expose, you can add columns to your models later without accidentally leaking internal data to API clients.
 
-```rust
-#[laravel::resource]
-pub struct Balance {
-    pub unpaid_invoices: u32,
-    /// The outstanding balance in cents.
-    pub amount: i64,
-}
-```
+<a name="model-resources"></a>
+### Model resources
 
-You can now return `Json(Balance { unpaid_invoices: 2, amount: 12500 })` from a handler. Laravel serializes the resource as a JSON object and includes each field's doc comment in the API reference.
-
-<a name="returning-a-model"></a>
-### Returning a model
-
-If the fields you want already exist on a [model](models.md), you don't have to copy each one yourself. Suppose your application has a `Project` model with an ID, a name, a team ID, and some internal notes. Tell Laravel which model the resource represents and list only the fields your clients need:
+Most API endpoints return data backed by a [model](models.md). Suppose your application has a `Project` model with an ID, a name, a team ID, and some internal notes. Annotate a resource struct with `#[laravel::resource(model = Project)]` and list only the fields your clients need:
 
 ```rust
 use laravel::prelude::*;
@@ -112,9 +102,12 @@ pub async fn show(
 }
 ```
 
-For a route like `/projects/{project}`, [route model binding](models.md#route-model-binding) finds the project or returns a `404` response. If the route binds a different column, such as `/projects/{project:slug}`, Laravel uses that column's type in the OpenAPI document as well. Once the policy allows the user to view the project, `ProjectResource::from` copies its `id` and `name`. Adding a column to the model later won't add it to the response.
+For a route like `/projects/{project}`, [route model binding](models.md#route-model-binding) finds the project or returns a `404` response. If the route binds a different column, such as `/projects/{project:slug}`, Laravel uses that column's type in the OpenAPI document as well. Once the policy allows the user to view the project, `ProjectResource::from` copies its `id` and `name`, leaving internal columns out of the response.
 
-Sometimes a client needs a value your model doesn't store directly, such as a formatted label or a derived flag. Keep `model = Project` and add `#[from(...)]` with a closure or function that borrows the model:
+<a name="computed-fields"></a>
+#### Computed fields
+
+Sometimes a client needs a value your model doesn't store directly, such as a formatted identifier or a derived flag. Keep `model = Project` and add `#[from(...)]` with a closure or function that borrows the model:
 
 ```rust
 #[laravel::resource(model = Project)]
@@ -126,7 +119,7 @@ pub struct ProjectResource {
 }
 ```
 
-Laravel computes each `#[from(...)]` field before copying the remaining columns, so you can read fields from the model even when the resource also returns them directly. Computed fields aren't database columns, so you can't combine `#[from(...)]` with `#[filterable]`, `#[sortable]`, or `#[include]`.
+Laravel computes each `#[from(...)]` field before copying the remaining columns, so you can read fields from the model even when the resource also returns them directly. Because computed fields aren't database columns, you can't combine `#[from(...)]` with `#[filterable]`, `#[sortable]`, or `#[include]`.
 
 <a name="creating-a-record"></a>
 ### Creating a record
@@ -161,6 +154,22 @@ pub async fn store(
 ```
 
 If the client sends malformed JSON, Laravel returns a `400` response; if the JSON is valid but `name` is missing, empty, or longer than 80 characters, Laravel returns a `422` response with the validation errors. Those same validation rules are reflected in your OpenAPI schema so clients know `name` is required and capped at 80 characters, and updating the rule automatically updates the schema the next time you export.
+
+<a name="custom-resources"></a>
+### Custom resources
+
+When an endpoint returns JSON that doesn't map directly to a database table, such as an account summary showing how many invoices a client has left to pay and how much they owe, omit `model = ...` and define a plain `#[laravel::resource]` struct:
+
+```rust
+#[laravel::resource]
+pub struct Balance {
+    pub unpaid_invoices: u32,
+    /// The outstanding balance in cents.
+    pub amount: i64,
+}
+```
+
+You can now return `Json(Balance { unpaid_invoices: 2, amount: 12500 })` from a handler. Laravel serializes the struct as a JSON object and includes each field's doc comment in your API reference.
 
 <a name="authenticating-requests"></a>
 ## Authenticating requests
